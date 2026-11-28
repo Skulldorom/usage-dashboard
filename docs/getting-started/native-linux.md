@@ -25,7 +25,7 @@ sudo apt update
 sudo apt install -y ca-certificates curl git nginx
 ```
 
-For a local database, install PostgreSQL 18 from a supported package source:
+For a local database, install PostgreSQL 19 from a supported package source:
 
 ```bash
 sudo apt install -y postgresql-common
@@ -46,7 +46,7 @@ node --version   # must report v26.x
 uv --version
 ```
 
-If using an external PostgreSQL 18 service, skip the local PostgreSQL block,
+If using an external PostgreSQL 19 service, skip the local PostgreSQL block,
 local role/database creation, and service-enablement command. Create the database
 and role on that service instead, allow the host to reach it on port `5432`, and
 use its hostname in `DATABASE_URL`.

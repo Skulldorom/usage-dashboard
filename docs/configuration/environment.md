@@ -19,7 +19,7 @@ default are optional.
 | `POSTGRES_DB` | PostgreSQL database name. Defaults to `usage_dashboard`. |
 | `POSTGRES_USER` | PostgreSQL user. Defaults to `usage_dashboard`. |
 | `POSTGRES_PASSWORD` | PostgreSQL password. Defaults to `change-me` (change it). |
-| `POSTGRES_IMAGE` | PostgreSQL image used by Compose. Defaults to `postgres:18-alpine`; the Compose volume is mounted at `/var/lib/postgresql` for the 18+ image layout. |
+| `POSTGRES_IMAGE` | PostgreSQL image used by Compose. Defaults to `postgres:19-alpine`; the Compose volume is mounted at `/var/lib/postgresql` for the 18+ image layout. |
 
 ## Authentication
 

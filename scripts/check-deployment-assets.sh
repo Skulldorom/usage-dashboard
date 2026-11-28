@@ -21,7 +21,7 @@ require_text 'proxy_pass http://backend:8000/api/;' frontend/nginx.conf
 require_text 'proxy_pass http://backend:8000/health;' frontend/nginx.conf
 require_text 'ghcr.io/skulldorom/usage-dashboard-backend:' docker-compose.yml
 require_text 'ghcr.io/skulldorom/usage-dashboard-frontend:' docker-compose.yml
-require_text 'postgres:18-alpine' docker-compose.yml
+require_text 'postgres:19-alpine' docker-compose.yml
 require_text 'CUSTOM_HTTP_ALLOWED_HOSTS: ${CUSTOM_HTTP_ALLOWED_HOSTS:-}' docker-compose.yml
 require_text 'ANALYTICS_HOURLY_RETENTION_DAYS: ${ANALYTICS_HOURLY_RETENTION_DAYS:-365}' docker-compose.yml
 
