@@ -136,6 +136,14 @@ jobs:
         working-directory: backend
         run: pytest tests/test_postgres_migrations.py
 
+      - name: Verify Codex OAuth concurrency and persistence on PostgreSQL
+        working-directory: backend
+        env:
+          POSTGRES_FIXTURE_URL: postgresql+asyncpg://usage_dashboard:change-me@localhost:5432/usage_dashboard_test
+        run: |
+          PGPASSWORD=change-me createdb -h localhost -U usage_dashboard usage_dashboard_test
+          pytest tests/test_codex_lifecycle.py
+
   test-frontend:
     name: Test frontend (test + lint + build)
     runs-on: ubuntu-latest

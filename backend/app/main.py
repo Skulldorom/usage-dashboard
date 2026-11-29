@@ -1,6 +1,9 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from app.analytics.api import router as analytics_router
 from app.api.routes import router as api_router, start_auto_polling, stop_auto_polling, stop_initial_polls
 from app.core.config import settings
@@ -28,6 +31,23 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Pydantic's default errors echo the offending input, sometimes the entire
+    # body. Provider configs and browser callbacks can contain OAuth secrets.
+    path = request.url.path.removeprefix(settings.api_v1_prefix)
+    if request.method in {"POST", "PATCH"} and (path == "/configs" or path.startswith(("/configs/", "/codex/oauth/"))):
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {"type": error["type"], "loc": error["loc"], "msg": "Invalid input"} for error in exc.errors()
+                ]
+            },
+        )
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.get("/health")

@@ -889,13 +889,13 @@ async def test_config_test_endpoint_returns_usage_without_persisting(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_codex_provider_config_keeps_oauth_tokens_encrypted(db_session):
-    from app.api import routes
+async def test_codex_provider_config_keeps_oauth_tokens_encrypted(db_session, monkeypatch):
     from app.core.crypto import CryptoService
     from app.providers.codex import CodexCredentials
 
     providers = await providers_payload()
     assert any(provider["id"] == "codex" for provider in providers)
+    monkeypatch.setattr(routes, "_schedule_initial_poll", lambda _: None)
 
     secret = CodexCredentials(
         access_token="old-access-token",
@@ -941,42 +941,80 @@ async def test_codex_provider_config_keeps_oauth_tokens_encrypted(db_session):
         assert json.loads(stored_secret)["refresh_token"] == "refresh-token"
         assert config.extra == {"note": "safe metadata"}
 
-    class RefreshingCodexAdapter(ProviderAdapter):
-        id = "codex"
-        name = "Codex"
-        description = "test"
-        default_base_url = "https://chatgpt.com"
-        metric_names = []
 
+@pytest.mark.asyncio
+async def test_codex_api_test_is_nonrotating_until_saved_then_shares_poll_lifecycle(db_session, monkeypatch, caplog):
+    from app.providers.codex import CodexAdapter, CodexCredentials
+
+    requests = []
+
+    async def handler(request):
+        requests.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(200, json={"access_token": "rotated-access", "refresh_token": "rotated-refresh"})
+        if request.headers["authorization"] == "Bearer expired-access":
+            return httpx.Response(401, json={"error": "invalid_token", "detail": "expired-access"})
+        if requests.count("GET") == 2:
+            return httpx.Response(503, text="rotated-refresh")
+        return httpx.Response(200, json={"plan_type": "Plus", "echo": "rotated-access", "id_token": "other-secret"})
+
+    class MockCodexAdapter(CodexAdapter):
         def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.updated_secret = CodexCredentials(
-                access_token="new-access-token",
-                refresh_token="new-refresh-token",
-                expires_at=datetime.now(UTC) + timedelta(hours=1),
-                account_id="acct_123",
-            ).to_secret_json()
+            super().__init__(*args, **kwargs, transport=httpx.MockTransport(handler))
 
-        async def fetch_usage(self) -> ProviderUsage:
-            return ProviderUsage(
-                status="healthy",
-                summary="refreshed",
-                metrics=[Metric("session_remaining_percent", 99, "%", 100)],
-                raw={},
-            )
+    monkeypatch.setitem(ADAPTERS, "codex", MockCodexAdapter)
+    monkeypatch.setattr(routes, "_schedule_initial_poll", lambda _: None)
+    secret = CodexCredentials("expired-access", "original-refresh").to_secret_json()
+    payload = {"provider": "codex", "api_key": secret}
+    auth = {"Authorization": "Bearer test-admin-session-token-123"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        unsaved = await client.post("/api/v1/configs/test", json=payload, headers=auth)
+        assert unsaved.status_code == 400 and "save the provider" in unsaved.text
+        assert requests == ["GET"]
+        schema_error = await client.post(
+            "/api/v1/configs", json={**payload, "pricing_model": "subscription"}, headers=auth
+        )
+        assert schema_error.status_code == 422
+        assert "original-refresh" not in schema_error.text
+        leaked = await client.post(
+            "/api/v1/configs", json={**payload, "extra": {"nested": {"refresh_token": "secret"}}}, headers=auth
+        )
+        assert leaked.status_code == 400
+        created = await client.post("/api/v1/configs", json=payload, headers=auth)
+        assert created.status_code == 201
+        config_id = created.json()["id"]
 
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setitem(ADAPTERS, "codex", RefreshingCodexAdapter)
-    try:
+        invalid = await client.patch(
+            f"/api/v1/configs/{config_id}", json={"extra": {"id_token": "secret"}}, headers=auth
+        )
+        assert invalid.status_code == 400
+        tested = await client.post(f"/api/v1/configs/{config_id}/test", headers=auth)
+        assert tested.status_code == 400 and "OpenAI upstream error" in tested.text
+        assert "rotated-refresh" not in tested.text + caplog.text
         async with db_session() as session:
-            config = await session.get(ProviderConfig, payload["id"])
-            snapshot = await routes._poll_one(config, session)
-            assert snapshot.summary == "refreshed"
-            stored_secret = CryptoService(settings.encryption_key).decrypt(config.encrypted_api_key)
-            assert json.loads(stored_secret)["refresh_token"] == "new-refresh-token"
-            assert "refresh_token" not in config.extra
-    finally:
-        monkeypatch.undo()
+            config = await session.get(ProviderConfig, config_id)
+            stored = CodexCredentials.from_secret_json(_crypto().decrypt(config.encrypted_api_key))
+            assert stored.refresh_token == "rotated-refresh"
+            assert config.usage_revision == 1
+            assert not await session.scalar(select(UsageSnapshot).where(UsageSnapshot.provider_config_id == config_id))
+
+        result = await client.post(f"/api/v1/configs/{config_id}/poll", headers=auth)
+        assert result.status_code == 200 and result.json()["status"] == "healthy"
+        assert "rotated-access" not in result.text and "other-secret" not in result.text
+        await routes._run_auto_poll_once()
+        assert requests == ["GET", "POST", "GET", "GET", "GET"]
+
+        # An explicit re-save of a bundle must not clear a crash fence.
+        async with db_session() as session:
+            config = await session.get(ProviderConfig, config_id)
+            stored.refresh_state = "uncertain"
+            config.encrypted_api_key = _crypto().encrypt(stored.to_secret_json())
+            await session.commit()
+        stored.refresh_state = None
+        blocked = await client.patch(
+            f"/api/v1/configs/{config_id}", json={"api_key": stored.to_secret_json()}, headers=auth
+        )
+        assert blocked.status_code == 409
 
 
 @pytest.mark.asyncio

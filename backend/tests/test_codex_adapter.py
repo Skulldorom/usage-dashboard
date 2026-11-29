@@ -244,7 +244,11 @@ def test_codex_credentials_require_refresh_token_inside_encrypted_secret():
 
 
 @pytest.mark.asyncio
-async def test_codex_adapter_refreshes_expiring_access_token_and_reports_update():
+async def test_codex_adapter_refreshes_expiring_access_token_through_owner():
+    import json
+
+    from app.providers.codex import OPENAI_OAUTH_CLIENT_ID
+
     expires_soon = datetime.now(UTC) + timedelta(seconds=30)
     secret = CodexCredentials(
         access_token="old-access",
@@ -257,6 +261,12 @@ async def test_codex_adapter_refreshes_expiring_access_token_and_reports_update(
     async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.url.path == "/oauth/token":
+            assert request.headers["content-type"] == "application/json"
+            assert json.loads(request.content) == {
+                "client_id": OPENAI_OAUTH_CLIENT_ID,
+                "grant_type": "refresh_token",
+                "refresh_token": "refresh-token",
+            }
             return httpx.Response(
                 200,
                 json={"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600},
@@ -277,12 +287,16 @@ async def test_codex_adapter_refreshes_expiring_access_token_and_reports_update(
 
     adapter = CodexAdapter(secret, transport=httpx.MockTransport(handler))
 
+    async def refresh(credentials, force):
+        assert not force
+        assert credentials.needs_refresh()
+        return await adapter.exchange_credentials(credentials)
+
+    adapter.refresh_credentials = refresh
     usage = await adapter.fetch_usage()
 
     assert usage.status == "healthy"
-    updated = adapter.updated_secret
-    assert updated is not None
-    updated_credentials = CodexCredentials.from_secret_json(updated)
+    updated_credentials = adapter.credentials
     assert updated_credentials.access_token == "new-access"
     assert updated_credentials.refresh_token == "new-refresh"
     assert updated_credentials.expires_at > datetime.now(UTC) + timedelta(minutes=50)
