@@ -25,7 +25,7 @@ baked into the published image and is not a runtime override.
 ## Database and persistence
 
 PostgreSQL is required. Supply an existing PostgreSQL service or run a
-PostgreSQL 19 container. Existing PostgreSQL 18 servers remain supported. Mount
+PostgreSQL 18 container by default. PostgreSQL 19 is supported for fresh or migrated clusters. Mount
 both official images at `/var/lib/postgresql`, and never publish the database
 port unless your network design requires it.
 
@@ -43,7 +43,7 @@ docker run -d --name db --network usage-dashboard --restart unless-stopped \
   -v usage-dashboard-postgres:/var/lib/postgresql \
   --health-cmd='pg_isready -h 127.0.0.1 -U usage_dashboard -d usage_dashboard' \
   --health-interval=10s --health-timeout=5s --health-retries=5 \
-  postgres:19-alpine
+  postgres:18-alpine
 ```
 
 Wait until PostgreSQL is healthy before starting the backend.
