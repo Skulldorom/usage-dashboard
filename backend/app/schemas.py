@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.providers.codex import codex_public_extra
+
 
 class AuthStatusRead(BaseModel):
     app_version: str
@@ -205,6 +207,12 @@ class ProviderConfigRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     api_key_masked: str = "••••••••"
+
+    @model_validator(mode="after")
+    def _remove_legacy_codex_tokens_from_extra(self):
+        if self.provider == "codex":
+            self.extra = codex_public_extra(self.extra)
+        return self
 
 
 class ProviderConfigOrderUpdate(BaseModel):

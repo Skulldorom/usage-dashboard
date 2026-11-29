@@ -1,30 +1,91 @@
+import asyncio
+import base64
 import json
 import math
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
 
 from app.analytics.capabilities import analytics_spec, metric_spec
 from app.providers.base import Metric, ProviderAdapter, ProviderUsage
-from app.providers.errors import ProviderError, SCHEMA_CHANGED
+from app.providers.errors import (
+    ACCOUNT_ACCESS,
+    AUTHENTICATION,
+    CONFIGURATION,
+    INVALID_RESPONSE,
+    ProviderError,
+    SCHEMA_CHANGED,
+    TIMEOUT,
+    classify_exception,
+    classify_http_status,
+)
 
+OPENAI_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 OPENAI_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
-CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
-REFRESH_LEAD = timedelta(minutes=5)
+REFRESH_LEAD = timedelta(minutes=10)
+REACTIVE_RECOVERY_COOLDOWN = timedelta(hours=6)
+NONRETRYABLE_REFRESH_BACKOFF = timedelta(hours=24)
+MAX_REFRESH_AGE = timedelta(days=8)
+TOKEN_FIELDS = frozenset({"access_token", "refresh_token", "id_token"})
+ACCOUNT_ERRORS = {
+    "account_deactivated": "The ChatGPT account has been deactivated",
+    "account_disabled": "The ChatGPT account has been disabled",
+    "subscription_required": "The ChatGPT account needs a Codex subscription",
+    "workspace_access_denied": "The ChatGPT workspace denied Codex access",
+    "organization_deactivated": "The ChatGPT organization has been deactivated",
+    "account_access_denied": "The ChatGPT account denied Codex access",
+}
+PERMANENT_REFRESH_ERRORS = frozenset(
+    {
+        "invalid_grant",
+        "invalid_refresh_token",
+        "refresh_token_reused",
+        "refresh_token_expired",
+        "refresh_token_revoked",
+        "refresh_token_invalidated",
+    }
+)
+
+
+def codex_public_extra(extra: Any) -> Any:
+    if isinstance(extra, dict):
+        return {key: codex_public_extra(value) for key, value in extra.items() if key.lower() not in TOKEN_FIELDS}
+    if isinstance(extra, list):
+        return [codex_public_extra(item) for item in extra]
+    return extra
+
+
+class CodexRefreshError(ProviderError):
+    # The issuer may already have consumed the token, even if no result reached us.
+    outcome_unknown = False
+    terminal = False
+    retry_delay = timedelta(minutes=1)
 
 
 @dataclass(slots=True)
 class CodexCredentials:
-    access_token: str
-    refresh_token: str
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
     expires_at: datetime | None = None
     account_id: str | None = None
+    workspace_id: str | None = None
+    id_token: str | None = field(default=None, repr=False)
+    last_refresh_at: datetime | None = None
+    refresh_state: str | None = None
+    retry_at: datetime | None = None
+    recovery_not_before: datetime | None = None
+
+    @property
+    def refresh_blocked(self) -> bool:
+        return self.refresh_state in {"pending", "uncertain", "rejected"}
 
     @classmethod
     def from_secret_json(cls, secret: str, extra: dict[str, Any] | None = None) -> "CodexCredentials":
-        if extra and any(key in extra for key in ("access_token", "refresh_token", "id_token")):
+        if extra and extra != codex_public_extra(extra):
             raise ValueError("Codex OAuth tokens must be stored encrypted, not in plaintext extra")
         try:
             payload = json.loads(secret)
@@ -41,10 +102,16 @@ class CodexCredentials:
         return cls(
             access_token=access_token,
             refresh_token=refresh_token,
-            expires_at=_parse_datetime(payload.get("expires_at")),
+            expires_at=_parse_datetime(payload.get("expires_at")) or _jwt_expiry(access_token),
             account_id=_clean_string(
                 payload.get("account_id") or payload.get("workspace_id") or payload.get("chatgpt_account_id")
             ),
+            workspace_id=_clean_string(payload.get("workspace_id")),
+            id_token=_clean_string(payload.get("id_token")),
+            last_refresh_at=_parse_datetime(payload.get("last_refresh_at") or payload.get("last_refresh")),
+            refresh_state=_clean_string(payload.get("refresh_state")),
+            retry_at=_parse_datetime(payload.get("retry_at")),
+            recovery_not_before=_parse_datetime(payload.get("recovery_not_before")),
         )
 
     def to_secret_json(self) -> str:
@@ -53,15 +120,29 @@ class CodexCredentials:
             "refresh_token": self.refresh_token,
             "expires_at": self.expires_at.astimezone(UTC).isoformat() if self.expires_at else None,
             "account_id": self.account_id,
+            "workspace_id": self.workspace_id,
+            "id_token": self.id_token,
+            "last_refresh_at": self.last_refresh_at.isoformat() if self.last_refresh_at else None,
+            "refresh_state": self.refresh_state,
+            "retry_at": self.retry_at.isoformat() if self.retry_at else None,
+            "recovery_not_before": self.recovery_not_before.isoformat() if self.recovery_not_before else None,
         }
         return json.dumps(
             {key: value for key, value in payload.items() if value is not None}, separators=(",", ":"), sort_keys=True
         )
 
-    def needs_refresh(self, now: datetime | None = None) -> bool:
+    def needs_refresh(self, now: datetime | None = None, lead: timedelta = REFRESH_LEAD) -> bool:
+        now = now or datetime.now(UTC)
+        if self.last_refresh_at and self.last_refresh_at <= now - MAX_REFRESH_AGE:
+            return True
         if self.expires_at is None:
-            return False
-        return self.expires_at <= (now or datetime.now(UTC)) + REFRESH_LEAD
+            # Legacy opaque tokens get one bootstrap refresh. A successful exchange
+            # without expiry is then governed by age and 401s, not by each poll.
+            return self.last_refresh_at is None
+        if self.last_refresh_at:
+            # Don't continuously rotate legitimate short-lived tokens.
+            lead = min(lead, max(timedelta(0), (self.expires_at - self.last_refresh_at) / 2))
+        return self.expires_at <= now + lead
 
 
 class CodexAdapter(ProviderAdapter):
@@ -158,11 +239,50 @@ class CodexAdapter(ProviderAdapter):
         super().__init__(api_key, base_url=base_url, timeout=timeout, extra=extra)
         self.credentials = CodexCredentials.from_secret_json(api_key, self.extra)
         self._transport = transport
-        self.updated_secret: str | None = None
+        self.refresh_credentials: Callable[[CodexCredentials, bool], Awaitable[CodexCredentials]] | None = None
+        self.record_usage_success: Callable[[CodexCredentials], Awaitable[None]] | None = None
 
     async def fetch_usage(self) -> ProviderUsage:
-        if self.credentials.needs_refresh():
-            await self.refresh_access_token()
+        refresher = self.refresh_credentials
+        original = self.credentials
+        refreshed = False
+        if refresher:
+            self.credentials = await refresher(original, False)
+            refreshed = self.credentials.last_refresh_at != original.last_refresh_at
+        used = self.credentials
+        response = await self._usage_request()
+        recovering = self.credentials.recovery_not_before
+        cooling_down = recovering is not None and recovering > datetime.now(UTC)
+        if (
+            response.status_code == 401
+            and not _account_error(response)
+            and refresher
+            and not refreshed
+            and not cooling_down
+        ):
+            self.credentials = await refresher(self.credentials, True)
+            refreshed = True
+            response = await self._usage_request()
+        if not response.is_success:
+            raise _usage_error(response, refreshed=refreshed or cooling_down, managed=refresher is not None)
+        data = _response_object(response)
+        if data is None:
+            raise _http_error(response, INVALID_RESPONSE, "Codex returned invalid JSON", "parse_response", False)
+        if not _looks_like_usage_payload(data):
+            raise ProviderError(
+                category=SCHEMA_CHANGED,
+                message="OpenAI returned Codex usage data in an unsupported format.",
+                stage="parse_response",
+                retryable=False,
+            )
+        usage = self.parse_usage(_scrub_usage(data, self.credentials, original, used))
+        if self.record_usage_success and (
+            self.credentials.recovery_not_before or self.credentials.refresh_state in {ACCOUNT_ACCESS, CONFIGURATION}
+        ):
+            await self.record_usage_success(self.credentials)
+        return usage
+
+    async def _usage_request(self) -> httpx.Response:
         headers = {
             "Authorization": f"Bearer {self.credentials.access_token}",
             "Accept": "application/json",
@@ -172,79 +292,57 @@ class CodexAdapter(ProviderAdapter):
         if self.credentials.account_id:
             headers["ChatGPT-Account-ID"] = self.credentials.account_id
         async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
-            response = await client.get(f"{self.base_url}/backend-api/wham/usage", headers=headers)
-            if response.status_code in (401, 403):
-                raise ProviderError.from_response(
-                    response,
-                    message="Codex access token rejected - re-authorize the Codex provider",
-                    stage="fetch_usage",
-                    retryable=False,
-                )
-            if response.status_code == 429:
-                raise ProviderError.from_response(
-                    response, message="Codex rate limited", stage="fetch_usage", retryable=True
-                )
-            if response.status_code == 404:
-                raise ProviderError.from_response(
-                    response, message="Codex usage endpoint not found or changed", stage="fetch_usage", retryable=False
-                )
-            if response.status_code >= 500:
-                raise ProviderError.from_response(
-                    response, message="OpenAI upstream error", stage="fetch_usage", retryable=True
-                )
-            if response.status_code >= 400:
-                raise ProviderError.from_response(
-                    response, message="Codex request failed", stage="fetch_usage", retryable=False
-                )
             try:
-                data = response.json()
-            except json.JSONDecodeError as exc:
-                raise ProviderError.from_response(
-                    response,
-                    category="invalid_response",
-                    message="Codex returned a non-JSON response",
-                    stage="parse_response",
-                    retryable=False,
-                ) from exc
-        if not _looks_like_usage_payload(data):
-            raise ProviderError(
-                category=SCHEMA_CHANGED,
-                message="OpenAI returned Codex usage data in an unsupported format.",
-                stage="parse_response",
-                retryable=False,
-            )
-        return self.parse_usage(data)
+                return await client.get(f"{self.base_url}/backend-api/wham/usage", headers=headers)
+            except httpx.TransportError as exc:
+                raise classify_exception(exc, stage="fetch_usage") from None
+            except (httpx.InvalidURL, UnicodeError, httpx.DecodingError):
+                raise ProviderError(
+                    category=CONFIGURATION, message="Invalid Codex usage request or response", stage="fetch_usage"
+                ) from None
 
-    async def refresh_access_token(self) -> None:
-        payload = {"grant_type": "refresh_token", "refresh_token": self.credentials.refresh_token}
-        async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
-            response = await client.post(OPENAI_OAUTH_TOKEN_URL, data=payload, headers={"Accept": "application/json"})
-            if response.status_code in (400, 401, 403):
-                raise ProviderError.from_response(
-                    response,
-                    message="Codex refresh token rejected - re-authorize the Codex provider",
-                    stage="oauth_refresh",
-                    retryable=False,
-                )
-            response.raise_for_status()
-            data = response.json()
-        access_token = _clean_string(data.get("access_token"))
-        if not access_token:
-            raise ProviderError(
-                category=SCHEMA_CHANGED,
-                message="Codex token refresh response did not include an access_token",
-                stage="oauth_refresh",
-                retryable=False,
+    async def exchange_credentials(self, credentials: CodexCredentials) -> CodexCredentials:
+        payload = {
+            "client_id": OPENAI_OAUTH_CLIENT_ID,
+            "grant_type": "refresh_token",
+            "refresh_token": credentials.refresh_token,
+        }
+        try:
+            # HTTPX timeouts are per phase; also bound the entire exchange.
+            async with asyncio.timeout(self.timeout):
+                async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
+                    response = await client.post(
+                        OPENAI_OAUTH_TOKEN_URL, json=payload, headers={"Accept": "application/json"}
+                    )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            error = classify_exception(exc, stage="oauth_refresh")
+            raise CodexRefreshError(
+                category=error.category, message=error.message, stage=error.stage, retryable=True
+            ) from None
+        except (TimeoutError, httpx.RequestError) as exc:
+            category = (
+                TIMEOUT if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else classify_exception(exc).category
             )
-        refresh_token = _clean_string(data.get("refresh_token")) or self.credentials.refresh_token
-        expires_at = _expires_at_from_response(data) or self.credentials.expires_at
-        self.credentials = CodexCredentials(
+            raise _uncertain_refresh(category) from None
+        if not response.is_success:
+            raise _refresh_error(response)
+        data = _response_object(response)
+        access_token = _clean_string(data.get("access_token")) if data else None
+        if not access_token:
+            raise _uncertain_refresh(INVALID_RESPONSE, response.status_code)
+        return replace(
+            credentials,
             access_token=access_token,
-            refresh_token=refresh_token,
-            expires_at=expires_at,
-            account_id=self.credentials.account_id,
+            refresh_token=_clean_string(data.get("refresh_token")) or credentials.refresh_token,
+            expires_at=_expires_at_from_response(data) or _jwt_expiry(access_token),
+            id_token=_clean_string(data.get("id_token")) or credentials.id_token,
+            account_id=credentials.account_id
+            or _clean_string(data.get("account_id") or data.get("chatgpt_account_id") or data.get("workspace_id")),
+            workspace_id=credentials.workspace_id or _clean_string(data.get("workspace_id")),
+            last_refresh_at=datetime.now(UTC),
+            refresh_state=None,
+            retry_at=None,
         )
-        self.updated_secret = self.credentials.to_secret_json()
 
     @staticmethod
     def parse_usage(data: dict[str, Any]) -> ProviderUsage:
@@ -310,26 +408,191 @@ def _clean_string(value: Any) -> str | None:
 
 
 def _parse_datetime(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    normalized = value.strip().replace("Z", "+00:00")
     try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError:
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return datetime.fromtimestamp(value, UTC)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    except (ValueError, OverflowError, OSError):
         return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _expires_at_from_response(data: dict[str, Any]) -> datetime | None:
     expires_at = _parse_datetime(data.get("expires_at"))
     if expires_at:
         return expires_at
-    expires_in = data.get("expires_in")
-    if isinstance(expires_in, int | float) and expires_in > 0:
-        return datetime.now(UTC) + timedelta(seconds=float(expires_in))
+    try:
+        expires_in = float(data.get("expires_in"))
+        if not isinstance(data.get("expires_in"), bool) and math.isfinite(expires_in) and expires_in > 0:
+            return datetime.now(UTC) + timedelta(seconds=expires_in)
+    except (TypeError, ValueError, OverflowError):
+        pass
     return None
+
+
+def _jwt_expiry(access_token: str) -> datetime | None:
+    # Unverified claims are a scheduling hint only, not authentication or identity.
+    parts = access_token.split(".")
+    if len(parts) != 3 or len(parts[1]) > 16_384:
+        return None
+    try:
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload))
+        exp = data.get("exp") if isinstance(data, dict) else None
+        if isinstance(exp, int | float) and not isinstance(exp, bool):
+            return datetime.fromtimestamp(exp, UTC)
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _response_object(response: httpx.Response) -> dict | None:
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _error_codes(response: httpx.Response) -> set[str]:
+    data = _response_object(response) or {}
+    error = data.get("error")
+    detail = data.get("detail")
+    nested = [item.get("code") for item in (error, detail) if isinstance(item, dict)]
+    return {
+        value.strip().lower()
+        for value in [error, detail, data.get("code"), data.get("error_code"), *nested]
+        if isinstance(value, str) and len(value) <= 80
+    }
+
+
+def _account_error(response: httpx.Response) -> str | None:
+    codes = _error_codes(response)
+    return next((message for code, message in ACCOUNT_ERRORS.items() if code in codes), None)
+
+
+def _http_error(response, category, message, stage, retryable, *, error_cls=ProviderError):
+    # Never attach upstream body, headers, URL, or error text to diagnostics.
+    return error_cls(
+        category=category, message=message, http_status=response.status_code, stage=stage, retryable=retryable
+    )
+
+
+def _usage_error(response: httpx.Response, *, refreshed: bool, managed: bool) -> ProviderError:
+    status = response.status_code
+    category, retryable = classify_http_status(status)
+    account_error = _account_error(response) if status in (401, 403) else None
+    message = "Codex request failed"
+    if account_error or status == 403 or (status == 401 and refreshed):
+        category = ACCOUNT_ACCESS
+        message = account_error or "Codex usage access denied by ChatGPT"
+    elif status == 401:
+        message = "Codex access token rejected"
+        if not managed:
+            message += "; save the provider to enable automatic recovery"
+    elif status == 429:
+        message = "Codex rate limited"
+    elif status == 404:
+        message = "Codex usage endpoint not found or changed"
+    elif status >= 500:
+        message = "OpenAI upstream error"
+    return _http_error(response, category, message, "fetch_usage", retryable)
+
+
+def _uncertain_refresh(category: str, status: int | None = None) -> CodexRefreshError:
+    error = CodexRefreshError(
+        category=category,
+        message="Codex OAuth refresh outcome is unknown; reconnect before attempting another refresh",
+        http_status=status,
+        stage="oauth_refresh",
+        retryable=False,
+    )
+    error.outcome_unknown = True
+    return error
+
+
+def _refresh_error(response: httpx.Response) -> CodexRefreshError:
+    status = response.status_code
+    category, retryable = classify_http_status(status)
+    codes = _error_codes(response)
+    stage = "oauth_refresh"
+    if status in (400, 401, 403) and codes & PERMANENT_REFRESH_ERRORS:
+        error = _http_error(
+            response,
+            AUTHENTICATION,
+            "Codex refresh token rejected; reconnect the provider",
+            stage,
+            False,
+            error_cls=CodexRefreshError,
+        )
+        error.terminal = True
+        return error
+    if status >= 500 and codes & {"temporarily_unavailable", "server_error"}:
+        # A structured OAuth error explicitly rejects the grant. A generic
+        # server/gateway failure may instead have lost a successful response.
+        return _http_error(
+            response, category, "Codex OAuth is temporarily unavailable", stage, True, error_cls=CodexRefreshError
+        )
+    if status >= 500 or status == 408:
+        return _uncertain_refresh(category, status)
+    if status == 429:
+        error = _http_error(response, category, "Codex OAuth rate limited", stage, True, error_cls=CodexRefreshError)
+        retry_after = response.headers.get("retry-after", "")
+        try:
+            if retry_after.isascii() and retry_after.isdecimal():
+                delay = timedelta(seconds=min(int(retry_after), 86_400))
+            else:
+                delay = parsedate_to_datetime(retry_after).astimezone(UTC) - datetime.now(UTC)
+            error.retry_delay = max(error.retry_delay, min(delay, timedelta(days=1)))
+        except (ValueError, OverflowError):
+            pass
+        return error
+    account_error = _account_error(response)
+    if account_error or status == 403:
+        return _http_error(
+            response,
+            ACCOUNT_ACCESS,
+            account_error or "Codex OAuth access denied by OpenAI",
+            stage,
+            False,
+            error_cls=CodexRefreshError,
+        )
+    return _http_error(
+        response,
+        CONFIGURATION if status in (400, 401) else category,
+        "OpenAI rejected the Codex refresh request",
+        stage,
+        retryable,
+        error_cls=CodexRefreshError,
+    )
+
+
+def _scrub_usage(data: dict, *bundles: CodexCredentials) -> dict:
+    secrets = sorted(
+        {
+            token
+            for bundle in bundles
+            for token in (bundle.access_token, bundle.refresh_token, bundle.id_token)
+            if token
+        },
+        key=len,
+        reverse=True,
+    )
+
+    def scrub(value):
+        if isinstance(value, dict):
+            return {key: scrub(item) for key, item in value.items() if key.lower() not in TOKEN_FIELDS}
+        if isinstance(value, list):
+            return [scrub(item) for item in value]
+        if isinstance(value, str):
+            for token in secrets:
+                if token in value:
+                    return "[REDACTED]"
+        return value
+
+    return scrub(data)
 
 
 def _deep_get(data: dict[str, Any], *keys: str) -> Any:

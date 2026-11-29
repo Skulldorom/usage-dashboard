@@ -3,7 +3,7 @@ import errno
 import html
 import logging
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from datetime import UTC, datetime, timedelta
@@ -11,7 +11,8 @@ from secrets import token_urlsafe
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import and_, asc, delete, desc, func, or_, select
+from sqlalchemy import and_, asc, delete, desc, func, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.analytics.normalizer import normalize_native, normalize_snapshots, parse_time
@@ -43,7 +44,10 @@ from app.models import (
     UsageSnapshot,
 )
 from app.providers import codex_oauth
-from app.providers.errors import classify_exception, log_provider_failure
+from app.providers.codex import REFRESH_LEAD, CodexAdapter, CodexCredentials, codex_public_extra
+from app.providers.codex_lifecycle import CodexLifecycle
+from app.providers.codex_ownership import CodexOwnershipConflict, assign_codex_refresh, retire_codex_refresh
+from app.providers.errors import ProviderError, classify_exception, log_provider_failure
 from app.providers.registry import get_adapter_class, list_providers
 from app.schemas import (
     AlertStateRead,
@@ -240,7 +244,10 @@ async def _finish_codex_browser_flow(
                 current.completed_at = datetime.now(UTC)
         return True, "Codex connected successfully. You can close this window.", config_read
     except Exception as exc:
-        message = _safe_browser_error(exc)
+        if isinstance(exc, HTTPException) and exc.status_code == 409:
+            message = "Codex credential could not be assigned. Start a fresh authorization."
+        else:
+            message = _safe_browser_error(exc)
         async with _codex_device_lock:
             current = _codex_browser_flows.get(flow_id)
             if current and current.status == "processing":
@@ -451,6 +458,16 @@ async def _unique_label(session: AsyncSession, provider: str, requested: str | N
     return f"{provider_slug}-{index}"
 
 
+async def _lock_config_for_update(session: AsyncSession, config_id: int) -> ProviderConfig | None:
+    if session.bind.dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. Acquire the write lock before loading the
+        # credential so an exchange claim cannot race a replacement.
+        await session.execute(
+            update(ProviderConfig).where(ProviderConfig.id == config_id).values(updated_at=ProviderConfig.updated_at)
+        )
+    return await session.get(ProviderConfig, config_id, with_for_update=True, populate_existing=True)
+
+
 async def _save_codex_secret(
     session: AsyncSession,
     secret: str,
@@ -459,14 +476,18 @@ async def _save_codex_secret(
     label: str | None = None,
     config_id: int | None = None,
 ) -> ProviderConfig:
-    encrypted = _crypto().encrypt(secret)
+    crypto = _crypto()
+    credentials = CodexCredentials.from_secret_json(secret)
+    encrypted = crypto.encrypt(secret)
     if config_id is not None:
-        config = await session.get(ProviderConfig, config_id)
+        config = await _lock_config_for_update(session, config_id)
         if not config or config.provider != "codex":
             raise HTTPException(status_code=404, detail="Codex provider config not found")
+        _check_codex_replacement(_read_old_config_secret(config), credentials)
         config.encrypted_api_key = encrypted
-        config.extra = {**(config.extra or {}), "auth_method": auth_method}
-        await session.commit()
+        config.usage_revision += 1
+        config.extra = {**codex_public_extra(config.extra or {}), "auth_method": auth_method}
+        await _store_codex_config(session, config, credentials)
         await session.refresh(config)
         return config
 
@@ -482,9 +503,41 @@ async def _save_codex_secret(
         display_order=int(display_order or 0) + 1 if display_order is not None else 0,
     )
     session.add(config)
-    await session.commit()
+    await _store_codex_config(session, config, credentials)
     await session.refresh(config)
     return config
+
+
+def _read_old_config_secret(config: ProviderConfig) -> str:
+    try:
+        return _crypto().decrypt(config.encrypted_api_key)
+    except CryptoError:
+        if config.provider != "codex":
+            raise
+        return ""  # Permit replacing a legacy bundle that cannot be decrypted.
+
+
+def _check_codex_replacement(old_secret: str, replacement: CodexCredentials) -> None:
+    try:
+        current = CodexCredentials.from_secret_json(old_secret)
+    except ValueError:
+        return  # Allow repairing a malformed legacy credential.
+    if current.refresh_blocked and replacement.refresh_token == current.refresh_token:
+        raise HTTPException(status_code=409, detail="Reconnect Codex with a new OAuth credential")
+
+
+async def _store_codex_config(session: AsyncSession, config: ProviderConfig, credentials: CodexCredentials) -> None:
+    # Flush the config first: every credential writer locks config before owner.
+    try:
+        await session.flush()
+        await assign_codex_refresh(session, config.id, _crypto().codex_refresh_fingerprint(credentials.refresh_token))
+        await session.commit()
+    except CodexOwnershipConflict:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Codex refresh credential is already in use or retired") from None
+    except SQLAlchemyError:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Database rejected the Codex configuration") from None
 
 
 @router.get("/auth/status", response_model=AuthStatusRead)
@@ -626,8 +679,11 @@ async def wait_initial_polls() -> None:
 )
 async def create_config(payload: ProviderConfigCreate, session: AsyncSession = Depends(get_session)):
     _validate_openrouter_config(payload.provider, payload.base_url, payload.extra)
+    credentials = None
     try:
         get_adapter_class(payload.provider)
+        if payload.provider == "codex":
+            credentials = CodexCredentials.from_secret_json(payload.api_key, payload.extra)
         encrypted = _crypto().encrypt(payload.api_key)
     except (ValueError, CryptoError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -656,7 +712,12 @@ async def create_config(payload: ProviderConfigCreate, session: AsyncSession = D
     _normalize_and_validate_billing(config)
     session.add(config)
     try:
-        await session.commit()
+        if credentials is not None:
+            await _store_codex_config(session, config, credentials)
+        else:
+            await session.commit()
+    except HTTPException:
+        raise
     except Exception as exc:
         await session.rollback()
         raise HTTPException(
@@ -668,17 +729,7 @@ async def create_config(payload: ProviderConfigCreate, session: AsyncSession = D
     return _config_read(config)
 
 
-@router.post("/configs/test", response_model=ProviderUsageRead, dependencies=[Depends(require_admin_auth)])
-async def test_config(payload: ProviderConfigCreate):
-    try:
-        adapter_cls = get_adapter_class(payload.provider)
-        adapter = adapter_cls(
-            payload.api_key, base_url=payload.base_url, timeout=settings.request_timeout_seconds, extra=payload.extra
-        )
-        usage = await adapter.fetch_usage()
-    except Exception as exc:
-        detail = "Provider connection test failed" if payload.provider == "openrouter" else str(exc)
-        raise HTTPException(status_code=400, detail=detail) from None
+def _usage_read(usage):
     return {
         "status": usage.status,
         "summary": usage.summary,
@@ -687,14 +738,58 @@ async def test_config(payload: ProviderConfigCreate):
     }
 
 
+@router.post("/configs/test", response_model=ProviderUsageRead, dependencies=[Depends(require_admin_auth)])
+async def test_config(payload: ProviderConfigCreate):
+    try:
+        adapter_cls = get_adapter_class(payload.provider)
+        adapter = adapter_cls(
+            payload.api_key, base_url=payload.base_url, timeout=settings.request_timeout_seconds, extra=payload.extra
+        )
+        # No durable config owns these credentials. A test must not consume an
+        # unsaved refresh token or return the rotated one to the caller.
+        return _usage_read(await adapter.fetch_usage())
+    except Exception as exc:
+        if payload.provider == "openrouter":
+            detail = "Provider connection test failed"
+        elif payload.provider == "codex" and not isinstance(exc, (ValueError, ProviderError)):
+            detail = "Codex connection test failed"
+        else:
+            detail = str(exc)
+        raise HTTPException(status_code=400, detail=detail) from None
+
+
+@router.post("/configs/{config_id}/test", response_model=ProviderUsageRead, dependencies=[Depends(require_admin_auth)])
+async def test_saved_config(config_id: int, session: AsyncSession = Depends(get_session)):
+    config = await session.get(ProviderConfig, config_id)
+    if not config or config.provider != "codex":
+        raise HTTPException(status_code=404, detail="Codex provider config not found")
+    # Release the read transaction before the lifecycle checks out a separate
+    # connection, so concurrent validation cannot exhaust the pool with readers.
+    await session.commit()
+    error = None
+    try:
+        adapter = _adapter_for_config(config, allow_disabled=True)
+        usage = await adapter.fetch_usage()
+    except Exception as exc:
+        error = _poll_error(config, exc)
+    current_revision = await session.scalar(select(ProviderConfig.usage_revision).where(ProviderConfig.id == config_id))
+    if current_revision != config.usage_revision:
+        raise HTTPException(status_code=409, detail="Provider configuration changed while validating; retry")
+    if error:
+        raise HTTPException(status_code=400, detail=error.message)
+    return _usage_read(usage)
+
+
 @router.post(
     "/codex/oauth/device/start", response_model=CodexDeviceStartRead, dependencies=[Depends(require_admin_auth)]
 )
 async def start_codex_device_oauth():
     try:
         device = await codex_oauth.start_device_authorization(timeout=settings.request_timeout_seconds)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to start Codex device authorization") from None
     flow_id = token_urlsafe(32)
     async with _codex_device_lock:
         _prune_codex_device_flows()
@@ -723,7 +818,12 @@ async def poll_codex_device_oauth(
             "config": None,
         }
 
-    result = await codex_oauth.poll_device_authorization(device.device_code, timeout=settings.request_timeout_seconds)
+    try:
+        result = await codex_oauth.poll_device_authorization(
+            device.device_code, timeout=settings.request_timeout_seconds
+        )
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to complete Codex device authorization") from None
     if result.get("status") != "completed":
         return {
             "status": result.get("status", "failed"),
@@ -877,10 +977,22 @@ def _normalize_and_validate_billing(config: ProviderConfig) -> None:
 
 @router.patch("/configs/{config_id}", response_model=ProviderConfigRead, dependencies=[Depends(require_admin_auth)])
 async def update_config(config_id: int, payload: ProviderConfigUpdate, session: AsyncSession = Depends(get_session)):
-    config = await session.get(ProviderConfig, config_id)
+    config = await _lock_config_for_update(session, config_id)
     if not config:
         raise HTTPException(status_code=404, detail="Provider config not found")
-    old_key = _crypto().decrypt(config.encrypted_api_key)
+    old_key = _read_old_config_secret(config)
+    replacement = None
+    if config.provider == "codex":
+        try:
+            if payload.api_key is not None:
+                replacement = CodexCredentials.from_secret_json(payload.api_key, payload.extra)
+                _check_codex_replacement(old_key, replacement)
+                replacement = replace(replacement, recovery_not_before=None, retry_at=None, refresh_state=None)
+                payload.api_key = replacement.to_secret_json()
+            elif payload.extra != codex_public_extra(payload.extra):
+                raise ValueError("Codex OAuth tokens must be stored encrypted, not in plaintext extra")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
     old_base_url = config.base_url
     old_extra = dict(config.extra or {})
     if config.provider == "openrouter" and payload.has_update_for("extra"):
@@ -896,7 +1008,7 @@ async def update_config(config_id: int, payload: ProviderConfigUpdate, session: 
             payload.api_key = replacement_key
     if payload.has_update_for("label") and payload.label is not None:
         config.label = payload.label
-    if payload.has_update_for("api_key") and payload.api_key is not None:
+    if payload.api_key is not None and payload.api_key != old_key:
         config.encrypted_api_key = _crypto().encrypt(payload.api_key)
     if payload.has_update_for("base_url"):
         config.base_url = payload.base_url
@@ -929,7 +1041,11 @@ async def update_config(config_id: int, payload: ProviderConfigUpdate, session: 
     )
     if identity_changed:
         config.usage_revision = (config.usage_revision or 1) + 1
-    await session.commit()
+    if replacement is not None:
+        # Lock before changing ownership even when re-saving an identical bundle.
+        await _store_codex_config(session, config, replacement)
+    else:
+        await session.commit()
     await session.refresh(config)
     return _config_read(config)
 
@@ -941,6 +1057,8 @@ async def delete_config(config_id: int, session: AsyncSession = Depends(get_sess
     result = await session.execute(delete(ProviderConfig).where(ProviderConfig.id == config_id))
     if result.rowcount == 0:
         raise HTTPException(status_code=404, detail="Provider config not found")
+    # SQLite deployments may not enable FK actions. Retire ownership there too.
+    await retire_codex_refresh(session, config_id)
     await session.commit()
 
 
@@ -976,27 +1094,45 @@ async def config_history(
     return result.scalars().all()
 
 
+def _adapter_for_config(config: ProviderConfig, analytics_state: dict | None = None, *, allow_disabled: bool = False):
+    adapter_cls = get_adapter_class(config.provider)
+    crypto = _crypto()
+    adapter_extra = dict(config.extra or {})
+    if config.provider == "openrouter" and adapter_extra.get("monitoring_mode") == "account_wide":
+        adapter_extra.update({"_analytics_revision": config.usage_revision, "_analytics_state": analytics_state or {}})
+    adapter = adapter_cls(
+        crypto.decrypt(config.encrypted_api_key),
+        base_url=config.base_url,
+        timeout=settings.request_timeout_seconds,
+        extra=adapter_extra,
+    )
+    if isinstance(adapter, CodexAdapter):
+        # Existing scheduled polling is the background refresh driver. With a
+        # longer poll interval, refresh before the token can expire between ticks.
+        lead = REFRESH_LEAD
+        if settings.auto_poll_enabled:
+            lead += timedelta(minutes=settings.auto_poll_interval_minutes)
+        lifecycle = CodexLifecycle(
+            engine, crypto, config.id, config.usage_revision, adapter, lead, allow_disabled=allow_disabled
+        )
+        adapter.refresh_credentials = lifecycle.resolve
+        adapter.record_usage_success = lifecycle.record_usage_success
+    return adapter
+
+
+def _poll_error(config: ProviderConfig, exc: Exception) -> ProviderError:
+    if config.provider == "codex" and not isinstance(exc, ProviderError):
+        # A database or parsing exception may embed parameters/upstream data.
+        return ProviderError(message="Codex connection failed", stage="fetch_usage")
+    return classify_exception(exc, stage="fetch_usage")
+
+
 async def _snapshot_for_config(
     config: ProviderConfig, analytics_state: dict | None = None
 ) -> tuple[UsageSnapshot, list[dict]]:
     try:
-        adapter_cls = get_adapter_class(config.provider)
-        crypto = _crypto()
-        adapter_extra = dict(config.extra or {})
-        if config.provider == "openrouter" and adapter_extra.get("monitoring_mode") == "account_wide":
-            adapter_extra.update(
-                {"_analytics_revision": config.usage_revision, "_analytics_state": analytics_state or {}}
-            )
-        adapter = adapter_cls(
-            crypto.decrypt(config.encrypted_api_key),
-            base_url=config.base_url,
-            timeout=settings.request_timeout_seconds,
-            extra=adapter_extra,
-        )
+        adapter = _adapter_for_config(config, analytics_state)
         usage = await adapter.fetch_usage()
-        updated_secret = getattr(adapter, "updated_secret", None)
-        if updated_secret:
-            config.encrypted_api_key = crypto.encrypt(updated_secret)
         snapshot = UsageSnapshot(
             provider_config_id=config.id,
             provider=config.provider,
@@ -1010,7 +1146,7 @@ async def _snapshot_for_config(
         )
         native = adapter.native_observations(usage.raw)
     except Exception as exc:  # noqa: BLE001 - classify + record, never leak secrets
-        error = classify_exception(exc, stage="fetch_usage")
+        error = _poll_error(config, exc)
         snapshot = UsageSnapshot(
             provider_config_id=config.id,
             provider=config.provider,
@@ -1311,6 +1447,8 @@ async def _poll_enabled_configs(session: AsyncSession) -> list[UsageSnapshot]:
                     "next_backfill_start": row.backfill_cursor.isoformat() if row.backfill_cursor else None,
                     "backfill_complete": row.backfill_complete,
                 }
+    # Do not hold a pool connection while independent Codex refreshes commit.
+    await session.commit()
     results = (
         await asyncio.gather(
             *(
@@ -1412,6 +1550,8 @@ async def poll_config(config_id: int, session: AsyncSession = Depends(get_sessio
 
 async def _poll_one(config: ProviderConfig, session: AsyncSession) -> UsageSnapshot:
     revision = config.usage_revision
+    # The credential exchange uses short, independent database transactions.
+    await session.commit()
     snapshot, native = await _snapshot_for_config(config)
     current_revision = await session.scalar(select(ProviderConfig.usage_revision).where(ProviderConfig.id == config.id))
     if current_revision != revision:

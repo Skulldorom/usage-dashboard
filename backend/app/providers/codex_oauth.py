@@ -8,11 +8,14 @@ from typing import Any
 
 import httpx
 
-from app.providers.codex import CodexCredentials
+from app.providers.codex import (
+    OPENAI_OAUTH_CLIENT_ID,
+    OPENAI_OAUTH_TOKEN_URL,
+    CodexCredentials,
+    _expires_at_from_response,
+)
 
-OPENAI_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 OPENAI_OAUTH_SCOPE = "openid profile email offline_access"
-OPENAI_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 OPENAI_OAUTH_DEVICE_CODE_URL = "https://auth.openai.com/oauth/device/code"
 OPENAI_OAUTH_AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize"
 OPENAI_OAUTH_REDIRECT_URI = "http://localhost:1455/auth/callback"
@@ -83,8 +86,7 @@ def authorization_code_from_callback(callback: str, *, expected_state: str) -> s
     query = parsed.query if parsed.query else value
     params = parse_qs(query, keep_blank_values=False)
     if "error" in params:
-        error = params.get("error_description", params.get("error", ["OpenAI authorization failed"]))[0]
-        raise ValueError(_truncate(error))
+        raise ValueError("OpenAI authorization failed")
     state = params.get("state", [None])[0]
     if state and state != expected_state:
         raise ValueError("OpenAI OAuth state mismatch; start a new Codex login")
@@ -133,7 +135,7 @@ async def start_device_authorization(*, timeout: float = 20.0) -> CodexDeviceSta
         )
     if not response.is_success:
         raise ValueError(f"Codex device authorization failed: {_safe_oauth_error(response)}")
-    data = response.json()
+    data = _oauth_error_payload(response)
     device_code = _clean_string(data.get("device_code"))
     user_code = _clean_string(data.get("user_code"))
     verification_uri = _clean_string(data.get("verification_uri")) or "https://auth.openai.com/codex/device"
@@ -181,26 +183,26 @@ async def poll_device_authorization(device_code: str, *, timeout: float = 20.0) 
 
 
 def _secret_from_token_response(data: dict[str, Any]) -> str:
+    if not isinstance(data, dict):
+        raise ValueError("Codex token response was invalid")
     access_token = _clean_string(data.get("access_token"))
     refresh_token = _clean_string(data.get("refresh_token"))
     if not access_token or not refresh_token:
         raise ValueError("Codex token response did not include access and refresh tokens")
-    expires_at = _expires_at(data)
     id_token = _clean_string(data.get("id_token"))
-    account_id = _extract_account_id(id_token) if id_token else None
+    workspace_id = _clean_string(data.get("workspace_id"))
+    account_id = _clean_string(data.get("account_id") or data.get("chatgpt_account_id"))
+    if not account_id and id_token:
+        account_id = _extract_account_id(id_token)
     return CodexCredentials(
         access_token=access_token,
         refresh_token=refresh_token,
-        expires_at=expires_at,
-        account_id=account_id,
+        expires_at=_expires_at_from_response(data),
+        account_id=account_id or workspace_id,
+        workspace_id=workspace_id,
+        id_token=id_token,
+        last_refresh_at=datetime.now(UTC),
     ).to_secret_json()
-
-
-def _expires_at(data: dict[str, Any]) -> datetime | None:
-    expires_in = _positive_int(data.get("expires_in"))
-    if not expires_in:
-        return None
-    return datetime.now(UTC) + timedelta(seconds=expires_in)
 
 
 def _extract_account_id(id_token: str) -> str | None:
@@ -252,18 +254,7 @@ def _safe_oauth_error(response: httpx.Response) -> str:
             f"({CODEX_DEVICE_AUTH_SETTINGS_URL}), then start a new Codex device login. "
             "For workspace accounts, an admin may need to allow device code authentication."
         )
-    data = _oauth_error_payload(response)
-    description = _clean_string(data.get("error_description"))
-    oauth_error = _clean_string(data.get("error"))
-    if description:
-        return _truncate(description)
-    if oauth_error:
-        return _truncate(oauth_error)
     return f"HTTP {response.status_code}"
-
-
-def _truncate(value: str, max_length: int = 240) -> str:
-    return value if len(value) <= max_length else f"{value[:max_length]}..."
 
 
 def _clean_string(value: Any) -> str | None:

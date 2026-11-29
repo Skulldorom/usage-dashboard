@@ -25,6 +25,7 @@ logger = logging.getLogger("usage_dashboard.providers")
 
 # Stable error categories.
 AUTHENTICATION = "authentication"
+ACCOUNT_ACCESS = "account_access"
 RATE_LIMIT = "rate_limit"
 NETWORK = "network"
 TIMEOUT = "timeout"
@@ -38,6 +39,7 @@ UNKNOWN = "unknown"
 ERROR_CATEGORIES = frozenset(
     {
         AUTHENTICATION,
+        ACCOUNT_ACCESS,
         RATE_LIMIT,
         NETWORK,
         TIMEOUT,
@@ -107,6 +109,9 @@ class ProviderError(Exception):
         self.endpoint = sanitize_url(self.endpoint)
         if self.response_body is not None:
             self.response_body = truncate(redact_text(self.response_body))
+
+    def __str__(self) -> str:
+        return self.message
 
     def to_dict(self) -> dict:
         """Sanitized, API-safe representation. Never includes raw payloads."""
