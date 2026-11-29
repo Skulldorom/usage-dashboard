@@ -13,6 +13,17 @@ pytest
 Tests live under `backend/tests/`. `pytest.ini` sets `pythonpath = backend` so
 imports resolve to `app.*` without an editable install.
 
+To compare PostgreSQL major versions locally, start disposable instances and
+create two databases on each. Point `DATABASE_URL` at the disposable migration
+database and run `alembic upgrade head`, `alembic downgrade base`, and
+`alembic upgrade head`. Then set `POSTGRES_MIGRATION_TEST=1` to include the
+migration regression. For the ordinary database-backed fixtures, set
+`POSTGRES_FIXTURE_URL` to a loopback `postgresql+asyncpg` URL for the separate
+`usage_dashboard_test` database. The fixture role must be able to create and
+remove schemas. Ordinary fixtures create their own schema from model metadata;
+they do not replace the separate Alembic check. Without `POSTGRES_FIXTURE_URL`,
+ordinary fixtures use SQLite. Never set either URL to a live database.
+
 ## Frontend
 
 ```bash

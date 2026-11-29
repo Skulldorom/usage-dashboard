@@ -25,8 +25,8 @@ baked into the published image and is not a runtime override.
 ## Database and persistence
 
 PostgreSQL is required. Supply an existing PostgreSQL service or run a
-PostgreSQL 18 container. Persist PostgreSQL at `/var/lib/postgresql` (the parent
-directory required by the `postgres:18-alpine` image), and never publish its
+PostgreSQL 19 container. Existing PostgreSQL 18 servers remain supported. Mount
+both official images at `/var/lib/postgresql`, and never publish the database
 port unless your network design requires it.
 
 This example creates the same topology as Compose:
@@ -41,9 +41,9 @@ docker run -d --name db --network usage-dashboard --restart unless-stopped \
   -e POSTGRES_USER=usage_dashboard \
   -e POSTGRES_PASSWORD='<strong-url-safe-password>' \
   -v usage-dashboard-postgres:/var/lib/postgresql \
-  --health-cmd='pg_isready -U usage_dashboard -d usage_dashboard' \
+  --health-cmd='pg_isready -h 127.0.0.1 -U usage_dashboard -d usage_dashboard' \
   --health-interval=10s --health-timeout=5s --health-retries=5 \
-  postgres:18-alpine
+  postgres:19-alpine
 ```
 
 Wait until PostgreSQL is healthy before starting the backend.
@@ -112,6 +112,10 @@ balancer in front of port `3000`.
 Open `http://localhost:3000` and follow [First-run setup](/getting-started/first-run).
 
 ## Upgrade
+
+Keep the existing PostgreSQL major for application-only updates. To move an
+existing PostgreSQL 18 database, follow the [PostgreSQL upgrade runbook](/getting-started/postgresql-upgrade)
+before starting the backend against the new database.
 
 1. Back up PostgreSQL and the secret containing `ENCRYPTION_KEY`.
 2. Pull the same target tag for both images.

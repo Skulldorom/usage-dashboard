@@ -2,14 +2,13 @@ import asyncio
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import httpx
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api import routes
 from app.api.routes import _crypto
@@ -17,51 +16,44 @@ from app.core.auth import _hash_secret
 from app.core.config import Settings, settings
 from app.database import get_session
 from app.main import app
-from app.models import AdminCredential, ApiToken, Base, ProviderConfig, UsageSnapshot
+from app.models import AdminCredential, ApiToken, ProviderConfig, UsageSnapshot
 from app.providers.base import Metric, ProviderAdapter, ProviderUsage
 from app.providers.registry import ADAPTERS
-
-DB = Path("/tmp/usage_dashboard_test_api.db")
-TEST_DATABASE_URL = f"sqlite+aiosqlite:///{DB}"
+from db_fixtures import fixture_engine
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def sqlite_db(monkeypatch):
+async def db_session(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "homepage_allowed_hosts_raw", "")
     monkeypatch.setattr(settings, "snapshot_retention_days", 90)
-    if DB.exists():
-        DB.unlink()
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    async with Session() as session:
-        session.add(
-            AdminCredential(
-                password_hash="test-only",
-                session_tokens=[
-                    {
-                        "token_hash": _hash_secret("test-admin-session-token-123"),
-                        "expires_at": "2999-01-01T00:00:00+00:00",
-                    }
-                ],
-            )
-        )
-        await session.commit()
-
-    async def override_session():
+    async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
+        Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            yield session
+            session.add(
+                AdminCredential(
+                    password_hash="test-only",
+                    session_tokens=[
+                        {
+                            "token_hash": _hash_secret("test-admin-session-token-123"),
+                            "expires_at": "2999-01-01T00:00:00+00:00",
+                        }
+                    ],
+                )
+            )
+            await session.commit()
 
-    app.dependency_overrides[get_session] = override_session
-    monkeypatch.setattr(routes, "engine", engine)
-    monkeypatch.setattr(routes, "_auto_poll_lock", asyncio.Lock())
-    yield Session
-    await routes.stop_initial_polls()
-    app.dependency_overrides.clear()
-    await engine.dispose()
-    if DB.exists():
-        DB.unlink()
+        async def override_session():
+            async with Session() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_session
+        monkeypatch.setattr(routes, "engine", engine)
+        monkeypatch.setattr(routes, "_auto_poll_lock", asyncio.Lock())
+        try:
+            yield Session
+        finally:
+            await routes.wait_initial_polls()
+            app.dependency_overrides.clear()
 
 
 class FakeAdapter(ProviderAdapter):
@@ -197,7 +189,7 @@ async def test_poll_status_reports_auto_poll_schedule(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_patch_config_base_url_null_clears_override(sqlite_db):
+async def test_patch_config_base_url_null_clears_override(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         auth = {"Authorization": "Bearer test-admin-session-token-123"}
         created = await client.post(
@@ -218,13 +210,13 @@ async def test_patch_config_base_url_null_clears_override(sqlite_db):
         assert updated.status_code == 200, updated.text
         assert updated.json()["base_url"] is None
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         db_base_url = await session.scalar(select(ProviderConfig.base_url).where(ProviderConfig.id == config_id))
     assert db_base_url is None
 
 
 @pytest.mark.asyncio
-async def test_patch_config_rotates_secret_without_exposing_token(sqlite_db):
+async def test_patch_config_rotates_secret_without_exposing_token(db_session):
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         created = await client.post(
@@ -252,7 +244,7 @@ async def test_patch_config_rotates_secret_without_exposing_token(sqlite_db):
         assert "old-secret-token" not in listed.text
         assert "new-secret-token" not in listed.text
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         encrypted = await session.scalar(select(ProviderConfig.encrypted_api_key).where(ProviderConfig.id == config_id))
     from app.api import routes
 
@@ -266,7 +258,7 @@ def test_admin_token_env_is_ignored_by_settings():
 
 
 @pytest.mark.asyncio
-async def test_openrouter_account_config_persists_mode_rotates_credential_and_polls(sqlite_db, monkeypatch):
+async def test_openrouter_account_config_persists_mode_rotates_credential_and_polls(db_session, monkeypatch):
     class OpenRouterProbe(ProviderAdapter):
         id = "openrouter"
         name = "OpenRouter"
@@ -347,7 +339,7 @@ async def test_openrouter_account_config_persists_mode_rotates_credential_and_po
         for invalid_switch in invalid_switches:
             rejected = await client.patch(f"/api/v1/configs/{config_id}", json=invalid_switch, headers=auth)
             assert rejected.status_code == 422
-            async with sqlite_db() as session:
+            async with db_session() as session:
                 config = await session.get(ProviderConfig, config_id)
                 assert config.extra == {"monitoring_mode": "account_wide"}
                 assert config.base_url is None
@@ -361,13 +353,13 @@ async def test_openrouter_account_config_persists_mode_rotates_credential_and_po
         assert switched.status_code == 200, switched.text
         assert switched.json()["extra"] == {"monitoring_mode": "individual_key"}
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = await session.get(ProviderConfig, config_id)
         assert _crypto().decrypt(config.encrypted_api_key) == "individual-secret"
 
 
 @pytest.mark.asyncio
-async def test_openrouter_legacy_config_defaults_to_individual_mode(sqlite_db, monkeypatch):
+async def test_openrouter_legacy_config_defaults_to_individual_mode(db_session, monkeypatch):
     class OpenRouterProbe(ProviderAdapter):
         id = "openrouter"
         name = "OpenRouter"
@@ -382,7 +374,7 @@ async def test_openrouter_legacy_config_defaults_to_individual_mode(sqlite_db, m
 
     monkeypatch.setitem(ADAPTERS, "openrouter", OpenRouterProbe)
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = ProviderConfig(
             provider="openrouter",
             label="legacy",
@@ -482,9 +474,9 @@ async def test_homepage_allows_configured_hosts_without_admin_auth(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_homepage_provider_list_has_enabled_rows_with_preferred_usage(sqlite_db):
+async def test_homepage_provider_list_has_enabled_rows_with_preferred_usage(db_session):
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         firecrawl = ProviderConfig(
             provider="firecrawl",
             label="main",
@@ -641,9 +633,9 @@ def test_homepage_usage_text_omits_unavailable_codex_session_window():
 
 
 @pytest.mark.asyncio
-async def test_config_order_and_visibility_controls_dashboard_and_homepage(sqlite_db):
+async def test_config_order_and_visibility_controls_dashboard_and_homepage(db_session):
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         first = ProviderConfig(
             provider="fake",
             label="first",
@@ -741,9 +733,9 @@ async def test_config_order_and_visibility_controls_dashboard_and_homepage(sqlit
 
 @pytest.mark.asyncio
 async def test_homepage_uses_canonical_name_without_repeating_single_config_label(
-    sqlite_db,
+    db_session,
 ):
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = ProviderConfig(
             provider="fake",
             label="main",
@@ -802,11 +794,9 @@ async def test_missing_auth_returns_401_but_whitelisted_homepage_still_loads(
 
 
 @pytest.mark.asyncio
-async def test_config_history_returns_recent_snapshots_in_ascending_order():
+async def test_config_history_returns_recent_snapshots_in_ascending_order(db_session):
     now = datetime.now(UTC)
-    engine = create_async_engine(TEST_DATABASE_URL)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    async with Session() as session:
+    async with db_session() as session:
         config = ProviderConfig(provider="firecrawl", label="main", encrypted_api_key="encrypted")
         session.add(config)
         await session.flush()
@@ -842,7 +832,6 @@ async def test_config_history_returns_recent_snapshots_in_ascending_order():
         session.add_all(snapshots)
         await session.commit()
         config_id = config.id
-    await engine.dispose()
 
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -900,7 +889,7 @@ async def test_config_test_endpoint_returns_usage_without_persisting(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_codex_provider_config_keeps_oauth_tokens_encrypted(sqlite_db):
+async def test_codex_provider_config_keeps_oauth_tokens_encrypted(db_session):
     from app.api import routes
     from app.core.crypto import CryptoService
     from app.providers.codex import CodexCredentials
@@ -946,7 +935,7 @@ async def test_codex_provider_config_keeps_oauth_tokens_encrypted(sqlite_db):
         assert "api_key" not in payload
         assert payload["extra"] == {"note": "safe metadata"}
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = (await session.execute(select(ProviderConfig).where(ProviderConfig.id == payload["id"]))).scalar_one()
         stored_secret = CryptoService(settings.encryption_key).decrypt(config.encrypted_api_key)
         assert json.loads(stored_secret)["refresh_token"] == "refresh-token"
@@ -979,7 +968,7 @@ async def test_codex_provider_config_keeps_oauth_tokens_encrypted(sqlite_db):
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setitem(ADAPTERS, "codex", RefreshingCodexAdapter)
     try:
-        async with sqlite_db() as session:
+        async with db_session() as session:
             config = await session.get(ProviderConfig, payload["id"])
             snapshot = await routes._poll_one(config, session)
             assert snapshot.summary == "refreshed"
@@ -991,7 +980,7 @@ async def test_codex_provider_config_keeps_oauth_tokens_encrypted(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_codex_device_oauth_flow_returns_only_public_code_then_saves_encrypted_provider(sqlite_db, monkeypatch):
+async def test_codex_device_oauth_flow_returns_only_public_code_then_saves_encrypted_provider(db_session, monkeypatch):
     from app.api import routes
     from app.core.crypto import CryptoService
     from app.providers.codex import CodexCredentials
@@ -1054,7 +1043,7 @@ async def test_codex_device_oauth_flow_returns_only_public_code_then_saves_encry
         assert "access_token" not in completed.text
         assert "refresh_token" not in completed.text
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = (await session.execute(select(ProviderConfig).where(ProviderConfig.provider == "codex"))).scalar_one()
         stored_secret = CryptoService(settings.encryption_key).decrypt(config.encrypted_api_key)
         assert json.loads(stored_secret)["refresh_token"] == "device-refresh-token"
@@ -1102,7 +1091,9 @@ async def test_codex_device_oauth_poll_hides_raw_oauth_errors(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_codex_browser_oauth_returns_only_authorization_url_then_saves_encrypted_provider(sqlite_db, monkeypatch):
+async def test_codex_browser_oauth_returns_only_authorization_url_then_saves_encrypted_provider(
+    db_session, monkeypatch
+):
     from app.api import routes
     from app.core.crypto import CryptoService
     from app.providers.codex import CodexCredentials
@@ -1148,7 +1139,7 @@ async def test_codex_browser_oauth_returns_only_authorization_url_then_saves_enc
         assert "browser-access-token" not in completed.text
         assert "browser-refresh-token" not in completed.text
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = (await session.execute(select(ProviderConfig).where(ProviderConfig.provider == "codex"))).scalar_one()
         stored_secret = CryptoService(settings.encryption_key).decrypt(config.encrypted_api_key)
         assert json.loads(stored_secret)["refresh_token"] == "browser-refresh-token"
@@ -1156,7 +1147,7 @@ async def test_codex_browser_oauth_returns_only_authorization_url_then_saves_enc
 
 
 @pytest.mark.asyncio
-async def test_codex_browser_oauth_can_replace_existing_provider_secret(sqlite_db, monkeypatch):
+async def test_codex_browser_oauth_can_replace_existing_provider_secret(db_session, monkeypatch):
     from app.api import routes
     from app.core.crypto import CryptoService
     from app.providers.codex import CodexCredentials
@@ -1216,7 +1207,7 @@ async def test_codex_browser_oauth_can_replace_existing_provider_secret(sqlite_d
         assert "old-browser-refresh-token" not in completed.text
         assert "new-browser-refresh-token" not in completed.text
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         configs = (
             (await session.execute(select(ProviderConfig).where(ProviderConfig.provider == "codex"))).scalars().all()
         )
@@ -1317,6 +1308,7 @@ async def test_poll_all_polls_enabled_configs_in_parallel(monkeypatch):
 @pytest.mark.asyncio
 async def test_snapshot_retention_prunes_old_rows_but_preserves_each_latest(
     monkeypatch,
+    db_session,
 ):
     monkeypatch.setitem(ADAPTERS, FakeAdapter.id, FakeAdapter)
     monkeypatch.setattr(settings, "snapshot_retention_days", 0)
@@ -1338,10 +1330,8 @@ async def test_snapshot_retention_prunes_old_rows_but_preserves_each_latest(
         first_id = first.json()["id"]
         second_id = second.json()["id"]
 
-        engine = create_async_engine(TEST_DATABASE_URL)
-        Session = async_sessionmaker(engine, expire_on_commit=False)
         old_time = datetime.now(UTC) - timedelta(days=30)
-        async with Session() as session:
+        async with db_session() as session:
             session.add_all(
                 [
                     UsageSnapshot(
@@ -1369,9 +1359,8 @@ async def test_snapshot_retention_prunes_old_rows_but_preserves_each_latest(
         polled = await client.post(f"/api/v1/configs/{first_id}/poll", headers=auth)
         assert polled.status_code == 200, polled.text
 
-        async with Session() as session:
+        async with db_session() as session:
             snapshot_count = await session.scalar(select(func.count()).select_from(UsageSnapshot))
-        await engine.dispose()
         assert snapshot_count == 2
 
         usage = await client.get("/api/v1/usage", headers=auth)
@@ -1382,7 +1371,7 @@ async def test_snapshot_retention_prunes_old_rows_but_preserves_each_latest(
 
 
 @pytest.mark.asyncio
-async def test_api_tokens_are_hashed_scoped_revocable_and_one_time(sqlite_db):
+async def test_api_tokens_are_hashed_scoped_revocable_and_one_time(db_session):
     admin = {"Authorization": "Bearer test-admin-session-token-123"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         created = await client.post(
@@ -1407,7 +1396,7 @@ async def test_api_tokens_are_hashed_scoped_revocable_and_one_time(sqlite_db):
         assert "token" not in listed_payload[0]
         assert token not in listed.text
 
-        async with sqlite_db() as session:
+        async with db_session() as session:
             record = (await session.execute(select(ApiToken))).scalar_one()
             assert record.token_hash != token
             assert len(record.token_hash) == 64
@@ -1437,7 +1426,7 @@ async def test_api_tokens_are_hashed_scoped_revocable_and_one_time(sqlite_db):
         assert relisted.status_code == 200, relisted.text
         assert relisted.json() == []
 
-        async with sqlite_db() as session:
+        async with db_session() as session:
             assert await session.get(ApiToken, token_id) is None
 
         after_revoke = await client.get("/api/v1/usage", headers=scoped)
@@ -1445,9 +1434,9 @@ async def test_api_tokens_are_hashed_scoped_revocable_and_one_time(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_previously_revoked_api_tokens_can_be_deleted(sqlite_db):
+async def test_previously_revoked_api_tokens_can_be_deleted(db_session):
     admin = {"Authorization": "Bearer test-admin-session-token-123"}
-    async with sqlite_db() as session:
+    async with db_session() as session:
         token = ApiToken(
             name="Old revoked token",
             token_hash="a" * 64,
@@ -1471,12 +1460,12 @@ async def test_previously_revoked_api_tokens_can_be_deleted(sqlite_db):
         assert relisted.status_code == 200, relisted.text
         assert relisted.json() == []
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         assert await session.get(ApiToken, token_id) is None
 
 
 @pytest.mark.asyncio
-async def test_api_token_scope_enforcement_and_admin_sessions(sqlite_db):
+async def test_api_token_scope_enforcement_and_admin_sessions(db_session):
     admin = {"Authorization": "Bearer test-admin-session-token-123"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         created = await client.post(
@@ -1547,10 +1536,10 @@ async def test_api_token_management_rejects_non_admin_tokens():
 
 
 @pytest.mark.asyncio
-async def test_usage_includes_alert_state_from_thresholds(sqlite_db):
+async def test_usage_includes_alert_state_from_thresholds(db_session):
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = ProviderConfig(
             provider="firecrawl",
             label="main",
@@ -1599,10 +1588,10 @@ async def test_usage_includes_alert_state_from_thresholds(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_usage_without_thresholds_stays_normal(sqlite_db):
+async def test_usage_without_thresholds_stays_normal(db_session):
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = ProviderConfig(provider="deepseek", label="main", encrypted_api_key="encrypted")
         session.add(config)
         await session.flush()
@@ -1629,7 +1618,7 @@ async def test_usage_without_thresholds_stays_normal(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_create_and_update_config_persist_thresholds(sqlite_db):
+async def test_create_and_update_config_persist_thresholds(db_session):
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         created = await client.post(
@@ -1722,9 +1711,9 @@ async def test_providers_endpoint_exposes_alert_metrics_catalog():
 
 
 @pytest.mark.asyncio
-async def test_usage_health_stale_preserves_last_good(sqlite_db):
+async def test_usage_health_stale_preserves_last_good(db_session):
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = ProviderConfig(provider="fake", label="main", encrypted_api_key="encrypted", is_enabled=True)
         session.add(config)
         await session.flush()
@@ -1771,9 +1760,9 @@ async def test_usage_health_stale_preserves_last_good(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_usage_health_healthy_omits_last_good(sqlite_db):
+async def test_usage_health_healthy_omits_last_good(db_session):
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = ProviderConfig(provider="fake", label="main", encrypted_api_key="encrypted", is_enabled=True)
         session.add(config)
         await session.flush()
@@ -1802,9 +1791,9 @@ async def test_usage_health_healthy_omits_last_good(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_usage_health_never_connected_and_error_states(sqlite_db):
+async def test_usage_health_never_connected_and_error_states(db_session):
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         empty = ProviderConfig(provider="fake", label="empty", encrypted_api_key="encrypted", is_enabled=True)
         failing = ProviderConfig(provider="fake", label="failing", encrypted_api_key="encrypted", is_enabled=True)
         session.add_all([empty, failing])
@@ -1836,7 +1825,7 @@ async def test_usage_health_never_connected_and_error_states(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_usage_health_is_not_bounded_by_history_window(sqlite_db):
+async def test_usage_health_is_not_bounded_by_history_window(db_session):
     """A long failure run must not hide an older successful snapshot.
 
     Health is derived from targeted queries (last success, last failure, failure
@@ -1844,7 +1833,7 @@ async def test_usage_health_is_not_bounded_by_history_window(sqlite_db):
     report ``stale`` with the retained last-known-good snapshot.
     """
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         config = ProviderConfig(provider="fake", label="main", encrypted_api_key="encrypted", is_enabled=True)
         session.add(config)
         await session.flush()
@@ -1888,7 +1877,7 @@ async def test_usage_health_is_not_bounded_by_history_window(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_codex_browser_oauth_status_callback_completion_and_replay(sqlite_db, monkeypatch):
+async def test_codex_browser_oauth_status_callback_completion_and_replay(db_session, monkeypatch):
     from app.api import routes
     from app.providers.codex import CodexCredentials
 
@@ -1904,7 +1893,7 @@ async def test_codex_browser_oauth_status_callback_completion_and_replay(sqlite_
 
     monkeypatch.setattr(settings, "codex_browser_oauth_auto_capture_enabled", True)
     monkeypatch.setattr(routes, "_start_codex_browser_listener", lambda loop: (True, None))
-    monkeypatch.setattr(routes, "engine", sqlite_db.kw["bind"])
+    monkeypatch.setattr(routes, "engine", db_session.kw["bind"])
     monkeypatch.setattr(routes.codex_oauth, "exchange_browser_authorization_code", fake_exchange)
 
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
@@ -1948,7 +1937,7 @@ async def test_codex_browser_oauth_status_callback_completion_and_replay(sqlite_
 
 
 @pytest.mark.asyncio
-async def test_codex_browser_callback_rejects_mismatched_flow_state(sqlite_db, monkeypatch):
+async def test_codex_browser_callback_rejects_mismatched_flow_state(db_session, monkeypatch):
     from app.api import routes
 
     monkeypatch.setattr(settings, "codex_browser_oauth_auto_capture_enabled", True)
@@ -2010,7 +1999,7 @@ async def test_codex_browser_default_disables_auto_capture_for_unknown_topology(
 
 
 @pytest.mark.asyncio
-async def test_codex_browser_duplicate_callbacks_only_exchange_once(sqlite_db, monkeypatch):
+async def test_codex_browser_duplicate_callbacks_only_exchange_once(db_session, monkeypatch):
     from app.api import routes
     from app.providers.codex import CodexCredentials
 
@@ -2025,7 +2014,7 @@ async def test_codex_browser_duplicate_callbacks_only_exchange_once(sqlite_db, m
 
     monkeypatch.setattr(settings, "codex_browser_oauth_auto_capture_enabled", True)
     monkeypatch.setattr(routes, "_start_codex_browser_listener", lambda loop: (True, None))
-    monkeypatch.setattr(routes, "engine", sqlite_db.kw["bind"])
+    monkeypatch.setattr(routes, "engine", db_session.kw["bind"])
     monkeypatch.setattr(routes.codex_oauth, "exchange_browser_authorization_code", fake_exchange)
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -2043,7 +2032,7 @@ async def test_codex_browser_duplicate_callbacks_only_exchange_once(sqlite_db, m
 
 
 @pytest.mark.asyncio
-async def test_codex_browser_manual_cannot_retarget_flow(sqlite_db, monkeypatch):
+async def test_codex_browser_manual_cannot_retarget_flow(db_session, monkeypatch):
     from app.api import routes
     from app.core.crypto import CryptoService
     from app.providers.codex import CodexCredentials
@@ -2086,7 +2075,7 @@ async def test_codex_browser_manual_cannot_retarget_flow(sqlite_db, monkeypatch)
         )
         assert completed.status_code == 200
         assert completed.json()["config"]["id"] == a.json()["id"]
-    async with sqlite_db() as session:
+    async with db_session() as session:
         rows = (await session.execute(select(ProviderConfig).order_by(ProviderConfig.id))).scalars().all()
         secrets = [
             json.loads(CryptoService(settings.encryption_key).decrypt(row.encrypted_api_key))["refresh_token"]
@@ -2096,7 +2085,7 @@ async def test_codex_browser_manual_cannot_retarget_flow(sqlite_db, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_codex_browser_raw_exception_is_sanitized(sqlite_db, monkeypatch):
+async def test_codex_browser_raw_exception_is_sanitized(db_session, monkeypatch):
     from app.api import routes
 
     async def fake_exchange(code: str, code_verifier: str, *, timeout: float):
@@ -2104,7 +2093,7 @@ async def test_codex_browser_raw_exception_is_sanitized(sqlite_db, monkeypatch):
 
     monkeypatch.setattr(settings, "codex_browser_oauth_auto_capture_enabled", True)
     monkeypatch.setattr(routes, "_start_codex_browser_listener", lambda loop: (True, None))
-    monkeypatch.setattr(routes, "engine", sqlite_db.kw["bind"])
+    monkeypatch.setattr(routes, "engine", db_session.kw["bind"])
     monkeypatch.setattr(routes.codex_oauth, "exchange_browser_authorization_code", fake_exchange)
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -2125,7 +2114,7 @@ async def test_codex_browser_raw_exception_is_sanitized(sqlite_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_codex_browser_manual_retry_after_automatic_exchange_failure(sqlite_db, monkeypatch):
+async def test_codex_browser_manual_retry_after_automatic_exchange_failure(db_session, monkeypatch):
     from app.api import routes
     from app.providers.codex import CodexCredentials
 
@@ -2140,7 +2129,7 @@ async def test_codex_browser_manual_retry_after_automatic_exchange_failure(sqlit
 
     monkeypatch.setattr(settings, "codex_browser_oauth_auto_capture_enabled", True)
     monkeypatch.setattr(routes, "_start_codex_browser_listener", lambda loop: (True, None))
-    monkeypatch.setattr(routes, "engine", sqlite_db.kw["bind"])
+    monkeypatch.setattr(routes, "engine", db_session.kw["bind"])
     monkeypatch.setattr(routes.codex_oauth, "exchange_browser_authorization_code", fake_exchange)
     auth = {"Authorization": "Bearer test-admin-session-token-123"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

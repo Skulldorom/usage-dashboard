@@ -77,7 +77,7 @@ alembic upgrade head
 pytest tests/test_postgres_migrations.py
 ```
 
-That job uses a PostgreSQL 18 service, `DATABASE_URL`, `ENCRYPTION_KEY`, and `POSTGRES_MIGRATION_TEST=1`. Run the equivalent checks for migration or PostgreSQL-specific changes.
+That job uses a PostgreSQL 19 service, `DATABASE_URL`, `ENCRYPTION_KEY`, and `POSTGRES_MIGRATION_TEST=1`. Run the equivalent checks for migration or PostgreSQL-specific changes.
 
 ## Frontend conventions
 

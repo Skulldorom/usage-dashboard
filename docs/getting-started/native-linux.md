@@ -14,8 +14,9 @@ Vite production build; the Vite development server is not used.
 ## Supported baseline and prerequisites
 
 The production images and CI define the runtime baseline: **Python 3.14**,
-**Node.js 26**, PostgreSQL **18**, and nginx. The application directory used by
-the supplied assets is `/opt/usage-dashboard`; secrets live in
+**Node.js 26**, PostgreSQL **19** (existing PostgreSQL **18** is also supported),
+and nginx. The application directory used by the supplied assets is
+`/opt/usage-dashboard`; secrets live in
 `/etc/usage-dashboard/backend.env`.
 
 On Debian or Ubuntu, install the common host packages first:
@@ -25,12 +26,12 @@ sudo apt update
 sudo apt install -y ca-certificates curl git nginx
 ```
 
-For a local database, install PostgreSQL 18 from a supported package source:
+For a local database, install PostgreSQL 19 from a supported package source:
 
 ```bash
 sudo apt install -y postgresql-common
 sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
-sudo apt install -y postgresql-18 postgresql-client-18
+sudo apt install -y postgresql-19 postgresql-client-19
 ```
 
 Install Node.js 26 from your trusted package source (this example uses
@@ -46,7 +47,7 @@ node --version   # must report v26.x
 uv --version
 ```
 
-If using an external PostgreSQL 18 service, skip the local PostgreSQL block,
+If using an external PostgreSQL 18 or 19 service, skip the local PostgreSQL block,
 local role/database creation, and service-enablement command. Create the database
 and role on that service instead, allow the host to reach it on port `5432`, and
 use its hostname in `DATABASE_URL`.
@@ -173,6 +174,10 @@ sudo systemctl start usage-dashboard-backend.service
 Uvicorn receives `SIGTERM` and has up to 30 seconds for application shutdown.
 
 ## Upgrade
+
+Keep the existing PostgreSQL major for application-only updates. To move an
+existing PostgreSQL 18 database, follow the [PostgreSQL upgrade runbook](/getting-started/postgresql-upgrade)
+before pointing the migration service at the new cluster.
 
 Read the target release notes, then use this order:
 

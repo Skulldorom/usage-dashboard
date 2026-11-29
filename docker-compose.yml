@@ -1,17 +1,18 @@
 services:
   db:
-    image: ${POSTGRES_IMAGE:-postgres:18-alpine}
+    image: ${POSTGRES_IMAGE:-postgres:19-alpine}
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-usage_dashboard}
       POSTGRES_USER: ${POSTGRES_USER:-usage_dashboard}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
     volumes:
-      # PostgreSQL 18+ expects the volume at the parent directory so it can
-      # manage major-version-specific data directories internally.
+      # PostgreSQL 18+ uses major-version-specific directories under this mount.
+      # An existing cluster must be upgraded, not started with a different image major.
       - postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-usage_dashboard} -d ${POSTGRES_DB:-usage_dashboard}"]
+      # The initdb helper starts a socket-only server. Wait for the final TCP listener.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
       timeout: 5s
       retries: 5

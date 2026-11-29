@@ -3,58 +3,51 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from db_fixtures import fixture_engine
 
 from app.core.auth import _hash_secret
 from app.core.config import settings
 from app.core.crypto import CryptoService
 from app.database import get_session
 from app.main import app
-from app.models import AdminCredential, Base, ProviderConfig, UsageSnapshot
+from app.models import AdminCredential, ProviderConfig, UsageSnapshot
 
-DB = Path("/tmp/usage_dashboard_test_observability.db")
-TEST_DATABASE_URL = f"sqlite+aiosqlite:///{DB}"
 ADMIN_AUTH = {"Authorization": "Bearer test-admin-session-token-123"}
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def sqlite_db(monkeypatch):
+async def db_session(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "homepage_allowed_hosts_raw", "")
-    if DB.exists():
-        DB.unlink()
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    async with Session() as session:
-        session.add(
-            AdminCredential(
-                password_hash="test-only",
-                session_tokens=[
-                    {
-                        "token_hash": _hash_secret("test-admin-session-token-123"),
-                        "expires_at": "2999-01-01T00:00:00+00:00",
-                    }
-                ],
-            )
-        )
-        await session.commit()
-
-    async def override_session():
+    async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
+        Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            yield session
+            session.add(
+                AdminCredential(
+                    password_hash="test-only",
+                    session_tokens=[
+                        {
+                            "token_hash": _hash_secret("test-admin-session-token-123"),
+                            "expires_at": "2999-01-01T00:00:00+00:00",
+                        }
+                    ],
+                )
+            )
+            await session.commit()
 
-    app.dependency_overrides[get_session] = override_session
-    yield Session
-    app.dependency_overrides.clear()
-    await engine.dispose()
-    if DB.exists():
-        DB.unlink()
+        async def override_session():
+            async with Session() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_session
+        try:
+            yield Session
+        finally:
+            app.dependency_overrides.clear()
 
 
 async def _config(Session, provider="anthropic"):
@@ -87,8 +80,8 @@ async def _snapshot(Session, config, *, status, error=None, error_details=None, 
 
 
 @pytest.mark.asyncio
-async def test_last_successful_usage_retained_after_failure(sqlite_db):
-    Session = sqlite_db
+async def test_last_successful_usage_retained_after_failure(db_session):
+    Session = db_session
     config = await _config(Session, provider="codex")
     now = datetime.now(UTC)
     await _snapshot(
@@ -128,8 +121,8 @@ async def test_last_successful_usage_retained_after_failure(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_latest_normalized_error_returned_through_api(sqlite_db):
-    Session = sqlite_db
+async def test_latest_normalized_error_returned_through_api(db_session):
+    Session = db_session
     config = await _config(Session, provider="codex")
     now = datetime.now(UTC)
     await _snapshot(
@@ -163,8 +156,8 @@ async def test_latest_normalized_error_returned_through_api(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_healthy_success_clears_stale_error(sqlite_db):
-    Session = sqlite_db
+async def test_healthy_success_clears_stale_error(db_session):
+    Session = db_session
     config = await _config(Session, provider="codex")
     now = datetime.now(UTC)
     await _snapshot(

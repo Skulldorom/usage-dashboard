@@ -86,7 +86,8 @@ Test restores separately. A database backup without the original
    docker compose logs backend
    ```
 
-The recreated backend applies migrations before serving traffic. Keep the
-database on its existing PostgreSQL major version unless the PostgreSQL upgrade
-is planned separately; changing `POSTGRES_IMAGE` across major versions requires
-the PostgreSQL-supported upgrade or dump/restore procedure.
+The recreated backend applies migrations before serving traffic. If the existing
+database runs PostgreSQL 18, keep `POSTGRES_IMAGE=postgres:18-alpine` in `.env`
+before using the new Compose file. Fresh installations default to PostgreSQL 19.
+To move existing data, follow the [PostgreSQL 18 to 19 upgrade runbook](/getting-started/postgresql-upgrade).
+Do not change only the database image tag or start against a new empty volume.

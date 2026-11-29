@@ -10,6 +10,9 @@ GitHub Releases are authoritative for published stable versions. Stable means th
 latest published, non-draft, non-prerelease GitHub Release; a registry tag alone
 does not establish that a release is published.
 
+Upgrading Usage Dashboard does not require a PostgreSQL major-version change.
+For existing PostgreSQL 18 installations, see the [PostgreSQL 18 to 19 upgrade runbook](/getting-started/postgresql-upgrade) before changing the database image or server.
+
 ## Docker image channels
 
 Compose defaults to `IMAGE_TAG=latest`; this behavior remains unchanged. `latest`

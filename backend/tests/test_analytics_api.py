@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.analytics.capabilities import analytics_spec, metric_spec
 from app.core.auth import _hash_secret
@@ -17,50 +16,43 @@ from app.core.config import settings
 from app.core.crypto import CryptoService
 from app.database import get_session
 from app.main import app
-from app.models import AdminCredential, Base, DataSourceConfig, ProviderConfig, UsageObservation
+from app.models import AdminCredential, DataSourceConfig, ProviderConfig, UsageObservation
 from app.providers.base import Metric, ProviderAdapter, ProviderUsage
 from app.providers.registry import ADAPTERS
-
-DB = Path("/tmp/usage_dashboard_test_analytics.db")
-TEST_DATABASE_URL = f"sqlite+aiosqlite:///{DB}"
+from db_fixtures import fixture_engine
 
 ADMIN_AUTH = {"Authorization": "Bearer test-admin-session-token-123"}
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def sqlite_db(monkeypatch):
+async def db_session(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "homepage_allowed_hosts_raw", "")
     monkeypatch.setattr(settings, "snapshot_retention_days", 90)
-    if DB.exists():
-        DB.unlink()
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    async with Session() as session:
-        session.add(
-            AdminCredential(
-                password_hash="test-only",
-                session_tokens=[
-                    {
-                        "token_hash": _hash_secret("test-admin-session-token-123"),
-                        "expires_at": "2999-01-01T00:00:00+00:00",
-                    }
-                ],
-            )
-        )
-        await session.commit()
-
-    async def override_session():
+    async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
+        Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            yield session
+            session.add(
+                AdminCredential(
+                    password_hash="test-only",
+                    session_tokens=[
+                        {
+                            "token_hash": _hash_secret("test-admin-session-token-123"),
+                            "expires_at": "2999-01-01T00:00:00+00:00",
+                        }
+                    ],
+                )
+            )
+            await session.commit()
 
-    app.dependency_overrides[get_session] = override_session
-    yield Session
-    app.dependency_overrides.clear()
-    await engine.dispose()
-    if DB.exists():
-        DB.unlink()
+        async def override_session():
+            async with Session() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_session
+        try:
+            yield Session
+        finally:
+            app.dependency_overrides.clear()
 
 
 async def _seed_observations(Session, config, observations):
@@ -132,8 +124,8 @@ async def _seed_hermes_observations(Session, observations):
 
 
 @pytest.mark.asyncio
-async def test_analytics_isolates_provider_observation_revisions(sqlite_db):
-    Session = sqlite_db
+async def test_analytics_isolates_provider_observation_revisions(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="openrouter")
     base = (datetime.now(UTC) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     await _seed_observations(
@@ -166,8 +158,8 @@ async def test_analytics_isolates_provider_observation_revisions(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_legacy_provider_observations_are_only_read_at_revision_one(sqlite_db):
-    Session = sqlite_db
+async def test_legacy_provider_observations_are_only_read_at_revision_one(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="openrouter")
     base = datetime.now(UTC) - timedelta(days=1)
     await _seed_observations(Session, config, [{"metric": "usage_daily", "value": 4.0, "observed_at": base}])
@@ -189,8 +181,8 @@ async def test_legacy_provider_observations_are_only_read_at_revision_one(sqlite
 
 
 @pytest.mark.asyncio
-async def test_provider_analytics_info(sqlite_db):
-    Session = sqlite_db
+async def test_provider_analytics_info(db_session):
+    Session = db_session
     config = await _create_config(Session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(f"/api/v1/analytics/providers/{config.id}", headers=ADMIN_AUTH)
@@ -206,8 +198,8 @@ async def test_provider_analytics_info(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_timeseries_sums_counter_deltas(sqlite_db):
-    Session = sqlite_db
+async def test_timeseries_sums_counter_deltas(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="openrouter")
     # Use a completed day so the endpoint's default `to=now` range does not
     # make the later same-day observation look like future data in early-UTC CI.
@@ -243,8 +235,8 @@ async def test_timeseries_sums_counter_deltas(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_forecast_endpoint_reports_confidence(sqlite_db):
-    Session = sqlite_db
+async def test_forecast_endpoint_reports_confidence(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="deepseek")
     base = datetime.now(UTC) - timedelta(days=5)
     observations = [
@@ -279,8 +271,8 @@ async def test_forecast_endpoint_reports_confidence(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_analytics_requires_analytics_read_scope(sqlite_db):
-    Session = sqlite_db
+async def test_analytics_requires_analytics_read_scope(db_session):
+    Session = db_session
     config = await _create_config(Session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         no_scope = await client.post(
@@ -324,8 +316,8 @@ class AnalyticsFakeAdapter(ProviderAdapter):
 
 
 @pytest.mark.asyncio
-async def test_poll_ingests_observations(sqlite_db, monkeypatch):
-    Session = sqlite_db
+async def test_poll_ingests_observations(db_session, monkeypatch):
+    Session = db_session
     monkeypatch.setitem(ADAPTERS, "analyticsfake", AnalyticsFakeAdapter)
     config = await _create_config(Session, provider="analyticsfake")
 
@@ -380,8 +372,8 @@ class NativeFakeAdapter(ProviderAdapter):
 
 
 @pytest.mark.asyncio
-async def test_native_history_upsert_persists_dedupes_and_updates(sqlite_db, monkeypatch):
-    Session = sqlite_db
+async def test_native_history_upsert_persists_dedupes_and_updates(db_session, monkeypatch):
+    Session = db_session
     monkeypatch.setitem(ADAPTERS, "nativefake", NativeFakeAdapter)
     config = await _create_config(Session, provider="nativefake")
     base = datetime(2026, 8, 20, 0, 0, tzinfo=UTC)
@@ -425,24 +417,31 @@ async def test_native_history_upsert_persists_dedupes_and_updates(sqlite_db, mon
             .all()
         )
 
-    naive_base = base.replace(tzinfo=None)
-    by_start = {row.window_start: row.value for row in rows}
+    # SQLite returns naive UTC; PostgreSQL preserves the offset.
+    by_start = {
+        (
+            row.window_start.replace(tzinfo=UTC)
+            if row.window_start.tzinfo is None
+            else row.window_start.astimezone(UTC)
+        ): row.value
+        for row in rows
+    }
 
     # All 25 hours exist and nothing was duplicated.
     assert len(rows) == 25
-    assert set(by_start) == {naive_base + timedelta(hours=h) for h in range(1, 26)}
+    assert set(by_start) == {base + timedelta(hours=h) for h in range(1, 26)}
     # Hour 1 fell out of the provider's rolling window but must survive.
-    assert by_start[naive_base + timedelta(hours=1)] == 1.0
+    assert by_start[base + timedelta(hours=1)] == 1.0
     # Overlapping hours were updated in place to the poll-2 values.
-    assert by_start[naive_base + timedelta(hours=2)] == 4.0
-    assert by_start[naive_base + timedelta(hours=24)] == 48.0
+    assert by_start[base + timedelta(hours=2)] == 4.0
+    assert by_start[base + timedelta(hours=24)] == 48.0
     # New hour 25 was inserted.
-    assert by_start[naive_base + timedelta(hours=25)] == 50.0
+    assert by_start[base + timedelta(hours=25)] == 50.0
 
 
 @pytest.mark.asyncio
-async def test_overview_totals_and_like_unit_share(sqlite_db):
-    Session = sqlite_db
+async def test_overview_totals_and_like_unit_share(db_session):
+    Session = db_session
     anthropic = await _create_config(Session, provider="anthropic")
     openai = await _create_config(Session, provider="openai")
     openrouter = await _create_config(Session, provider="openrouter")
@@ -488,9 +487,9 @@ async def test_overview_totals_and_like_unit_share(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_overview_activity_dimensions_group_and_share(sqlite_db):
+async def test_overview_activity_dimensions_group_and_share(db_session):
     """Activity dimensions group compatible units and share within a dimension."""
-    Session = sqlite_db
+    Session = db_session
     anthropic = await _create_config(Session, provider="anthropic")
     openrouter = await _create_config(Session, provider="openrouter")
     firecrawl = await _create_config(Session, provider="firecrawl")
@@ -554,9 +553,9 @@ async def test_overview_activity_dimensions_group_and_share(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_overview_activity_excludes_state_and_percent(sqlite_db):
+async def test_overview_activity_excludes_state_and_percent(db_session):
     """Balances, remaining, and % utilization never appear as activity."""
-    Session = sqlite_db
+    Session = db_session
     deepseek = await _create_config(Session, provider="deepseek")
     codex = await _create_config(Session, provider="codex")
     base = datetime.now(UTC) - timedelta(days=2)
@@ -593,9 +592,9 @@ async def test_overview_activity_excludes_state_and_percent(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_provider_capacity_summary_and_history(sqlite_db):
+async def test_provider_capacity_summary_and_history(db_session):
     """Capacity endpoint returns used/remaining/overage, reset, and history."""
-    Session = sqlite_db
+    Session = db_session
     codex = await _create_config(Session, provider="codex")
     base = datetime.now(UTC) - timedelta(days=2)
     reset = base + timedelta(days=5)
@@ -641,9 +640,9 @@ async def test_provider_capacity_summary_and_history(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_provider_capacity_graceful_for_non_quota_provider(sqlite_db):
+async def test_provider_capacity_graceful_for_non_quota_provider(db_session):
     """Non-quota providers return null utilization, never fabricated 0%."""
-    Session = sqlite_db
+    Session = db_session
     anthropic = await _create_config(Session, provider="anthropic")
     base = datetime.now(UTC) - timedelta(days=2)
     await _seed_observations(
@@ -673,9 +672,9 @@ async def test_provider_capacity_graceful_for_non_quota_provider(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_provider_capacity_quota_impact_with_history(sqlite_db):
+async def test_provider_capacity_quota_impact_with_history(db_session):
     """Capacity endpoint returns a quota-impact estimate with enough windowed history."""
-    Session = sqlite_db
+    Session = db_session
     codex = await _create_config(Session, provider="codex")
     base = datetime.now(UTC) - timedelta(days=35)
 
@@ -734,8 +733,8 @@ async def test_provider_capacity_quota_impact_with_history(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_overview_utilization_comparison(sqlite_db):
-    Session = sqlite_db
+async def test_overview_utilization_comparison(db_session):
+    Session = db_session
     codex = await _create_config(Session, provider="codex")
     base = datetime.now(UTC) - timedelta(days=2)
     await _seed_observations(
@@ -768,8 +767,8 @@ async def test_overview_utilization_comparison(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_overview_preserves_over_limit_utilization_and_audit_source(sqlite_db):
-    Session = sqlite_db
+async def test_overview_preserves_over_limit_utilization_and_audit_source(db_session):
+    Session = db_session
     codex = await _create_config(Session, provider="codex")
     base = datetime.now(UTC) - timedelta(days=2)
     reset = base + timedelta(days=5)
@@ -812,9 +811,9 @@ async def test_overview_preserves_over_limit_utilization_and_audit_source(sqlite
 
 
 @pytest.mark.asyncio
-async def test_overview_uses_declared_headline_not_sum(sqlite_db):
+async def test_overview_uses_declared_headline_not_sum(db_session):
     """Overlapping same-unit deltas must not inflate the headline or totals."""
-    Session = sqlite_db
+    Session = db_session
     openrouter = await _create_config(Session, provider="openrouter")
     base = datetime.now(UTC) - timedelta(days=2)
     # daily + weekly + monthly all report credits but overlap; only usage_monthly
@@ -841,8 +840,8 @@ async def test_overview_uses_declared_headline_not_sum(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_overview_provider_pressure_excludes_unknown_utilization(sqlite_db):
-    Session = sqlite_db
+async def test_overview_provider_pressure_excludes_unknown_utilization(db_session):
+    Session = db_session
     codex = await _create_config(Session, provider="codex")
     openrouter = await _create_config(Session, provider="openrouter")
     deepseek = await _create_config(Session, provider="deepseek")
@@ -910,8 +909,8 @@ async def test_overview_provider_pressure_excludes_unknown_utilization(sqlite_db
 
 
 @pytest.mark.asyncio
-async def test_overview_comparison_includes_each_capacity_window(sqlite_db):
-    Session = sqlite_db
+async def test_overview_comparison_includes_each_capacity_window(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="opencode-go")
     base = datetime.now(UTC) - timedelta(days=2)
     five_hour_reset = base + timedelta(hours=5)
@@ -989,8 +988,8 @@ async def test_overview_comparison_includes_each_capacity_window(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_overview_comparison_includes_codex_session_and_weekly_windows(sqlite_db):
-    Session = sqlite_db
+async def test_overview_comparison_includes_codex_session_and_weekly_windows(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="codex")
     base = (datetime.now(UTC) - timedelta(days=3)).replace(hour=0, minute=0, second=0, microsecond=0)
     await _seed_observations(
@@ -1033,7 +1032,7 @@ async def test_overview_comparison_includes_codex_session_and_weekly_windows(sql
 
 
 @pytest.mark.asyncio
-async def test_overview_comparison_supports_generic_multiple_capacity_windows(sqlite_db, monkeypatch):
+async def test_overview_comparison_supports_generic_multiple_capacity_windows(db_session, monkeypatch):
     class MultiWindowAdapter(ProviderAdapter):
         id = "multiwindowfake"
         name = "Multi Window Fake"
@@ -1061,7 +1060,7 @@ async def test_overview_comparison_supports_generic_multiple_capacity_windows(sq
             return ProviderUsage(status="healthy", summary="fake", metrics=[Metric("short_used", 1)])
 
     monkeypatch.setitem(ADAPTERS, "multiwindowfake", MultiWindowAdapter)
-    Session = sqlite_db
+    Session = db_session
     config = await _create_config(Session, provider="multiwindowfake")
     base = (datetime.now(UTC) - timedelta(days=3)).replace(hour=0, minute=0, second=0, microsecond=0)
     await _seed_observations(
@@ -1101,7 +1100,7 @@ async def test_overview_comparison_supports_generic_multiple_capacity_windows(sq
 
 
 @pytest.mark.asyncio
-async def test_overview_comparison_preserves_single_window_behavior(sqlite_db, monkeypatch):
+async def test_overview_comparison_preserves_single_window_behavior(db_session, monkeypatch):
     class SingleWindowAdapter(ProviderAdapter):
         id = "singlewindowfake"
         name = "Single Window Fake"
@@ -1126,7 +1125,7 @@ async def test_overview_comparison_preserves_single_window_behavior(sqlite_db, m
             return ProviderUsage(status="healthy", summary="fake", metrics=[Metric("quota_used", 1)])
 
     monkeypatch.setitem(ADAPTERS, "singlewindowfake", SingleWindowAdapter)
-    Session = sqlite_db
+    Session = db_session
     config = await _create_config(Session, provider="singlewindowfake")
     base = (datetime.now(UTC) - timedelta(days=3)).replace(hour=0, minute=0, second=0, microsecond=0)
     await _seed_observations(
@@ -1159,8 +1158,8 @@ async def test_overview_comparison_preserves_single_window_behavior(sqlite_db, m
 
 
 @pytest.mark.asyncio
-async def test_overview_capacity_gaps_remain_null_not_zero(sqlite_db):
-    Session = sqlite_db
+async def test_overview_capacity_gaps_remain_null_not_zero(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="opencode-go")
     base = (datetime.now(UTC) - timedelta(days=4)).replace(hour=0, minute=0, second=0, microsecond=0)
     await _seed_observations(
@@ -1196,8 +1195,8 @@ async def test_overview_capacity_gaps_remain_null_not_zero(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_minimax_analytics_exposes_five_hour_and_weekly_utilization(sqlite_db):
-    Session = sqlite_db
+async def test_minimax_analytics_exposes_five_hour_and_weekly_utilization(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="minimax")
     await _seed_observations(
         Session,
@@ -1229,8 +1228,8 @@ async def test_minimax_analytics_exposes_five_hour_and_weekly_utilization(sqlite
 
 
 @pytest.mark.asyncio
-async def test_overview_maps_hermes_activity_to_provider_without_double_counting(sqlite_db):
-    Session = sqlite_db
+async def test_overview_maps_hermes_activity_to_provider_without_double_counting(db_session):
+    Session = db_session
     anthropic = await _create_config(Session, provider="anthropic")
     base = datetime.now(UTC) - timedelta(days=2)
     await _seed_observations(
@@ -1300,8 +1299,8 @@ async def test_overview_maps_hermes_activity_to_provider_without_double_counting
 
 
 @pytest.mark.asyncio
-async def test_hermes_breakdown_includes_source_diagnostics_and_keeps_totals_supplemental(sqlite_db):
-    Session = sqlite_db
+async def test_hermes_breakdown_includes_source_diagnostics_and_keeps_totals_supplemental(db_session):
+    Session = db_session
     provider = await _create_config(Session, provider="anthropic")
     now = datetime.now(UTC)
     async with Session() as session:
@@ -1377,8 +1376,8 @@ async def test_hermes_breakdown_includes_source_diagnostics_and_keeps_totals_sup
 
 
 @pytest.mark.asyncio
-async def test_hermes_breakdown_explains_empty_range_and_unmapped_providers(sqlite_db):
-    Session = sqlite_db
+async def test_hermes_breakdown_explains_empty_range_and_unmapped_providers(db_session):
+    Session = db_session
     await _create_config(Session, provider="anthropic")
     now = datetime.now(UTC)
     async with Session() as session:
@@ -1424,10 +1423,10 @@ async def test_hermes_breakdown_explains_empty_range_and_unmapped_providers(sqli
 
 
 @pytest.mark.asyncio
-async def test_hermes_breakdown_mute_suppresses_unmapped_diagnostic(sqlite_db):
+async def test_hermes_breakdown_mute_suppresses_unmapped_diagnostic(db_session):
     """Muting unmapped-provider alerts keeps the provider listed but drops the
     warning diagnostic (issue #175)."""
-    Session = sqlite_db
+    Session = db_session
     await _create_config(Session, provider="anthropic")
     now = datetime.now(UTC)
     async with Session() as session:
@@ -1473,9 +1472,9 @@ async def test_hermes_breakdown_mute_suppresses_unmapped_diagnostic(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_timeseries_hermes_overlay_compatible(sqlite_db):
+async def test_timeseries_hermes_overlay_compatible(db_session):
     """A mapped provider with Hermes data gets a compatible overlay series."""
-    Session = sqlite_db
+    Session = db_session
     config = await _create_config(Session, provider="anthropic")
     base = datetime.now(UTC) - timedelta(days=2)
     await _seed_observations(
@@ -1519,9 +1518,9 @@ async def test_timeseries_hermes_overlay_compatible(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_timeseries_hermes_overlay_unmapped_provider(sqlite_db):
+async def test_timeseries_hermes_overlay_unmapped_provider(db_session):
     """Hermes data for a *different* provider never leaks onto this one."""
-    Session = sqlite_db
+    Session = db_session
     config = await _create_config(Session, provider="anthropic")
     base = datetime.now(UTC) - timedelta(days=2)
     await _seed_observations(
@@ -1560,9 +1559,9 @@ async def test_timeseries_hermes_overlay_unmapped_provider(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_timeseries_hermes_overlay_no_data(sqlite_db):
+async def test_timeseries_hermes_overlay_no_data(db_session):
     """A compatible metric with no Hermes observations stays compatible=False."""
-    Session = sqlite_db
+    Session = db_session
     config = await _create_config(Session, provider="anthropic")
     base = datetime.now(UTC) - timedelta(days=2)
     await _seed_observations(
@@ -1594,9 +1593,9 @@ async def test_timeseries_hermes_overlay_no_data(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_timeseries_hermes_overlay_incompatible_metric(sqlite_db):
+async def test_timeseries_hermes_overlay_incompatible_metric(db_session):
     """State/percent metrics never get a Hermes overlay (no fabricated series)."""
-    Session = sqlite_db
+    Session = db_session
     config = await _create_config(Session, provider="deepseek")
     base = datetime.now(UTC) - timedelta(days=2)
     await _seed_observations(
@@ -1628,10 +1627,10 @@ async def test_timeseries_hermes_overlay_incompatible_metric(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_overview_reconciliation_flags_activity_disagreement(sqlite_db):
+async def test_overview_reconciliation_flags_activity_disagreement(db_session):
     """A Hermes observation materially above the native headline must show as a
     disagreement in audit.activity.reconciliation and reduce confidence."""
-    Session = sqlite_db
+    Session = db_session
     anthropic = await _create_config(Session, provider="anthropic")
     now = datetime.now(UTC)
     base = now - timedelta(hours=2)
@@ -1690,9 +1689,9 @@ async def test_overview_reconciliation_flags_activity_disagreement(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_overview_reconciliation_clean_when_hermes_agrees(sqlite_db):
+async def test_overview_reconciliation_clean_when_hermes_agrees(db_session):
     """A Hermes observation within tolerance produces no disagreement."""
-    Session = sqlite_db
+    Session = db_session
     anthropic = await _create_config(Session, provider="anthropic")
     now = datetime.now(UTC)
     base = now - timedelta(hours=2)
@@ -1744,8 +1743,8 @@ async def test_overview_reconciliation_clean_when_hermes_agrees(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_openrouter_grouped_dimensions_survive_persistence_and_are_not_account_totals(sqlite_db):
-    Session = sqlite_db
+async def test_openrouter_grouped_dimensions_survive_persistence_and_are_not_account_totals(db_session):
+    Session = db_session
     config = await _create_config(Session, provider="openrouter")
     day = (datetime.now(UTC) - timedelta(days=2)).replace(hour=0, minute=0, second=0, microsecond=0)
     await _seed_observations(
@@ -1808,9 +1807,9 @@ async def test_openrouter_grouped_dimensions_survive_persistence_and_are_not_acc
 
 
 @pytest.mark.asyncio
-async def test_openrouter_grouped_native_polls_are_idempotent_and_dimensioned(sqlite_db, monkeypatch):
+async def test_openrouter_grouped_native_polls_are_idempotent_and_dimensioned(db_session, monkeypatch):
     """Account and each breakdown bucket are separate, replaceable identities."""
-    Session = sqlite_db
+    Session = db_session
     monkeypatch.setitem(ADAPTERS, "nativefake", NativeFakeAdapter)
     config = await _create_config(Session, provider="nativefake")
     day = datetime(2026, 9, 1, tzinfo=UTC)

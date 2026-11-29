@@ -93,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:19-alpine
         ports:
           - 5432:5432
         env:
@@ -101,7 +101,7 @@ jobs:
           POSTGRES_USER: usage_dashboard
           POSTGRES_PASSWORD: change-me
         options: >-
-          --health-cmd "pg_isready -U usage_dashboard -d usage_dashboard"
+          --health-cmd "pg_isready -h 127.0.0.1 -U usage_dashboard -d usage_dashboard"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5

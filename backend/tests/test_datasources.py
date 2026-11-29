@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from db_fixtures import fixture_engine
 
 from app.core.auth import _hash_secret
 from app.core.config import settings
@@ -20,50 +20,42 @@ from app.datasources.service import _persist_observations, sync_data_source
 from app.main import app
 from app.models import (
     AdminCredential,
-    Base,
     DataSourceConfig,
     ProviderConfig,
     UsageObservation,
 )
 
-DB = Path("/tmp/usage_dashboard_test_datasources.db")
-TEST_DATABASE_URL = f"sqlite+aiosqlite:///{DB}"
 AUTH = {"Authorization": "Bearer test-admin-session-token-123"}
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def sqlite_db(monkeypatch):
+async def db_session(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "homepage_allowed_hosts_raw", "")
-    if DB.exists():
-        DB.unlink()
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    async with Session() as session:
-        session.add(
-            AdminCredential(
-                password_hash="test-only",
-                session_tokens=[
-                    {
-                        "token_hash": _hash_secret("test-admin-session-token-123"),
-                        "expires_at": "2999-01-01T00:00:00+00:00",
-                    }
-                ],
-            )
-        )
-        await session.commit()
-
-    async def override_session():
+    async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
+        Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            yield session
+            session.add(
+                AdminCredential(
+                    password_hash="test-only",
+                    session_tokens=[
+                        {
+                            "token_hash": _hash_secret("test-admin-session-token-123"),
+                            "expires_at": "2999-01-01T00:00:00+00:00",
+                        }
+                    ],
+                )
+            )
+            await session.commit()
 
-    app.dependency_overrides[get_session] = override_session
-    yield Session
-    app.dependency_overrides.clear()
-    await engine.dispose()
-    if DB.exists():
-        DB.unlink()
+        async def override_session():
+            async with Session() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_session
+        try:
+            yield Session
+        finally:
+            app.dependency_overrides.clear()
 
 
 # --- expand_observation_records (pure) ---
@@ -205,7 +197,7 @@ async def _seed_observations(Session, source_id, provider_id):
 
 
 @pytest.mark.asyncio
-async def test_data_source_crud_and_status(sqlite_db):
+async def test_data_source_crud_and_status(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         catalog = await client.get("/api/v1/datasources", headers=AUTH)
         assert catalog.status_code == 200
@@ -244,7 +236,7 @@ async def test_data_source_crud_and_status(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_data_source_requires_admin_for_writes(sqlite_db):
+async def test_data_source_requires_admin_for_writes(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/api/v1/datasources/configs",
@@ -254,9 +246,9 @@ async def test_data_source_requires_admin_for_writes(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_hermes_breakdown_and_attribution(sqlite_db):
-    source_id, provider_id = await _seed_source_and_provider(sqlite_db)
-    await _seed_observations(sqlite_db, source_id, provider_id)
+async def test_hermes_breakdown_and_attribution(db_session):
+    source_id, provider_id = await _seed_source_and_provider(db_session)
+    await _seed_observations(db_session, source_id, provider_id)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         breakdown = await client.get("/api/v1/analytics/hermes", headers=AUTH)
@@ -305,7 +297,7 @@ async def test_hermes_breakdown_and_attribution(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_sync_result_reports_diagnostics(sqlite_db, monkeypatch):
+async def test_sync_result_reports_diagnostics(db_session, monkeypatch):
     class FakeHermes:
         async def fetch_observations(self, base_url, token, extra, timeout):
             return [
@@ -322,8 +314,8 @@ async def test_sync_result_reports_diagnostics(sqlite_db, monkeypatch):
             ]
 
     monkeypatch.setattr("app.datasources.service.get_data_source", lambda kind: FakeHermes)
-    source_id = await _make_source(sqlite_db)
-    async with sqlite_db() as session:
+    source_id = await _make_source(db_session)
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         source.extra = {
             "profiles": ["coder"],
@@ -339,7 +331,7 @@ async def test_sync_result_reports_diagnostics(sqlite_db, monkeypatch):
         )
         await session.commit()
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         result = await sync_data_source(
             session,
@@ -362,7 +354,7 @@ async def test_sync_result_reports_diagnostics(sqlite_db, monkeypatch):
     assert result["earliest_observation_at"] is not None
     assert result["latest_observation_at"] is not None
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         duplicate = await sync_data_source(
             session,
@@ -374,14 +366,14 @@ async def test_sync_result_reports_diagnostics(sqlite_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sync_result_can_mute_unmapped_provider_alerts(sqlite_db, monkeypatch):
+async def test_sync_result_can_mute_unmapped_provider_alerts(db_session, monkeypatch):
     class FakeHermes:
         async def fetch_observations(self, base_url, token, extra, timeout):
             return [_record(event_id="evt-1", provider="mystery", input_tokens=100)]
 
     monkeypatch.setattr("app.datasources.service.get_data_source", lambda kind: FakeHermes)
-    source_id = await _make_source(sqlite_db)
-    async with sqlite_db() as session:
+    source_id = await _make_source(db_session)
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         source.extra = {"mute_unmapped_provider_alerts": True}
         session.add(
@@ -394,7 +386,7 @@ async def test_sync_result_can_mute_unmapped_provider_alerts(sqlite_db, monkeypa
         )
         await session.commit()
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         result = await sync_data_source(
             session,
@@ -408,9 +400,9 @@ async def test_sync_result_can_mute_unmapped_provider_alerts(sqlite_db, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_data_source_observations_endpoint_returns_safe_recent_rows(sqlite_db):
-    source_id, provider_id = await _seed_source_and_provider(sqlite_db)
-    await _seed_observations(sqlite_db, source_id, provider_id)
+async def test_data_source_observations_endpoint_returns_safe_recent_rows(db_session):
+    source_id, provider_id = await _seed_source_and_provider(db_session)
+    await _seed_observations(db_session, source_id, provider_id)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
@@ -485,25 +477,25 @@ async def _count(Session, source_id):
 
 
 @pytest.mark.asyncio
-async def test_resync_is_idempotent(sqlite_db):
-    source_id = await _make_source(sqlite_db)
-    assert await _persist(sqlite_db, source_id, [_record()]) == 1
-    assert await _persist(sqlite_db, source_id, [_record()]) == 0
-    assert await _count(sqlite_db, source_id) == 1
+async def test_resync_is_idempotent(db_session):
+    source_id = await _make_source(db_session)
+    assert await _persist(db_session, source_id, [_record()]) == 1
+    assert await _persist(db_session, source_id, [_record()]) == 0
+    assert await _count(db_session, source_id) == 1
 
 
 @pytest.mark.asyncio
-async def test_distinct_observations_at_same_timestamp_preserved(sqlite_db):
-    source_id = await _make_source(sqlite_db)
-    inserted = await _persist(sqlite_db, source_id, [_record(session_id="s1"), _record(session_id="s2")])
+async def test_distinct_observations_at_same_timestamp_preserved(db_session):
+    source_id = await _make_source(db_session)
+    inserted = await _persist(db_session, source_id, [_record(session_id="s1"), _record(session_id="s2")])
     assert inserted == 2
 
 
 @pytest.mark.asyncio
-async def test_different_models_not_collapsed(sqlite_db):
-    source_id = await _make_source(sqlite_db)
+async def test_different_models_not_collapsed(db_session):
+    source_id = await _make_source(db_session)
     inserted = await _persist(
-        sqlite_db,
+        db_session,
         source_id,
         [_record(model="claude-sonnet-4"), _record(model="claude-opus-4")],
     )
@@ -511,21 +503,21 @@ async def test_different_models_not_collapsed(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_explicit_event_id_dedupes(sqlite_db):
-    source_id = await _make_source(sqlite_db)
-    assert await _persist(sqlite_db, source_id, [_record(event_id="evt-1")]) == 1
-    assert await _persist(sqlite_db, source_id, [_record(event_id="evt-1")]) == 0
+async def test_explicit_event_id_dedupes(db_session):
+    source_id = await _make_source(db_session)
+    assert await _persist(db_session, source_id, [_record(event_id="evt-1")]) == 1
+    assert await _persist(db_session, source_id, [_record(event_id="evt-1")]) == 0
 
 
 @pytest.mark.asyncio
-async def test_long_explicit_event_id_is_preserved_and_deduped(sqlite_db):
-    source_id = await _make_source(sqlite_db)
+async def test_long_explicit_event_id_is_preserved_and_deduped(db_session):
+    source_id = await _make_source(db_session)
     long_event_id = "dcff445dee81ac202a47ae878e64fa9a725f870d12f42a58" * 2
 
-    assert await _persist(sqlite_db, source_id, [_record(event_id=long_event_id)]) == 1
-    assert await _persist(sqlite_db, source_id, [_record(event_id=long_event_id)]) == 0
+    assert await _persist(db_session, source_id, [_record(event_id=long_event_id)]) == 1
+    assert await _persist(db_session, source_id, [_record(event_id=long_event_id)]) == 0
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         stored_id = await session.scalar(
             select(UsageObservation.source_event_id).where(UsageObservation.data_source_id == source_id)
         )
@@ -535,19 +527,19 @@ async def test_long_explicit_event_id_is_preserved_and_deduped(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_explicit_event_id_preserves_all_metrics(sqlite_db):
+async def test_explicit_event_id_preserves_all_metrics(db_session):
     """One Hermes event expands into several metric rows; they must not collide.
 
     A single event_id on a multi-metric record must persist every metric (the
     source_event_id is metric-suffixed), and a re-sync must remain idempotent.
     """
-    source_id = await _make_source(sqlite_db)
+    source_id = await _make_source(db_session)
     record = _record(event_id="evt-1", input_tokens=100, output_tokens=40, cost=0.01)
 
-    assert await _persist(sqlite_db, source_id, [record]) == 3  # input, output, cost
-    assert await _persist(sqlite_db, source_id, [record]) == 0
+    assert await _persist(db_session, source_id, [record]) == 3  # input, output, cost
+    assert await _persist(db_session, source_id, [record]) == 0
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         ids = (
             (
                 await session.execute(
@@ -561,20 +553,20 @@ async def test_explicit_event_id_preserves_all_metrics(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_different_sources_can_share_event_id(sqlite_db):
-    source_a = await _make_source(sqlite_db, name="a")
-    source_b = await _make_source(sqlite_db, name="b")
-    assert await _persist(sqlite_db, source_a, [_record(event_id="evt-shared")]) == 1
-    assert await _persist(sqlite_db, source_b, [_record(event_id="evt-shared")]) == 1
-    assert await _count(sqlite_db, source_a) == 1
-    assert await _count(sqlite_db, source_b) == 1
+async def test_different_sources_can_share_event_id(db_session):
+    source_a = await _make_source(db_session, name="a")
+    source_b = await _make_source(db_session, name="b")
+    assert await _persist(db_session, source_a, [_record(event_id="evt-shared")]) == 1
+    assert await _persist(db_session, source_b, [_record(event_id="evt-shared")]) == 1
+    assert await _count(db_session, source_a) == 1
+    assert await _count(db_session, source_b) == 1
 
 
 @pytest.mark.asyncio
-async def test_db_unique_constraint_blocks_duplicate(sqlite_db):
-    source_id = await _make_source(sqlite_db)
+async def test_db_unique_constraint_blocks_duplicate(db_session):
+    source_id = await _make_source(db_session)
     now = datetime.now(UTC)
-    async with sqlite_db() as session:
+    async with db_session() as session:
         session.add(
             UsageObservation(
                 data_source_id=source_id,
@@ -608,7 +600,7 @@ async def test_db_unique_constraint_blocks_duplicate(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_sync_failure_rolls_back_before_updating_source_state(sqlite_db, monkeypatch):
+async def test_sync_failure_rolls_back_before_updating_source_state(db_session, monkeypatch):
     class FakeHermes:
         async def fetch_observations(self, base_url, token, extra, timeout):
             return [_record(event_id="evt-fail")]
@@ -622,9 +614,9 @@ async def test_sync_failure_rolls_back_before_updating_source_state(sqlite_db, m
 
     monkeypatch.setattr("app.datasources.service.get_data_source", lambda kind: FakeHermes)
     monkeypatch.setattr("app.datasources.service._persist_observations", failed_persist)
-    source_id = await _make_source(sqlite_db)
+    source_id = await _make_source(db_session)
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         result = await sync_data_source(
             session,
@@ -635,7 +627,7 @@ async def test_sync_failure_rolls_back_before_updating_source_state(sqlite_db, m
     assert result["status"] == "error"
     assert result["error"] == "synthetic persistence failure"
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         assert source.consecutive_failures == 1
         assert source.latest_error == "synthetic persistence failure"
@@ -643,16 +635,16 @@ async def test_sync_failure_rolls_back_before_updating_source_state(sqlite_db, m
 
 
 @pytest.mark.asyncio
-async def test_long_session_id_is_preserved_and_resync_remains_idempotent(sqlite_db):
-    source_id = await _make_source(sqlite_db)
+async def test_long_session_id_is_preserved_and_resync_remains_idempotent(db_session):
+    source_id = await _make_source(db_session)
     session_id = "hermes:company:" + "x" * 140
     record = _record(event_id="evt-long-session", session_id=session_id)
 
-    assert await _persist(sqlite_db, source_id, [record]) == 1
-    duplicate = await _persist_result(sqlite_db, source_id, [record])
+    assert await _persist(db_session, source_id, [record]) == 1
+    duplicate = await _persist_result(db_session, source_id, [record])
     assert duplicate == {"inserted": 0, "duplicates_skipped": 1, "invalid_fields_skipped": 0}
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         stored_session_id = await session.scalar(
             select(UsageObservation.session_id).where(UsageObservation.data_source_id == source_id)
         )
@@ -662,7 +654,7 @@ async def test_long_session_id_is_preserved_and_resync_remains_idempotent(sqlite
 
 
 @pytest.mark.asyncio
-async def test_sync_skips_malformed_row_without_blocking_valid_observations(sqlite_db, monkeypatch):
+async def test_sync_skips_malformed_row_without_blocking_valid_observations(db_session, monkeypatch):
     class FakeHermes:
         async def fetch_observations(self, base_url, token, extra, timeout):
             return [
@@ -671,9 +663,9 @@ async def test_sync_skips_malformed_row_without_blocking_valid_observations(sqli
             ]
 
     monkeypatch.setattr("app.datasources.service.get_data_source", lambda kind: FakeHermes)
-    source_id = await _make_source(sqlite_db)
+    source_id = await _make_source(db_session)
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         result = await sync_data_source(
             session,
@@ -685,18 +677,18 @@ async def test_sync_skips_malformed_row_without_blocking_valid_observations(sqli
     assert result["inserted"] == 1
     assert result["observations_skipped_invalid_fields"] == 1
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         valid = await session.scalar(
             select(UsageObservation).where(UsageObservation.source_event_id == "evt-valid:input_tokens")
         )
         assert valid is not None
         assert valid.value == 100
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         assert source.last_success_at is not None
         assert source.consecutive_failures == 0
-        assert await _count(sqlite_db, source_id) == 1
+        assert await _count(db_session, source_id) == 1
 
         duplicate = await sync_data_source(
             session,
