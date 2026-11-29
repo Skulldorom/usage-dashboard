@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from db_fixtures import fixture_engine
 
 from app.analytics.economics import _periods, subscription_cost_basis
 from app.core.auth import _hash_secret
@@ -17,46 +17,39 @@ from app.core.config import settings
 from app.core.crypto import CryptoService
 from app.database import get_session
 from app.main import app
-from app.models import AdminCredential, Base, ProviderConfig, UsageObservation
+from app.models import AdminCredential, ProviderConfig, UsageObservation
 
-DB = Path("/tmp/usage_dashboard_test_economics.db")
-TEST_DATABASE_URL = f"sqlite+aiosqlite:///{DB}"
 ADMIN_AUTH = {"Authorization": "Bearer test-admin-session-token-123"}
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def sqlite_db(monkeypatch):
+async def db_session(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "homepage_allowed_hosts_raw", "")
-    if DB.exists():
-        DB.unlink()
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    async with Session() as session:
-        session.add(
-            AdminCredential(
-                password_hash="test-only",
-                session_tokens=[
-                    {
-                        "token_hash": _hash_secret("test-admin-session-token-123"),
-                        "expires_at": "2999-01-01T00:00:00+00:00",
-                    }
-                ],
-            )
-        )
-        await session.commit()
-
-    async def override_session():
+    async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
+        Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            yield session
+            session.add(
+                AdminCredential(
+                    password_hash="test-only",
+                    session_tokens=[
+                        {
+                            "token_hash": _hash_secret("test-admin-session-token-123"),
+                            "expires_at": "2999-01-01T00:00:00+00:00",
+                        }
+                    ],
+                )
+            )
+            await session.commit()
 
-    app.dependency_overrides[get_session] = override_session
-    yield Session
-    app.dependency_overrides.clear()
-    await engine.dispose()
-    if DB.exists():
-        DB.unlink()
+        async def override_session():
+            async with Session() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_session
+        try:
+            yield Session
+        finally:
+            app.dependency_overrides.clear()
 
 
 async def _config(Session, provider="anthropic", **kwargs):
@@ -152,8 +145,8 @@ def test_subscription_cost_basis_prorates_range_before_anchor():
 
 
 @pytest.mark.asyncio
-async def test_economics_subscription_prorates_real_month_overlap(sqlite_db):
-    Session = sqlite_db
+async def test_economics_subscription_prorates_real_month_overlap(db_session):
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",
@@ -181,8 +174,8 @@ async def test_economics_subscription_prorates_real_month_overlap(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_economics_mixed_currency_does_not_silently_aggregate_as_usd(sqlite_db):
-    Session = sqlite_db
+async def test_economics_mixed_currency_does_not_silently_aggregate_as_usd(db_session):
+    Session = db_session
     config = await _config(Session, provider="openai", pricing_model="payg", subscription_currency="EUR")
     start = datetime.now(UTC) - timedelta(days=40)
     async with Session() as session:
@@ -219,8 +212,8 @@ async def test_economics_mixed_currency_does_not_silently_aggregate_as_usd(sqlit
 
 
 @pytest.mark.asyncio
-async def test_economics_actual_spend_rejects_mixed_provider_spend_units(sqlite_db):
-    Session = sqlite_db
+async def test_economics_actual_spend_rejects_mixed_provider_spend_units(db_session):
+    Session = db_session
     config = await _config(Session, provider="openai", pricing_model="payg")
     now = datetime.now(UTC)
     async with Session() as session:
@@ -262,8 +255,8 @@ async def test_economics_actual_spend_rejects_mixed_provider_spend_units(sqlite_
 
 
 @pytest.mark.asyncio
-async def test_pricing_coverage_and_attribution_confidence_are_separate(sqlite_db):
-    Session = sqlite_db
+async def test_pricing_coverage_and_attribution_confidence_are_separate(db_session):
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",
@@ -287,8 +280,8 @@ async def test_pricing_coverage_and_attribution_confidence_are_separate(sqlite_d
 
 
 @pytest.mark.asyncio
-async def test_partial_pricing_coverage_can_still_have_strong_attribution(sqlite_db):
-    Session = sqlite_db
+async def test_partial_pricing_coverage_can_still_have_strong_attribution(db_session):
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",
@@ -310,8 +303,8 @@ async def test_partial_pricing_coverage_can_still_have_strong_attribution(sqlite
 
 
 @pytest.mark.asyncio
-async def test_insufficient_pricing_coverage_with_strong_attribution_is_ineligible(sqlite_db):
-    Session = sqlite_db
+async def test_insufficient_pricing_coverage_with_strong_attribution_is_ineligible(db_session):
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",
@@ -351,8 +344,8 @@ async def test_insufficient_pricing_coverage_with_strong_attribution_is_ineligib
 
 
 @pytest.mark.asyncio
-async def test_high_pricing_coverage_and_strong_attribution_are_eligible(sqlite_db):
-    Session = sqlite_db
+async def test_high_pricing_coverage_and_strong_attribution_are_eligible(db_session):
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",
@@ -374,8 +367,8 @@ async def test_high_pricing_coverage_and_strong_attribution_are_eligible(sqlite_
 
 
 @pytest.mark.asyncio
-async def test_economics_filters_by_config_id(sqlite_db):
-    Session = sqlite_db
+async def test_economics_filters_by_config_id(db_session):
+    Session = db_session
     first = await _config(
         Session,
         provider="anthropic",
@@ -398,8 +391,8 @@ async def test_economics_filters_by_config_id(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_economics_single_config_attributes_hermes_workload(sqlite_db):
-    Session = sqlite_db
+async def test_economics_single_config_attributes_hermes_workload(db_session):
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",
@@ -425,8 +418,8 @@ async def test_economics_single_config_attributes_hermes_workload(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_economics_two_configs_same_provider_do_not_double_count(sqlite_db):
-    Session = sqlite_db
+async def test_economics_two_configs_same_provider_do_not_double_count(db_session):
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",
@@ -478,7 +471,7 @@ async def test_economics_two_configs_same_provider_do_not_double_count(sqlite_db
 
 
 @pytest.mark.asyncio
-async def test_economics_config_id_filter_does_not_hide_ambiguity(sqlite_db):
+async def test_economics_config_id_filter_does_not_hide_ambiguity(db_session):
     """Filtering to one config must not make shared Hermes data look unique.
 
     The frontend requests /analytics/economics?config_id=<id> for the
@@ -486,7 +479,7 @@ async def test_economics_config_id_filter_does_not_hide_ambiguity(sqlite_db):
     a shared provider would collapse to config_count=1 and the full provider-level
     workload would be attributed to that one config. Multiplicity is global.
     """
-    Session = sqlite_db
+    Session = db_session
     first = await _config(
         Session,
         provider="anthropic",
@@ -536,10 +529,10 @@ async def test_economics_config_id_filter_does_not_hide_ambiguity(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_economics_ambiguous_subscription_gets_empty_trend(sqlite_db):
+async def test_economics_ambiguous_subscription_gets_empty_trend(db_session):
     """Two subscriptions of the same provider must not each receive the full
     provider workload in their per-billing-period value trend."""
-    Session = sqlite_db
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",
@@ -593,9 +586,9 @@ async def test_economics_ambiguous_subscription_gets_empty_trend(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_economics_rejects_invalid_date_ranges(sqlite_db):
+async def test_economics_rejects_invalid_date_ranges(db_session):
     await _config(
-        sqlite_db,
+        db_session,
         provider="anthropic",
         pricing_model="subscription",
         subscription_amount=20,
@@ -614,7 +607,7 @@ async def test_economics_rejects_invalid_date_ranges(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_config_api_persists_billing_fields(sqlite_db):
+async def test_config_api_persists_billing_fields(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         created = await client.post(
             "/api/v1/configs",
@@ -666,7 +659,7 @@ async def _create_subscription_config(client):
 
 
 @pytest.mark.asyncio
-async def test_billing_payg_to_subscription_transition(sqlite_db):
+async def test_billing_payg_to_subscription_transition(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         created = await client.post(
             "/api/v1/configs",
@@ -689,7 +682,7 @@ async def test_billing_payg_to_subscription_transition(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_billing_subscription_to_payg_clears_subscription_fields(sqlite_db):
+async def test_billing_subscription_to_payg_clears_subscription_fields(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         payload = await _create_subscription_config(client)
         config_id = payload["id"]
@@ -708,7 +701,7 @@ async def test_billing_subscription_to_payg_clears_subscription_fields(sqlite_db
 
 
 @pytest.mark.asyncio
-async def test_billing_subscription_to_free_clears_subscription_fields(sqlite_db):
+async def test_billing_subscription_to_free_clears_subscription_fields(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         payload = await _create_subscription_config(client)
         config_id = payload["id"]
@@ -727,7 +720,7 @@ async def test_billing_subscription_to_free_clears_subscription_fields(sqlite_db
 
 
 @pytest.mark.asyncio
-async def test_billing_update_amount_only_keeps_subscription_valid(sqlite_db):
+async def test_billing_update_amount_only_keeps_subscription_valid(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         payload = await _create_subscription_config(client)
         config_id = payload["id"]
@@ -745,7 +738,7 @@ async def test_billing_update_amount_only_keeps_subscription_valid(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_billing_subscription_without_cadence_is_rejected(sqlite_db):
+async def test_billing_subscription_without_cadence_is_rejected(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         payload = await _create_subscription_config(client)
         config_id = payload["id"]
@@ -761,7 +754,7 @@ async def test_billing_subscription_without_cadence_is_rejected(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_billing_negative_amount_is_rejected(sqlite_db):
+async def test_billing_negative_amount_is_rejected(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         payload = await _create_subscription_config(client)
         config_id = payload["id"]
@@ -775,7 +768,7 @@ async def test_billing_negative_amount_is_rejected(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_billing_unsupported_model_is_rejected(sqlite_db):
+async def test_billing_unsupported_model_is_rejected(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         payload = await _create_subscription_config(client)
         config_id = payload["id"]
@@ -789,8 +782,8 @@ async def test_billing_unsupported_model_is_rejected(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_economics_payg_reconciliation_surfaces_disagreement(sqlite_db):
-    Session = sqlite_db
+async def test_economics_payg_reconciliation_surfaces_disagreement(db_session):
+    Session = db_session
     config = await _config(Session, provider="openai", pricing_model="payg")
     now = datetime.now(UTC)
     async with Session() as session:
@@ -836,8 +829,8 @@ async def test_economics_payg_reconciliation_surfaces_disagreement(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_economics_payg_reconciliation_agrees_when_close(sqlite_db):
-    Session = sqlite_db
+async def test_economics_payg_reconciliation_agrees_when_close(db_session):
+    Session = db_session
     config = await _config(Session, provider="openai", pricing_model="payg")
     now = datetime.now(UTC)
     async with Session() as session:
@@ -877,8 +870,8 @@ async def test_economics_payg_reconciliation_agrees_when_close(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_deepseek_payg_falls_back_to_pricing_estimate_with_efficiency_metrics(sqlite_db):
-    Session = sqlite_db
+async def test_deepseek_payg_falls_back_to_pricing_estimate_with_efficiency_metrics(db_session):
+    Session = db_session
     await _config(Session, provider="deepseek", pricing_model="payg")
     observed = datetime(2026, 8, 23, 12, tzinfo=UTC)
     async with Session() as session:
@@ -948,8 +941,8 @@ async def test_deepseek_payg_falls_back_to_pricing_estimate_with_efficiency_metr
 
 
 @pytest.mark.asyncio
-async def test_deepseek_actual_spend_wins_and_is_not_added_to_estimate(sqlite_db):
-    Session = sqlite_db
+async def test_deepseek_actual_spend_wins_and_is_not_added_to_estimate(db_session):
+    Session = db_session
     config = await _config(Session, provider="deepseek", pricing_model="payg")
     observed = datetime(2026, 8, 23, 12, tzinfo=UTC)
     async with Session() as session:
@@ -993,8 +986,8 @@ async def test_deepseek_actual_spend_wins_and_is_not_added_to_estimate(sqlite_db
 
 
 @pytest.mark.asyncio
-async def test_payg_estimate_below_minimum_coverage_is_not_a_cost_basis(sqlite_db):
-    Session = sqlite_db
+async def test_payg_estimate_below_minimum_coverage_is_not_a_cost_basis(db_session):
+    Session = db_session
     await _config(Session, provider="deepseek", pricing_model="payg")
     observed = datetime(2026, 8, 23, 12, tzinfo=UTC)
     async with Session() as session:
@@ -1043,8 +1036,8 @@ async def test_payg_estimate_below_minimum_coverage_is_not_a_cost_basis(sqlite_d
 
 
 @pytest.mark.asyncio
-async def test_payg_without_billing_or_priceable_usage_is_unavailable_not_zero(sqlite_db):
-    Session = sqlite_db
+async def test_payg_without_billing_or_priceable_usage_is_unavailable_not_zero(db_session):
+    Session = db_session
     await _config(Session, provider="deepseek", pricing_model="payg")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/v1/analytics/economics", headers=ADMIN_AUTH)
@@ -1055,8 +1048,8 @@ async def test_payg_without_billing_or_priceable_usage_is_unavailable_not_zero(s
 
 
 @pytest.mark.asyncio
-async def test_provider_reported_spend_precedes_native_history_without_summing(sqlite_db):
-    Session = sqlite_db
+async def test_provider_reported_spend_precedes_native_history_without_summing(db_session):
+    Session = db_session
     config = await _config(Session, provider="openai", pricing_model="payg")
     now = datetime.now(UTC)
     async with Session() as session:
@@ -1093,8 +1086,8 @@ async def test_provider_reported_spend_precedes_native_history_without_summing(s
 
 
 @pytest.mark.asyncio
-async def test_economics_subscription_value_trend_by_billing_period(sqlite_db):
-    Session = sqlite_db
+async def test_economics_subscription_value_trend_by_billing_period(db_session):
+    Session = db_session
     await _config(
         Session,
         provider="anthropic",

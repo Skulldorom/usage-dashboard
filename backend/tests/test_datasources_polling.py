@@ -4,34 +4,25 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from db_fixtures import fixture_engine
 
 from app.core.config import settings
 from app.core.crypto import CryptoService
 from app.datasources import scheduler
 from app.datasources import service as ds_service
-from app.models import Base, DataSourceConfig, UsageObservation
-
-DB = Path("/tmp/usage_dashboard_test_polling.db")
+from app.models import DataSourceConfig, UsageObservation
 
 
 @pytest_asyncio.fixture
-async def session_factory():
-    if DB.exists():
-        DB.unlink()
-    engine = create_async_engine(f"sqlite+aiosqlite:///{DB}")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    yield Session
-    await engine.dispose()
-    if DB.exists():
-        DB.unlink()
+async def session_factory(tmp_path):
+    async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
+        Session = async_sessionmaker(engine, expire_on_commit=False)
+        yield Session
 
 
 @pytest_asyncio.fixture(autouse=True)

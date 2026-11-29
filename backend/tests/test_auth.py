@@ -3,33 +3,31 @@ import logging
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from db_fixtures import fixture_engine
 
 from app.core.config import settings
 from app.database import get_session
 from app.main import app
-from app.models import Base
 
 
 @pytest_asyncio.fixture
 async def auth_db(tmp_path, monkeypatch):
-    db_path = tmp_path / "auth.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
+    async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
+        Session = async_sessionmaker(engine, expire_on_commit=False)
 
-    monkeypatch.setattr(settings, "admin_session_expire_hours", 24)
-    monkeypatch.setattr(settings, "admin_recovery_code_expire_minutes", 30)
+        monkeypatch.setattr(settings, "admin_session_expire_hours", 24)
+        monkeypatch.setattr(settings, "admin_recovery_code_expire_minutes", 30)
 
-    async def override_session():
-        async with Session() as session:
-            yield session
+        async def override_session():
+            async with Session() as session:
+                yield session
 
-    app.dependency_overrides[get_session] = override_session
-    yield Session
-    app.dependency_overrides.clear()
-    await engine.dispose()
+        app.dependency_overrides[get_session] = override_session
+        try:
+            yield Session
+        finally:
+            app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio

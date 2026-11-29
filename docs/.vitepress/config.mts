@@ -34,6 +34,7 @@ export default defineConfig({
           { text: 'First-run setup', link: '/getting-started/first-run' },
           { text: 'Connect your first provider', link: '/getting-started/first-provider' },
           { text: 'Updating', link: '/getting-started/updating' },
+          { text: 'Upgrade PostgreSQL 18 to 19', link: '/getting-started/postgresql-upgrade' },
         ],
       },
       {

@@ -3,57 +3,50 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from db_fixtures import fixture_engine
 
 from app.core.auth import _hash_secret
 from app.core.config import settings
 from app.database import get_session
 from app.main import app
-from app.models import AdminCredential, Base, DataSourceConfig, ProviderConfig, UsageObservation
+from app.models import AdminCredential, DataSourceConfig, ProviderConfig, UsageObservation
 
-DB = Path("/tmp/usage_dashboard_test_mappings.db")
-TEST_DATABASE_URL = f"sqlite+aiosqlite:///{DB}"
 AUTH = {"Authorization": "Bearer test-admin-session-token-123"}
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def sqlite_db(monkeypatch):
+async def db_session(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "homepage_allowed_hosts_raw", "")
-    if DB.exists():
-        DB.unlink()
-    engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    Session = async_sessionmaker(engine, expire_on_commit=False)
-    async with Session() as session:
-        session.add(
-            AdminCredential(
-                password_hash="test-only",
-                session_tokens=[
-                    {
-                        "token_hash": _hash_secret("test-admin-session-token-123"),
-                        "expires_at": "2999-01-01T00:00:00+00:00",
-                    }
-                ],
-            )
-        )
-        await session.commit()
-
-    async def override_session():
+    async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
+        Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            yield session
+            session.add(
+                AdminCredential(
+                    password_hash="test-only",
+                    session_tokens=[
+                        {
+                            "token_hash": _hash_secret("test-admin-session-token-123"),
+                            "expires_at": "2999-01-01T00:00:00+00:00",
+                        }
+                    ],
+                )
+            )
+            await session.commit()
 
-    app.dependency_overrides[get_session] = override_session
-    yield Session
-    app.dependency_overrides.clear()
-    await engine.dispose()
-    if DB.exists():
-        DB.unlink()
+        async def override_session():
+            async with Session() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_session
+        try:
+            yield Session
+        finally:
+            app.dependency_overrides.clear()
 
 
 def _unit_for(metric: str) -> str:
@@ -111,8 +104,8 @@ def _observed(body):
 
 
 @pytest.mark.asyncio
-async def test_get_returns_observed_providers_with_aggregates(sqlite_db):
-    source_id = await _seed(sqlite_db)
+async def test_get_returns_observed_providers_with_aggregates(db_session):
+    source_id = await _seed(db_session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(f"/api/v1/datasources/configs/{source_id}/provider-mappings", headers=AUTH)
 
@@ -139,9 +132,9 @@ async def test_get_returns_observed_providers_with_aggregates(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_data_source_config_exposes_unmapped_alert_mute(sqlite_db):
-    source_id = await _seed(sqlite_db)
-    async with sqlite_db() as session:
+async def test_data_source_config_exposes_unmapped_alert_mute(db_session):
+    source_id = await _seed(db_session)
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         source.extra = {"mute_unmapped_provider_alerts": True}
         await session.commit()
@@ -156,8 +149,8 @@ async def test_data_source_config_exposes_unmapped_alert_mute(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_put_creates_many_to_one_and_clears_mappings(sqlite_db):
-    source_id = await _seed(sqlite_db)
+async def test_put_creates_many_to_one_and_clears_mappings(db_session):
+    source_id = await _seed(db_session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         created = await client.put(
             f"/api/v1/datasources/configs/{source_id}/provider-mappings",
@@ -187,14 +180,14 @@ async def test_put_creates_many_to_one_and_clears_mappings(sqlite_db):
         assert observed["auto"]["status"] == "unmapped"
         assert observed["openai-codex"]["status"] == "mapped"
 
-    async with sqlite_db() as session:
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         assert (source.extra or {}).get("provider_mappings") == {"openai-codex": "codex"}
 
 
 @pytest.mark.asyncio
-async def test_put_rejects_unknown_target(sqlite_db):
-    source_id = await _seed(sqlite_db)
+async def test_put_rejects_unknown_target(db_session):
+    source_id = await _seed(db_session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.put(
             f"/api/v1/datasources/configs/{source_id}/provider-mappings",
@@ -206,9 +199,9 @@ async def test_put_rejects_unknown_target(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_mapping_to_disabled_provider_is_invalid(sqlite_db):
-    source_id = await _seed(sqlite_db)
-    async with sqlite_db() as session:
+async def test_mapping_to_disabled_provider_is_invalid(db_session):
+    source_id = await _seed(db_session)
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         source.extra = {"provider_mappings": {"openai-codex": "openai"}}  # openai is disabled
         await session.commit()
@@ -224,9 +217,9 @@ async def test_mapping_to_disabled_provider_is_invalid(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_mapping_to_deleted_provider_is_invalid(sqlite_db):
-    source_id = await _seed(sqlite_db)
-    async with sqlite_db() as session:
+async def test_mapping_to_deleted_provider_is_invalid(db_session):
+    source_id = await _seed(db_session)
+    async with db_session() as session:
         source = await session.get(DataSourceConfig, source_id)
         source.extra = {"provider_mappings": {"openai-codex": "anthropic"}}  # not configured
         await session.commit()
@@ -242,8 +235,8 @@ async def test_mapping_to_deleted_provider_is_invalid(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_mapping_requires_admin(sqlite_db):
-    source_id = await _seed(sqlite_db)
+async def test_mapping_requires_admin(db_session):
+    source_id = await _seed(db_session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(f"/api/v1/datasources/configs/{source_id}/provider-mappings")
     assert response.status_code == 401
