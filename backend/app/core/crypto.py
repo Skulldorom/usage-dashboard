@@ -1,3 +1,6 @@
+import base64
+import hmac
+
 from cryptography.fernet import Fernet, InvalidToken
 
 
@@ -15,9 +18,16 @@ class CryptoService:
 
     def __init__(self, key: str):
         try:
-            self._fernet = Fernet(key.encode() if isinstance(key, str) else key)
+            encoded_key = key.encode() if isinstance(key, str) else key
+            self._fernet = Fernet(encoded_key)
+            self._codex_fingerprint_key = hmac.digest(
+                base64.urlsafe_b64decode(encoded_key), b"usage-dashboard/codex-refresh-owner/v1", "sha256"
+            )
         except Exception as exc:
             raise CryptoError("Invalid ENCRYPTION_KEY; generate one with Fernet.generate_key()") from exc
+
+    def codex_refresh_fingerprint(self, refresh_token: str) -> bytes:
+        return hmac.digest(self._codex_fingerprint_key, refresh_token.encode(), "sha256")
 
     def encrypt(self, plaintext: str) -> str:
         if not plaintext:

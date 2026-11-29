@@ -5,11 +5,20 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.core.crypto import CryptoService
-from app.models import ProviderConfig
-from app.providers.codex import REFRESH_LEAD, CodexAdapter, CodexCredentials, CodexRefreshError
+from app.models import CodexRefreshOwnership, ProviderConfig
+from app.providers.codex import (
+    NONRETRYABLE_REFRESH_BACKOFF,
+    REACTIVE_RECOVERY_COOLDOWN,
+    REFRESH_LEAD,
+    CodexAdapter,
+    CodexCredentials,
+    CodexRefreshError,
+)
+from app.providers.codex_ownership import CodexOwnershipConflict, assign_codex_refresh
 from app.providers.errors import ACCOUNT_ACCESS, AUTHENTICATION, CONFIGURATION, ProviderError, TIMEOUT, UPSTREAM_HTTP
 
 
@@ -49,10 +58,13 @@ class CodexLifecycle:
             )
         return row[0], CodexCredentials.from_secret_json(self.crypto.decrypt(row[0]), row[1])
 
-    async def _replace(self, expected: str, encrypted: str, *, claim: bool = False) -> bool:
+    async def _replace(
+        self, expected: str, credentials: CodexCredentials, *, claim: bool = False, rotate: bool = False
+    ) -> str | None:
         # CAS acquires the database's write lock on PostgreSQL and SQLite. It
         # matches the exact credential version (including a unique encrypted
         # claim), not a timestamp or a process-local lock.
+        encrypted = self.crypto.encrypt(credentials.to_secret_json())
         stmt = (
             update(ProviderConfig)
             .where(
@@ -66,9 +78,35 @@ class CodexLifecycle:
             stmt = stmt.where(ProviderConfig.usage_revision == self.revision)
             if not self.allow_disabled:
                 stmt = stmt.where(ProviderConfig.is_enabled.is_(True))
-        async with self.sessions.begin() as session:
-            result = await session.execute(stmt)
-        return result.rowcount == 1
+        fingerprint = self.crypto.codex_refresh_fingerprint(credentials.refresh_token)
+        try:
+            async with self.sessions.begin() as session:
+                result = await session.execute(stmt)
+                if result.rowcount != 1:
+                    return None
+                if claim:
+                    # The CAS has locked the config. Missing or quarantined
+                    # ownership must never authorize an OAuth exchange.
+                    owner = await session.get(CodexRefreshOwnership, fingerprint)
+                    if owner is None or owner.config_id != self.config_id:
+                        raise CodexOwnershipConflict
+                if rotate:
+                    await assign_codex_refresh(session, self.config_id, fingerprint)
+        except SQLAlchemyError:
+            raise ProviderError(
+                category=UPSTREAM_HTTP, message="Could not store Codex credentials", stage="oauth_refresh"
+            ) from None
+        return encrypted
+
+    async def record_usage_success(self, used: CodexCredentials) -> None:
+        try:
+            encrypted, latest = await self._load()
+            if latest != used or latest.refresh_blocked:
+                return
+            await self._replace(encrypted, replace(latest, recovery_not_before=None, refresh_state=None, retry_at=None))
+        except (ProviderError, SQLAlchemyError):
+            # A concurrent edit or DB failure must not discard valid usage.
+            pass
 
     async def resolve(self, observed: CodexCredentials, force: bool) -> CodexCredentials:
         # Wait only for a live claimant. Expiry of the wait deadline NEVER
@@ -78,6 +116,14 @@ class CodexLifecycle:
             encrypted, latest = await self._load()
             now = datetime.now(UTC)
             changed = (latest.access_token, latest.last_refresh_at) != (observed.access_token, observed.last_refresh_at)
+            expired = (
+                latest.expires_at is not None
+                and latest.expires_at <= now
+                and (latest.last_refresh_at is None or latest.expires_at > latest.last_refresh_at)
+            )
+            cooling_down = latest.recovery_not_before is not None and latest.recovery_not_before > now
+            if cooling_down and not expired:
+                return latest
             due = (force and not changed) or (not force and latest.needs_refresh(now, self.lead))
             if not due:
                 return latest
@@ -104,6 +150,10 @@ class CodexLifecycle:
                     retryable=False,
                 )
             if latest.retry_at and now < latest.retry_at:
+                if not force and not expired and latest.refresh_state in {ACCOUNT_ACCESS, CONFIGURATION}:
+                    # A still-valid access token can prove recovery without
+                    # making another exchange during the pause.
+                    return latest
                 raise ProviderError(
                     category=latest.refresh_state or UPSTREAM_HTTP,
                     message="Codex OAuth refresh is temporarily paused after an upstream failure",
@@ -138,8 +188,16 @@ class CodexLifecycle:
             refresh_state="pending",
             retry_at=datetime.now(UTC) + timedelta(seconds=self.adapter.timeout + 5),
         )
-        claim = self.crypto.encrypt(pending.to_secret_json())
-        if not await self._replace(encrypted, claim, claim=True):
+        try:
+            claim = await self._replace(encrypted, pending, claim=True)
+        except CodexOwnershipConflict:
+            raise ProviderError(
+                category=CONFIGURATION,
+                message="Codex refresh credential is not uniquely owned; reconnect with a new OAuth credential",
+                stage="oauth_refresh",
+                retryable=False,
+            ) from None
+        if claim is None:
             return None
         try:
             refreshed = await self.adapter.exchange_credentials(credentials)
@@ -148,14 +206,26 @@ class CodexLifecycle:
             failed = replace(
                 credentials,
                 refresh_state=state,
-                retry_at=datetime.now(UTC) + error.retry_delay
+                retry_at=datetime.now(UTC) + (error.retry_delay if error.retryable else NONRETRYABLE_REFRESH_BACKOFF)
                 if not (error.terminal or error.outcome_unknown)
                 else None,
             )
-            await self._replace(claim, self.crypto.encrypt(failed.to_secret_json()))
+            await self._replace(claim, failed)
             raise
         # A replacement credential (PATCH or OAuth reauthorization) wins. A
         # metadata-only revision change doesn't discard an already rotated token.
-        if not await self._replace(claim, self.crypto.encrypt(refreshed.to_secret_json())):
-            return None
+        refreshed = replace(refreshed, recovery_not_before=datetime.now(UTC) + REACTIVE_RECOVERY_COOLDOWN)
+        try:
+            if not await self._replace(claim, refreshed, rotate=True):
+                return None
+        except CodexOwnershipConflict:
+            # The old token may already have been consumed. Do not adopt another
+            # config's credential or remove the durable replay fence.
+            await self._replace(claim, replace(credentials, refresh_state="uncertain", retry_at=None))
+            raise ProviderError(
+                category=CONFIGURATION,
+                message="Codex refresh returned an unavailable credential; reconnect the provider",
+                stage="oauth_refresh",
+                retryable=False,
+            ) from None
         return refreshed

@@ -142,7 +142,7 @@ jobs:
           POSTGRES_FIXTURE_URL: postgresql+asyncpg://usage_dashboard:change-me@localhost:5432/usage_dashboard_test
         run: |
           PGPASSWORD=change-me createdb -h localhost -U usage_dashboard usage_dashboard_test
-          pytest tests/test_codex_lifecycle.py
+          pytest tests/test_codex_lifecycle.py tests/test_codex_audit_api.py
 
   test-frontend:
     name: Test frontend (test + lint + build)

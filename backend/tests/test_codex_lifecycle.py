@@ -14,6 +14,7 @@ from app.core.crypto import CryptoService
 from app.models import ProviderConfig
 from app.providers.codex import CodexAdapter, CodexCredentials
 from app.providers.codex_lifecycle import CodexLifecycle
+from app.providers.codex_ownership import assign_codex_refresh
 from app.providers.errors import ProviderError
 from db_fixtures import fixture_engine
 
@@ -38,6 +39,8 @@ class Connection:
         async with self.sessions.begin() as s:
             config = ProviderConfig(provider="codex", label="codex", encrypted_api_key=self.crypto.encrypt(secret))
             s.add(config)
+            await s.flush()
+            await assign_codex_refresh(s, config.id, self.crypto.codex_refresh_fingerprint("old-refresh"))
         self.id = config.id
         return secret
 
@@ -49,7 +52,9 @@ class Connection:
 
     def adapter(self, secret, *, revision=1):
         adapter = CodexAdapter(secret, timeout=2, transport=httpx.MockTransport(self.handler))
-        adapter.refresh_credentials = CodexLifecycle(self.engine, self.crypto, self.id, revision, adapter).resolve
+        lifecycle = CodexLifecycle(self.engine, self.crypto, self.id, revision, adapter)
+        adapter.refresh_credentials = lifecycle.resolve
+        adapter.record_usage_success = lifecycle.record_usage_success
         return adapter
 
 
@@ -178,7 +183,8 @@ async def test_exchange_errors_persist_state_without_reusing_token(db, caplog, o
 
     async def handler(request):
         nonlocal refreshes
-        assert request.method == "POST"
+        if request.method == "GET":
+            return httpx.Response(401, json={"error": "invalid_token"})
         refreshes += 1
         if outcome == "rejected":
             return httpx.Response(401, json={"error": {"code": "refresh_token_reused", "message": "old-refresh"}})
@@ -269,6 +275,10 @@ async def test_edit_during_exchange_does_not_overwrite_replacement_or_lose_rotat
             if replace_credentials:
                 replacement = CodexCredentials("replacement-access", "replacement-refresh")
                 config.encrypted_api_key = connection.crypto.encrypt(replacement.to_secret_json())
+                await s.flush()
+                await assign_codex_refresh(
+                    s, config.id, connection.crypto.codex_refresh_fingerprint("replacement-refresh")
+                )
         return oauth_response()
 
     connection = Connection(db, handler)
@@ -303,6 +313,66 @@ async def test_cancellation_after_claim_still_commits_rotation(db):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert (await connection.stored()).refresh_token == "new-refresh"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403])
+async def test_nonretryable_refresh_backoff_survives_poll_and_expires(db, status):
+    exchanges = 0
+
+    async def handler(request):
+        nonlocal exchanges
+        if request.method == "GET":
+            return httpx.Response(200, json={"plan_type": "Plus"})
+        exchanges += 1
+        if exchanges == 1:
+            return httpx.Response(status, json={"error": "invalid_client" if status == 400 else "access_denied"})
+        return oauth_response()
+
+    connection = Connection(db, handler)
+    expired = datetime.now(UTC) - timedelta(minutes=2)
+    secret = await connection.seed(expires_at=expired)
+    with pytest.raises(ProviderError) as first:
+        await connection.adapter(secret).fetch_usage()
+    assert first.value.retryable is False
+    stored = await connection.stored()
+    assert stored.retry_at > datetime.now(UTC) + timedelta(hours=23)
+    for _ in range(2):
+        with pytest.raises(ProviderError) as later:
+            await connection.adapter(stored.to_secret_json()).fetch_usage()
+        assert later.value.retryable is False
+    assert exchanges == 1
+    stored.retry_at = datetime.now(UTC) - timedelta(seconds=1)
+    async with connection.sessions.begin() as session:
+        config = await session.get(ProviderConfig, connection.id)
+        config.encrypted_api_key = connection.crypto.encrypt(stored.to_secret_json())
+    assert (await connection.adapter(stored.to_secret_json()).fetch_usage()).status == "healthy"
+    assert (await connection.stored()).refresh_state is None
+    assert exchanges == 2
+
+
+@pytest.mark.asyncio
+async def test_confirmed_expiry_bypasses_recovery_cooldown(db):
+    exchanges = 0
+
+    async def handler(request):
+        nonlocal exchanges
+        if request.method == "POST":
+            exchanges += 1
+            return oauth_response()
+        return httpx.Response(200, json={"plan_type": "Plus"})
+
+    connection = Connection(db, handler)
+    now = datetime.now(UTC)
+    await connection.seed(expires_at=now - timedelta(minutes=1), last_refresh_at=now - timedelta(hours=1))
+    stored = await connection.stored()
+    stored.recovery_not_before = now + timedelta(hours=1)
+    async with connection.sessions.begin() as session:
+        config = await session.get(ProviderConfig, connection.id)
+        config.encrypted_api_key = connection.crypto.encrypt(stored.to_secret_json())
+    assert (await connection.adapter(stored.to_secret_json()).fetch_usage()).status == "healthy"
+    assert exchanges == 1
+    assert (await connection.stored()).recovery_not_before is None
 
 
 def test_missing_expiry_uses_jwt_hint_or_bootstrap_and_refresh_age():

@@ -16,6 +16,10 @@ Access, refresh, and optional ID tokens are stored **encrypted** in the provider
 secret. Scheduled polling and manual refresh share the same credential lifecycle.
 They refresh before expiration and can retry usage once after an unexplained 401.
 Rotated tokens are saved before usage is requested, even if usage then fails.
+After a refresh, a six-hour cooldown prevents repeated exchanges when the new
+access token keeps receiving unexplained 401s. Successful usage or credential
+replacement clears the cooldown. A token with a confirmed expiration can still
+refresh during that window.
 
 Expiration is read from OAuth metadata or, when available, the access token's
 `exp` claim. A legacy opaque token with no expiry or refresh timestamp gets one
@@ -54,3 +58,11 @@ API-equivalent value when mapped to this provider.
 - Rate limits and failures to establish a connection pause refresh temporarily.
   An account or workspace access denial is distinct from refresh-token rejection:
   check account status, subscription, and workspace permissions before reconnecting.
+  If the OAuth exchange itself rejects access or configuration, automatic refresh
+  backs off for 24 hours. Successful usage or reconnecting with a fresh credential
+  can clear the pause sooner.
+- One provider configuration can own a refresh token. Import or sign in separately
+  for each configuration. Existing configurations that share a token keep their
+  history, but cannot refresh until reauthorized with separate credentials.
+  Previously used tokens are retired on rotation, replacement, or deletion and
+  cannot be re-imported. Use a fresh authorization when recreating a connection.

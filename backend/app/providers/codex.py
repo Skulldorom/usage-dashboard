@@ -27,6 +27,8 @@ from app.providers.errors import (
 OPENAI_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 OPENAI_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 REFRESH_LEAD = timedelta(minutes=10)
+REACTIVE_RECOVERY_COOLDOWN = timedelta(hours=6)
+NONRETRYABLE_REFRESH_BACKOFF = timedelta(hours=24)
 MAX_REFRESH_AGE = timedelta(days=8)
 TOKEN_FIELDS = frozenset({"access_token", "refresh_token", "id_token"})
 ACCOUNT_ERRORS = {
@@ -75,6 +77,7 @@ class CodexCredentials:
     last_refresh_at: datetime | None = None
     refresh_state: str | None = None
     retry_at: datetime | None = None
+    recovery_not_before: datetime | None = None
 
     @property
     def refresh_blocked(self) -> bool:
@@ -108,6 +111,7 @@ class CodexCredentials:
             last_refresh_at=_parse_datetime(payload.get("last_refresh_at") or payload.get("last_refresh")),
             refresh_state=_clean_string(payload.get("refresh_state")),
             retry_at=_parse_datetime(payload.get("retry_at")),
+            recovery_not_before=_parse_datetime(payload.get("recovery_not_before")),
         )
 
     def to_secret_json(self) -> str:
@@ -121,6 +125,7 @@ class CodexCredentials:
             "last_refresh_at": self.last_refresh_at.isoformat() if self.last_refresh_at else None,
             "refresh_state": self.refresh_state,
             "retry_at": self.retry_at.isoformat() if self.retry_at else None,
+            "recovery_not_before": self.recovery_not_before.isoformat() if self.recovery_not_before else None,
         }
         return json.dumps(
             {key: value for key, value in payload.items() if value is not None}, separators=(",", ":"), sort_keys=True
@@ -235,6 +240,7 @@ class CodexAdapter(ProviderAdapter):
         self.credentials = CodexCredentials.from_secret_json(api_key, self.extra)
         self._transport = transport
         self.refresh_credentials: Callable[[CodexCredentials, bool], Awaitable[CodexCredentials]] | None = None
+        self.record_usage_success: Callable[[CodexCredentials], Awaitable[None]] | None = None
 
     async def fetch_usage(self) -> ProviderUsage:
         refresher = self.refresh_credentials
@@ -245,12 +251,20 @@ class CodexAdapter(ProviderAdapter):
             refreshed = self.credentials.last_refresh_at != original.last_refresh_at
         used = self.credentials
         response = await self._usage_request()
-        if response.status_code == 401 and not _account_error(response) and refresher and not refreshed:
+        recovering = self.credentials.recovery_not_before
+        cooling_down = recovering is not None and recovering > datetime.now(UTC)
+        if (
+            response.status_code == 401
+            and not _account_error(response)
+            and refresher
+            and not refreshed
+            and not cooling_down
+        ):
             self.credentials = await refresher(self.credentials, True)
             refreshed = True
             response = await self._usage_request()
         if not response.is_success:
-            raise _usage_error(response, refreshed=refreshed, managed=refresher is not None)
+            raise _usage_error(response, refreshed=refreshed or cooling_down, managed=refresher is not None)
         data = _response_object(response)
         if data is None:
             raise _http_error(response, INVALID_RESPONSE, "Codex returned invalid JSON", "parse_response", False)
@@ -261,7 +275,12 @@ class CodexAdapter(ProviderAdapter):
                 stage="parse_response",
                 retryable=False,
             )
-        return self.parse_usage(_scrub_usage(data, self.credentials, original, used))
+        usage = self.parse_usage(_scrub_usage(data, self.credentials, original, used))
+        if self.record_usage_success and (
+            self.credentials.recovery_not_before or self.credentials.refresh_state in {ACCOUNT_ACCESS, CONFIGURATION}
+        ):
+            await self.record_usage_success(self.credentials)
+        return usage
 
     async def _usage_request(self) -> httpx.Response:
         headers = {

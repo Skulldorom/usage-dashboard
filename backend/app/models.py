@@ -6,6 +6,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -84,6 +85,14 @@ class ProviderConfig(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
     snapshots: Mapped[list["UsageSnapshot"]] = relationship(back_populates="config", cascade="all, delete-orphan")
+
+
+class CodexRefreshOwnership(Base):
+    __tablename__ = "codex_refresh_ownership"
+    fingerprint: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    # NULL denotes a retired or quarantined token. Keep the tombstone after
+    # rotation, replacement or deletion so stale bundles cannot be imported.
+    config_id: Mapped[int | None] = mapped_column(ForeignKey("provider_configs.id", ondelete="SET NULL"), unique=True)
 
 
 class UsageSnapshot(Base):
