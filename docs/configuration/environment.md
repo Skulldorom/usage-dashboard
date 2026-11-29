@@ -19,7 +19,7 @@ default are optional.
 | `POSTGRES_DB` | PostgreSQL database name. Defaults to `usage_dashboard`. |
 | `POSTGRES_USER` | PostgreSQL user. Defaults to `usage_dashboard`. |
 | `POSTGRES_PASSWORD` | PostgreSQL password. Defaults to `change-me` (change it). |
-| `POSTGRES_IMAGE` | PostgreSQL image used by Compose. Defaults to `postgres:19-alpine` for fresh installs. Keep `postgres:18-alpine` for an existing 18 volume until the [database upgrade](/getting-started/postgresql-upgrade). Both use the `/var/lib/postgresql` mount. |
+| `POSTGRES_IMAGE` | PostgreSQL image used by Compose. Defaults to `postgres:18-alpine`. Opt in to `postgres:19-alpine` only for a fresh cluster or after the [database upgrade](/getting-started/postgresql-upgrade). Keep the existing major for application-only updates. Both use the `/var/lib/postgresql` mount. |
 
 ## Authentication
 

@@ -1,6 +1,6 @@
 # Upgrade PostgreSQL 18 to 19
 
-Fresh installations can use PostgreSQL 19. Existing installations can stay on
+Compose defaults to PostgreSQL 18. Fresh installations can explicitly opt in to PostgreSQL 19. Existing installations can stay on
 PostgreSQL 18: this application release does not require a database major-version
 upgrade. If you update the Compose file while staying on 18, set
 `POSTGRES_IMAGE=postgres:18-alpine` in your existing `.env` **before** starting
