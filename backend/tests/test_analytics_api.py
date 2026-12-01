@@ -18,6 +18,7 @@ from app.database import get_session
 from app.main import app
 from app.models import AdminCredential, DataSourceConfig, ProviderConfig, UsageObservation
 from app.providers.base import Metric, ProviderAdapter, ProviderUsage
+from app.providers.firecrawl import FirecrawlAdapter
 from app.providers.registry import ADAPTERS
 from db_fixtures import fixture_engine
 
@@ -372,9 +373,36 @@ class NativeFakeAdapter(ProviderAdapter):
 
 
 @pytest.mark.asyncio
+async def test_poll_all_firecrawl_deduplicates_repeated_periods(db_session, monkeypatch):
+    config = await _create_config(db_session, provider="firecrawl")
+    monkeypatch.setattr(settings, "analytics_hourly_retention_days", -1)
+    period = {"startDate": "2026-11-01T00:00:00Z", "endDate": "2026-12-01T00:00:00Z", "totalCredits": 12}
+
+    async def fetch_usage(self):
+        return ProviderUsage(
+            status="healthy",
+            summary="ok",
+            metrics=[],
+            raw={"historical_credit_usage": {"periods": [period, dict(period)]}},
+        )
+
+    monkeypatch.setattr(FirecrawlAdapter, "fetch_usage", fetch_usage)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        result = await client.post("/api/v1/poll", headers=ADMIN_AUTH)
+        assert result.status_code == 200, result.text
+
+    async with db_session() as session:
+        rows = (
+            await session.scalars(select(UsageObservation).where(UsageObservation.provider_config_id == config.id))
+        ).all()
+    assert [(row.source, row.metric, row.value) for row in rows] == [("native", "credits_used", 12)]
+
+
+@pytest.mark.asyncio
 async def test_native_history_upsert_persists_dedupes_and_updates(db_session, monkeypatch):
     Session = db_session
     monkeypatch.setitem(ADAPTERS, "nativefake", NativeFakeAdapter)
+    monkeypatch.setattr(settings, "analytics_hourly_retention_days", -1)
     config = await _create_config(Session, provider="nativefake")
     base = datetime(2026, 8, 20, 0, 0, tzinfo=UTC)
 
@@ -393,15 +421,39 @@ async def test_native_history_upsert_persists_dedupes_and_updates(db_session, mo
         ]
 
     # Poll 1: native hours 1..24 at factor 1.0.
-    NativeFakeAdapter.native = buckets(1, 24, factor=1.0)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        assert (await client.post(f"/api/v1/configs/{config.id}/poll", headers=ADMIN_AUTH)).status_code == 200
+    monkeypatch.setattr(NativeFakeAdapter, "native", buckets(1, 24, factor=1.0))
 
-    # Poll 2: rolling window advances - native hours 2..25 at factor 2.0, so the
-    # overlapping hours 2..24 arrive again with *different* values.
-    NativeFakeAdapter.native = buckets(2, 25, factor=2.0)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        assert (await client.post(f"/api/v1/configs/{config.id}/poll", headers=ADMIN_AUTH)).status_code == 200
+    async def poll():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            result = await client.post(f"/api/v1/configs/{config.id}/poll", headers=ADMIN_AUTH)
+            assert result.status_code == 200, result.text
+
+    async def native_ids():
+        async with Session() as session:
+            return dict(
+                (
+                    await session.execute(
+                        select(UsageObservation.observed_at, UsageObservation.id).where(
+                            UsageObservation.provider_config_id == config.id, UsageObservation.source == "native"
+                        )
+                    )
+                ).all()
+            )
+
+    await poll()
+    initial_ids = await native_ids()
+    assert len(initial_ids) == 24
+    await poll()
+    assert await native_ids() == initial_ids
+
+    # The rolling window advances. The provider corrects overlapping values
+    # and reports new bounds for one existing bucket.
+    corrected = buckets(2, 25, factor=2.0)
+    corrected[0].update(window_end=base + timedelta(hours=4), unit="corrected", kind="point", reset_at=base)
+    monkeypatch.setattr(NativeFakeAdapter, "native", corrected)
+    await poll()
+    current_ids = await native_ids()
+    assert {key: current_ids[key] for key in initial_ids} == initial_ids
 
     async with Session() as session:
         rows = (
@@ -434,6 +486,13 @@ async def test_native_history_upsert_persists_dedupes_and_updates(db_session, mo
     assert by_start[base + timedelta(hours=1)] == 1.0
     # Overlapping hours were updated in place to the poll-2 values.
     assert by_start[base + timedelta(hours=2)] == 4.0
+    corrected_row = next(row for row in rows if row.observed_at.replace(tzinfo=UTC) == base + timedelta(hours=2))
+    assert (corrected_row.unit, corrected_row.kind, corrected_row.reset_at.replace(tzinfo=UTC)) == (
+        "corrected",
+        "point",
+        base,
+    )
+    assert corrected_row.window_end.replace(tzinfo=UTC) == base + timedelta(hours=3)
     assert by_start[base + timedelta(hours=24)] == 48.0
     # New hour 25 was inserted.
     assert by_start[base + timedelta(hours=25)] == 50.0

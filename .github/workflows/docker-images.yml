@@ -132,7 +132,7 @@ jobs:
           alembic downgrade base
           alembic upgrade head
 
-      - name: Verify long session ID round trip
+      - name: Verify migrated PostgreSQL schema and native ingestion concurrency
         working-directory: backend
         run: pytest tests/test_postgres_migrations.py
 

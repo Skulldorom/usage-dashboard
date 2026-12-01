@@ -115,6 +115,25 @@ class UsageSnapshot(Base):
     config: Mapped[ProviderConfig] = relationship(back_populates="snapshots")
 
 
+# Keep this inference target aligned with Alembic 0014. Literal expressions
+# and predicate are required for both dialects to match the partial index.
+_NATIVE_OBSERVATION_PREDICATE = text("source IN ('native', 'native_grouped')")
+NATIVE_OBSERVATION_IDENTITY_INDEX = Index(
+    "ux_usage_observations_native_identity",
+    "provider_config_id",
+    text("coalesce(config_revision, 1)"),
+    "source",
+    "metric",
+    "observed_at",
+    text("coalesce(model, '')"),
+    text("coalesce(provider_mapping, '')"),
+    text("coalesce(profile, '')"),
+    unique=True,
+    sqlite_where=_NATIVE_OBSERVATION_PREDICATE,
+    postgresql_where=_NATIVE_OBSERVATION_PREDICATE,
+)
+
+
 class UsageObservation(Base):
     """Normalized analytics observation derived from snapshots, native history,
     or an external data source (e.g. Hermes telemetry)."""
@@ -124,20 +143,7 @@ class UsageObservation(Base):
         # A provider may refresh the same completed daily bucket concurrently.
         # Group dimensions are part of identity; NULL dimensions are normalized
         # so account rows and each independent breakdown remain distinct.
-        Index(
-            "ux_usage_observations_native_identity",
-            "provider_config_id",
-            text("coalesce(config_revision, 1)"),
-            "source",
-            "metric",
-            "observed_at",
-            text("coalesce(model, '')"),
-            text("coalesce(provider_mapping, '')"),
-            text("coalesce(profile, '')"),
-            unique=True,
-            sqlite_where=text("source IN ('native', 'native_grouped')"),
-            postgresql_where=text("source IN ('native', 'native_grouped')"),
-        ),
+        NATIVE_OBSERVATION_IDENTITY_INDEX,
         # Idempotency guard for data-source telemetry: within a single data
         # source, each source event ID is unique. Provider observations leave
         # data_source_id/source_event_id NULL, so the partial predicate keeps

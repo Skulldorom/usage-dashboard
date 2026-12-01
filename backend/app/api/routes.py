@@ -15,7 +15,8 @@ from sqlalchemy import and_, asc, delete, desc, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.analytics.normalizer import normalize_native, normalize_snapshots, parse_time
+from app.analytics.native_ingestion import upsert_native_observations
+from app.analytics.normalizer import normalize_snapshots, parse_time
 from app.core.auth import (
     auth_status,
     bearer_scheme,
@@ -1163,12 +1164,6 @@ async def _snapshot_for_config(
     return snapshot, native
 
 
-def _as_utc(value):
-    if value is None:
-        return None
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
-
-
 def _observation_row(config: ProviderConfig, obs) -> UsageObservation:
     return UsageObservation(
         provider_config_id=config.id,
@@ -1186,20 +1181,6 @@ def _observation_row(config: ProviderConfig, obs) -> UsageObservation:
         model=obs.model,
         provider_mapping=obs.provider_mapping,
         profile=obs.profile,
-    )
-
-
-def _observation_key(obs) -> tuple:
-    """A stable identity for an observation, independent of naive/aware tz mixing."""
-    return (
-        obs.metric,
-        _as_utc(getattr(obs, "window_start", None)),
-        _as_utc(getattr(obs, "window_end", None)),
-        _as_utc(obs.observed_at),
-        getattr(obs, "model", None),
-        getattr(obs, "provider_mapping", None),
-        getattr(obs, "profile", None),
-        getattr(obs, "source", None),
     )
 
 
@@ -1337,41 +1318,7 @@ async def _ingest_observations(
             row.last_attempt_at, row.last_failure_at = now, now
             row.error_category, row.status = str(analytics_raw.get("error") or "upstream_error"), "failed"
     if native:
-        # Upsert native history rather than delete-and-reinsert. Providers return
-        # a rolling window (Anthropic 24h, OpenAI 30d), so wiping the dataset each
-        # poll would cap retained native history at that window.
-        native_obs = normalize_native(native)
-        if native_obs:
-            lower = min(obs.observed_at for obs in native_obs)
-            upper = max(obs.observed_at for obs in native_obs)
-            existing = (
-                (
-                    await session.execute(
-                        select(UsageObservation).where(
-                            UsageObservation.provider_config_id == config.id,
-                            or_(
-                                UsageObservation.config_revision == config.usage_revision,
-                                and_(UsageObservation.config_revision.is_(None), config.usage_revision == 1),
-                            ),
-                            UsageObservation.source.in_(("native", "native_grouped")),
-                            UsageObservation.observed_at >= lower,
-                            UsageObservation.observed_at <= upper,
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            by_key = {_observation_key(row): row for row in existing}
-            for obs in native_obs:
-                row = by_key.get(_observation_key(obs))
-                if row is not None:
-                    row.value = obs.value
-                    row.unit = obs.unit
-                    row.kind = obs.kind
-                    row.reset_at = obs.reset_at
-                else:
-                    session.add(_observation_row(config, obs))
+        await upsert_native_observations(session, config, native)
     await session.commit()
 
 
