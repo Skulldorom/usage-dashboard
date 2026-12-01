@@ -65,6 +65,21 @@ default are optional.
 
 Release checking has no backend configuration or GitHub token. The former
 `UPDATE_CACHE_SECONDS` and `UPDATE_REQUEST_TIMEOUT_SECONDS` settings are removed.
+
+When upgrading from a release that used backend release checking, remove these
+obsolete variables from Compose `.env` and any backend environment overrides,
+`/etc/usage-dashboard/backend.env` on native Linux, or the backend container's
+environment in Portainer or another container manager. For Compose, inspect only
+the relevant variables with `docker compose exec backend printenv UPDATE_CACHE_SECONDS UPDATE_REQUEST_TIMEOUT_SECONDS`
+(the command may exit nonzero when a variable is absent). Recreate the backend
+container or restart the native backend service after updating its configuration.
+These variables no longer affect update notifications; do not replace an old
+six-hour value with a five-minute override. After upgrading both application
+artifacts, verify update checks in the authenticated dashboard's browser network
+panel: on load or tab visibility, an uncached check requests GitHub directly,
+not the removed `/api/v1/updates` endpoint. A valid cached result can suppress a
+new request until its 15-minute lifetime expires.
+
 Browser cache (15 minutes), failure backoff (one minute), and timeout (five seconds)
 are defined in the frontend service. See [update notifications](/getting-started/updating#update-notifications).
 
