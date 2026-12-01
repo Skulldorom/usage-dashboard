@@ -2,25 +2,74 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import os
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.analytics.native_ingestion import upsert_native_observations
+from app.api.routes import _ingest_observations
 from app.core.config import settings
 from app.core.crypto import CryptoService
+from app.models import ProviderConfig, UsageObservation, UsageSnapshot
 from app.providers.codex import CodexCredentials
 
 pytestmark = pytest.mark.skipif(
     os.getenv("POSTGRES_MIGRATION_TEST") != "1",
     reason="requires a PostgreSQL database migrated to head",
 )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_native_ingestion_on_migrated_index():
+    engine = create_async_engine(os.environ["DATABASE_URL"])
+    Session = async_sessionmaker(engine, expire_on_commit=False)
+    label = f"native-concurrency-{uuid4().hex}"
+    batch = [{"metric": "credits_used", "value": 12, "observed_at": datetime(2026, 11, 1, tzinfo=UTC)}]
+    try:
+        async with Session.begin() as setup:
+            setup.add(ProviderConfig(provider="firecrawl", label=label, encrypted_api_key="test"))
+
+        async with Session() as first, Session() as second, engine.connect() as observer:
+            first_config = await first.scalar(select(ProviderConfig).where(ProviderConfig.label == label))
+            second_config = await second.get(ProviderConfig, first_config.id)
+            first_pid = await first.scalar(text("SELECT pg_backend_pid()"))
+            second_pid = await second.scalar(text("SELECT pg_backend_pid()"))
+            assert first_pid != second_pid
+            await upsert_native_observations(first, first_config, batch * 2)
+            snapshot = UsageSnapshot(status="healthy", metrics=[], raw={})
+            # Start the second worker while the first insert is still uncommitted.
+            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+                tasks.create_task(_ingest_observations(second, second_config, snapshot, batch * 2))
+                while not await observer.scalar(
+                    text("SELECT :first = ANY(pg_blocking_pids(:second))"), {"first": first_pid, "second": second_pid}
+                ):
+                    await asyncio.sleep(0.01)
+                await first.commit()
+
+            rows = (
+                await observer.execute(
+                    select(UsageObservation.source, UsageObservation.value).where(
+                        UsageObservation.provider_config_id == first_config.id
+                    )
+                )
+            ).all()
+            assert rows == [("native", 12)]
+    finally:
+        try:
+            async with Session.begin() as cleanup:
+                await cleanup.execute(delete(ProviderConfig).where(ProviderConfig.label == label))
+        finally:
+            await engine.dispose()
 
 
 @pytest.mark.asyncio
