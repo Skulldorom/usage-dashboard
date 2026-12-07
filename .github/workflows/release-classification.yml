@@ -1,0 +1,39 @@
+name: Release classification
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: release-classification-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  release-classification:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Require exactly one release intent on every PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          for _ in $(seq 1 15); do
+            if python scripts/application_release.py classify --pr "$PR_NUMBER"; then
+              exit 0
+            fi
+            sleep 4
+          done
+          exit 1
+

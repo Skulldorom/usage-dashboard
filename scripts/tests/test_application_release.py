@@ -75,7 +75,9 @@ class PolicyTests(unittest.TestCase):
         image_job = caller.split("  images:")[1].split("  publish:")[0]
         for permission in ("contents: read", "packages: write", "pull-requests: read"):
             self.assertIn(permission, image_job)
-        self.assertIn("if: github.event_name == 'pull_request'", callee)
+        self.assertNotIn("  release-classification:", callee)
+        self.assertIn("if: github.event_name != 'pull_request'", callee)
+        self.assertIn("workflow_call:", callee)
         self.assertIn("branches: [main]", caller)
         self.assertIn("--skip-unbootstrapped-push", caller)
         self.assertIn("needs: [prepare, publish]", caller)
@@ -170,12 +172,24 @@ class PolicyTests(unittest.TestCase):
             inspect.assert_not_called()
 
     def test_classification_workflow_covers_all_main_prs(self):
-        workflow = (ROOT / ".github/workflows/docker-images.yml").read_text()
-        pr_trigger = workflow.split("  pull_request:")[1].split("  push:")[0]
+        workflow = (ROOT / ".github/workflows/release-classification.yml").read_text()
+        pr_trigger = workflow.split("  pull_request:")[1].split("permissions:")[0]
         self.assertNotIn("paths:", pr_trigger)
         self.assertIn("branches: [main]", pr_trigger)
-        self.assertIn("labeled, unlabeled", pr_trigger)
-        self.assertIn("edited", pr_trigger)
+        for event in ("opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"):
+            self.assertIn(event, pr_trigger)
+        self.assertIn("  release-classification:", workflow)
+        self.assertIn("pull-requests: read", workflow)
+        self.assertNotIn("pull-requests: write", workflow)
+        self.assertNotIn("workflow_call:", workflow)
+        self.assertNotIn("  push:", workflow)
+        self.assertIn('python scripts/application_release.py classify --pr "$PR_NUMBER"', workflow)
+        docker = (ROOT / ".github/workflows/docker-images.yml").read_text()
+        docker_trigger = docker.split("  pull_request:")[1].split("  push:")[0]
+        self.assertNotIn("labeled", docker_trigger)
+        for event in ("opened", "synchronize", "reopened", "edited"):
+            self.assertIn(event, docker_trigger)
+        self.assertNotIn("  release-classification:", docker)
 
     def test_merge_intent_ignores_post_merge_labels(self):
         pr = {"number": 42, "merge_commit_sha": "sha", "merged_at": "2026-11-12T12:00:00Z", "labels": [{"name": "release:major"}]}
