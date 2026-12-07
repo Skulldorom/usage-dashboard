@@ -11,6 +11,7 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+      - "release:patch"
       - github-actions
     groups:
       github-actions:
@@ -30,6 +31,7 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+      - "release:patch"
       - frontend
     groups:
       frontend-dependencies:
@@ -49,6 +51,7 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+      - "release:patch"
       - docs
     groups:
       docs-dependencies:
@@ -68,6 +71,7 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+      - "release:patch"
       - backend
     groups:
       backend-dependencies:
@@ -87,6 +91,7 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+      - "release:patch"
       - docker
       - backend
 
@@ -100,6 +105,7 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+      - "release:patch"
       - docker
       - frontend
 
@@ -113,4 +119,5 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+      - "release:patch"
       - docker
