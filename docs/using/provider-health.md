@@ -14,6 +14,10 @@ Staleness follows the connection's polling interval: approximately two missed
 expected refreshes, rather than one universal duration. A failed refresh does
 not create a zero analytics observation or erase successful history.
 
+Claude Code is push-fed, so nothing is polled and nothing can fail to refresh.
+Its state comes from the collector's heartbeat and from when quota last changed;
+see [Claude Code status](/providers/claude-code#status).
+
 ## Error details and retry
 
 **Settings → Connected providers** shows a warning below affected connections,

@@ -38,13 +38,14 @@ from app.database import engine, get_session
 from app.health import default_max_stale_age, derive_health
 from app.models import (
     ApiToken,
+    ClaudeCodeCollector,
     OpenRouterAnalyticsState,
     OpenRouterAnalyticsWindow,
     ProviderConfig,
     UsageObservation,
     UsageSnapshot,
 )
-from app.providers import codex_oauth
+from app.providers import claude_code, codex_oauth
 from app.providers.codex import REFRESH_LEAD, CodexAdapter, CodexCredentials, codex_public_extra
 from app.providers.codex_lifecycle import CodexLifecycle
 from app.providers.codex_ownership import CodexOwnershipConflict, assign_codex_refresh, retire_codex_refresh
@@ -435,7 +436,9 @@ def _homepage_provider_rows(rows: list[dict]) -> list[HomepageProviderRow]:
                 config_id=cfg.id,
                 label=(provider_name if provider_counts[cfg.provider] == 1 else f"{provider_name} ({cfg.label})"),
                 value=(
-                    _homepage_usage_text(display.metrics, display.summary, cfg.provider)
+                    _claude_code_homepage_text(display)
+                    if display and cfg.provider == claude_code.PROVIDER_ID
+                    else _homepage_usage_text(display.metrics, display.summary, cfg.provider)
                     if display
                     else "No usage snapshot yet"
                 ),
@@ -443,6 +446,41 @@ def _homepage_provider_rows(rows: list[dict]) -> list[HomepageProviderRow]:
             )
         )
     return provider_rows
+
+
+_CLAUDE_CODE_HOMEPAGE_NOTES = {
+    claude_code.COLLECTOR_OFFLINE: "collector offline",
+    claude_code.DISCONNECTED: "disconnected",
+}
+_CLAUDE_CODE_HOMEPAGE_WINDOWS = {"five_hour": "Session/5h", "weekly": "Weekly"}
+_CLAUDE_CODE_HOMEPAGE_WINDOW_NOTES = {
+    claude_code.LAST_KNOWN: "last known",
+    claude_code.STALE: "stale",
+    claude_code.EXPIRED: "reset",
+}
+
+
+def _claude_code_homepage_text(snapshot: UsageSnapshot) -> str:
+    """Quota text that qualifies each window on its own."""
+    if not snapshot.metrics:
+        return snapshot.summary
+    view = snapshot.raw["collector"]
+    values = {metric["label"]: metric["value"] for metric in snapshot.metrics}
+    parts = []
+    for name, title in _CLAUDE_CODE_HOMEPAGE_WINDOWS.items():
+        window = view["windows"][name]
+        remaining = values.get(f"{name}_remaining_percent")
+        window_note = _CLAUDE_CODE_HOMEPAGE_WINDOW_NOTES.get(window["status"])
+        if remaining is None:
+            if window_note:
+                parts.append(f"{title} {window_note}")
+            continue
+        notes = [item for item in (window_note, "uncertain" if window["conflict"] else None) if item]
+        suffix = f" ({', '.join(notes)})" if notes else ""
+        parts.append(f"{title} {_format_homepage_number(remaining)}%{suffix}")
+    text = " • ".join(parts)
+    note = _CLAUDE_CODE_HOMEPAGE_NOTES.get(view["state"])
+    return f"{text} ({note})" if note else text
 
 
 async def _unique_label(session: AsyncSession, provider: str, requested: str | None) -> str:
@@ -672,6 +710,14 @@ async def wait_initial_polls() -> None:
         await asyncio.gather(*tuple(_initial_poll_tasks), return_exceptions=True)
 
 
+def _reject_claude_code_secrets(api_key: str | None, base_url: str | None, extra: dict | None) -> None:
+    # Keeps a pasted Claude credential or endpoint from ever being stored.
+    if api_key or base_url or extra:
+        raise HTTPException(
+            status_code=422, detail="Claude Code accepts no credential, base URL, or extra settings; use its collector"
+        )
+
+
 @router.post(
     "/configs",
     response_model=ProviderConfigRead,
@@ -680,6 +726,10 @@ async def wait_initial_polls() -> None:
 )
 async def create_config(payload: ProviderConfigCreate, session: AsyncSession = Depends(get_session)):
     _validate_openrouter_config(payload.provider, payload.base_url, payload.extra)
+    if payload.provider == claude_code.PROVIDER_ID:
+        _reject_claude_code_secrets(payload.api_key, payload.base_url, payload.extra)
+        # The column is NOT NULL; there is no credential to keep.
+        payload.api_key = "collector-managed"
     credentials = None
     try:
         get_adapter_class(payload.provider)
@@ -725,7 +775,7 @@ async def create_config(payload: ProviderConfigCreate, session: AsyncSession = D
             status_code=409, detail="Provider label already exists or database rejected the config"
         ) from exc
     await session.refresh(config)
-    if config.is_enabled:
+    if config.is_enabled and config.provider != claude_code.PROVIDER_ID:
         _schedule_initial_poll(config.id)
     return _config_read(config)
 
@@ -744,7 +794,10 @@ async def test_config(payload: ProviderConfigCreate):
     try:
         adapter_cls = get_adapter_class(payload.provider)
         adapter = adapter_cls(
-            payload.api_key, base_url=payload.base_url, timeout=settings.request_timeout_seconds, extra=payload.extra
+            payload.api_key or "",
+            base_url=payload.base_url,
+            timeout=settings.request_timeout_seconds,
+            extra=payload.extra,
         )
         # No durable config owns these credentials. A test must not consume an
         # unsaved refresh token or return the rotated one to the caller.
@@ -981,6 +1034,8 @@ async def update_config(config_id: int, payload: ProviderConfigUpdate, session: 
     config = await _lock_config_for_update(session, config_id)
     if not config:
         raise HTTPException(status_code=404, detail="Provider config not found")
+    if config.provider == claude_code.PROVIDER_ID:
+        _reject_claude_code_secrets(payload.api_key, payload.base_url, payload.extra)
     old_key = _read_old_config_secret(config)
     replacement = None
     if config.provider == "codex":
@@ -1060,6 +1115,7 @@ async def delete_config(config_id: int, session: AsyncSession = Depends(get_sess
         raise HTTPException(status_code=404, detail="Provider config not found")
     # SQLite deployments may not enable FK actions. Retire ownership there too.
     await retire_codex_refresh(session, config_id)
+    await session.execute(delete(ClaudeCodeCollector).where(ClaudeCodeCollector.provider_config_id == config_id))
     await session.commit()
 
 
@@ -1350,6 +1406,36 @@ async def _prune_old_snapshots(session: AsyncSession) -> None:
     await session.commit()
 
 
+async def _claude_code_current(
+    session: AsyncSession, config: ProviderConfig, now: datetime | None = None
+) -> tuple[UsageSnapshot, dict]:
+    """Derive ``(current snapshot, health)`` from stored collector state.
+
+    The snapshot is transient. Ingestion writes history when the quota moves, so
+    reading, polling or refreshing never adds a row or contacts Anthropic, and
+    expiry is re-evaluated on every read rather than at the next poll.
+    """
+    now = now or datetime.now(UTC)
+    collector = await session.get(ClaudeCodeCollector, config.id, populate_existing=True)
+    usage = claude_code.ClaudeCodeAdapter.usage_from_collector(collector, now)
+    view = usage.raw["collector"]
+    checked_at = view["last_changed_at"] or view["last_heartbeat_at"]
+    snapshot = UsageSnapshot(
+        id=0,
+        provider_config_id=config.id,
+        provider=config.provider,
+        config_revision=config.usage_revision,
+        status=usage.status,
+        summary=usage.summary,
+        metrics=[asdict(metric) for metric in usage.metrics],
+        raw=usage.raw,
+        error=None,
+        error_details=None,
+        checked_at=datetime.fromisoformat(checked_at) if checked_at else claude_code.as_utc(config.created_at),
+    )
+    return snapshot, claude_code.health_for_view(view, now)
+
+
 async def _poll_enabled_configs(session: AsyncSession) -> list[UsageSnapshot]:
     configs = (
         (
@@ -1360,6 +1446,8 @@ async def _poll_enabled_configs(session: AsyncSession) -> list[UsageSnapshot]:
         .scalars()
         .all()
     )
+    collected = [config for config in configs if config.provider == claude_code.PROVIDER_ID]
+    configs = [config for config in configs if config.provider != claude_code.PROVIDER_ID]
     analytics_states = {}
     if configs:
         rows = (
@@ -1432,9 +1520,10 @@ async def _poll_enabled_configs(session: AsyncSession) -> list[UsageSnapshot]:
             await session.refresh(snapshot)
         for config, (snapshot, native) in compatible:
             await _ingest_observations(session, config, snapshot, native)
+    if snapshots or collected:
         await _prune_old_snapshots(session)
         await _prune_old_observations(session)
-    return snapshots
+    return snapshots + [(await _claude_code_current(session, config))[0] for config in collected]
 
 
 async def _run_auto_poll_once() -> None:
@@ -1492,6 +1581,8 @@ async def poll_config(config_id: int, session: AsyncSession = Depends(get_sessio
             raise HTTPException(status_code=404, detail="Provider config not found")
         if not config.is_enabled:
             raise HTTPException(status_code=409, detail="Provider config is disabled")
+        if config.provider == claude_code.PROVIDER_ID:
+            return (await _claude_code_current(session, config))[0]
         return await _poll_one(config, session)
 
 
@@ -1543,6 +1634,9 @@ async def _health_for_config(
     failure count are each located with their own query, so a long run of
     failures can never hide an older successful snapshot.
     """
+    if config.provider == claude_code.PROVIDER_ID:
+        current, health = await _claude_code_current(session, config)
+        return current, health, None
     latest = (
         await session.execute(
             select(UsageSnapshot)

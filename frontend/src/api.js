@@ -1,5 +1,9 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api'
 const V1 = `${API_BASE}/v1`
+
+// The address other machines use to reach this API, without the /api suffix.
+export const dashboardBaseUrl = () => new URL(API_BASE, window.location.origin).href.replace(/\/api\/?$/, '')
+
 const TOKEN_STORAGE_KEY = 'usage_dashboard_admin_session_token'
 
 export function getAdminToken() {
@@ -96,6 +100,10 @@ export const api = {
   updateConfig: (id, payload) => request(`/configs/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   reorderConfigs: (configIds) => request('/configs/order', { method: 'PATCH', body: JSON.stringify({ config_ids: configIds }) }),
   deleteConfig: (id) => request(`/configs/${id}`, { method: 'DELETE' }),
+  claudeCodeCollector: (id) => request(`/configs/${id}/collector`),
+  issueClaudeCodeCollectorToken: (id) => request(`/configs/${id}/collector/token`, { method: 'POST' }),
+  revokeClaudeCodeCollectorToken: (id) => request(`/configs/${id}/collector/token`, { method: 'DELETE' }),
+  resetClaudeCodeCollector: (id) => request(`/configs/${id}/collector/reset`, { method: 'POST' }),
   usage: () => request('/usage'),
   history: (id, params = {}) => request(`/configs/${id}/history?${new URLSearchParams(params)}`),
   pollAll: () => request('/poll', { method: 'POST' }),

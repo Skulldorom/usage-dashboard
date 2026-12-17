@@ -20,6 +20,13 @@ import { HermesDataSourcesCards } from "../components/HermesPanels.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
 import { providerNameWithLabel } from "../lib/analyticsFormat.js";
 import {
+  CLAUDE_CODE_LIMIT_METRIC_LABELS,
+  claudeCodeChip,
+  claudeCodeLimitSections,
+  claudeCodeStatusLines,
+  subscriptionCommitment,
+} from "../lib/claudeCodeCollector.js";
+import {
   CODEX_LIMIT_METRIC_LABELS,
   MINIMAX_LIMIT_METRIC_LABELS,
   OPENCODEGO_LIMIT_METRIC_LABELS,
@@ -195,6 +202,8 @@ function UsageHistory({ config, latest }) {
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // Push-fed providers return a transient snapshot without a row ID.
+  const latestKey = latest?.id || latest?.checked_at;
 
   useEffect(() => {
     if (!expanded) return;
@@ -215,7 +224,7 @@ function UsageHistory({ config, latest }) {
     return () => {
       cancelled = true;
     };
-  }, [config.id, expanded, latest?.id]);
+  }, [config.id, expanded, latestKey]);
 
   const selected = useMemo(
     () => selectHistoryMetric(config.provider, history),
@@ -430,7 +439,7 @@ function OverallUsagePanel({ groups }) {
   );
 }
 
-function UsageCard({ item, icon, disambiguate }) {
+export function UsageCard({ item, icon, disambiguate }) {
   const { config, latest, last_good, health, alerts, alert_state } = item;
   const healthState = healthMeta(health);
   const display = last_good || latest;
@@ -447,15 +456,29 @@ function UsageCard({ item, icon, disambiguate }) {
   const isCodex = config.provider === "codex";
   const isOpenCodeGo = config.provider === "opencode-go";
   const isMiniMax = config.provider === "minimax";
-  const codexSections = isCodex ? codexLimitSections(metrics) : [];
+  const isClaudeCode = config.provider === "claude_code";
+  const collector = isClaudeCode ? display?.raw?.collector : null;
+  const chip = (isClaudeCode && claudeCodeChip(collector)) || {
+    color: healthState.severity,
+    label: healthState.label,
+    status: healthState.status,
+  };
+  const commitment = isClaudeCode ? subscriptionCommitment(config) : null;
+  const codexSections = isCodex
+    ? codexLimitSections(metrics)
+    : isClaudeCode
+      ? claudeCodeLimitSections(display)
+      : [];
   const opencodeGoSections = isOpenCodeGo ? opencodeGoLimitSections(metrics) : [];
   const minimaxSections = isMiniMax ? minimaxLimitSections(metrics) : [];
   const sectionLabels = new Set(
-    isMiniMax
+    isClaudeCode
+      ? CLAUDE_CODE_LIMIT_METRIC_LABELS
+      : isMiniMax
       ? MINIMAX_LIMIT_METRIC_LABELS
       : isOpenCodeGo ? OPENCODEGO_LIMIT_METRIC_LABELS : CODEX_LIMIT_METRIC_LABELS,
   );
-  const listMetrics = isCodex || isOpenCodeGo || isMiniMax
+  const listMetrics = isCodex || isClaudeCode || isOpenCodeGo || isMiniMax
     ? metrics.filter((metric) => !sectionLabels.has(metric.label))
     : metrics;
 
@@ -496,9 +519,9 @@ function UsageCard({ item, icon, disambiguate }) {
               </a>
             )}
             <Chip
-              className={`provider-status health-${healthState.status}`}
-              color={healthState.severity}
-              label={healthState.label}
+              className={`provider-status health-${chip.status}`}
+              color={chip.color}
+              label={chip.label}
               size="small"
             />
           </div>
@@ -510,18 +533,20 @@ function UsageCard({ item, icon, disambiguate }) {
           sx={{ alignItems: "center" }}
         >
           <span
-            className={`health-dot health-dot-${healthState.status}`}
+            className={`health-dot health-dot-${chip.status}`}
             aria-hidden="true"
           />
           <Typography variant="caption" color="text.secondary">
-            {healthText(health)}
+            {isClaudeCode
+              ? collector?.message || "Quota changed recently"
+              : healthText(health)}
           </Typography>
         </Stack>
         <Typography className="provider-summary" variant="body2">
           {display?.summary ||
             "No usage snapshot yet. Poll the provider to invite some data in."}
         </Typography>
-        {isStale && (
+        {isStale && !isClaudeCode && (
           <Alert severity="warning" sx={{ mt: 1.5 }}>
             Using last-known data - the latest refresh failed.
           </Alert>
@@ -589,8 +614,49 @@ function UsageCard({ item, icon, disambiguate }) {
                       {section.relativeLabel ? ` · ${section.relativeLabel}` : ""}
                     </Typography>
                   )}
+                  {section.note && (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block", mt: 0.75 }}
+                    >
+                      {section.note}
+                    </Typography>
+                  )}
+                  {section.conflict && (
+                    <Typography
+                      variant="caption"
+                      color="warning.main"
+                      sx={{ display: "block", mt: 0.75 }}
+                    >
+                      {section.conflict}
+                    </Typography>
+                  )}
                 </Box>
               ))}
+              {isClaudeCode && (
+                <Box className="metric-row">
+                  {claudeCodeStatusLines(collector).map((line) => (
+                    <Typography
+                      key={line.label}
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block" }}
+                    >
+                      {line.label}: {line.value}
+                    </Typography>
+                  ))}
+                  {commitment && (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block" }}
+                    >
+                      Subscription commitment: {commitment}
+                    </Typography>
+                  )}
+                </Box>
+              )}
               {minimaxSections.map((section) => (
                 <Box className="metric-row minimax-limit-section" key={section.key}>
                   <Stack

@@ -441,6 +441,9 @@ function CapacityPanel({ capacity }) {
               <Typography variant="body2">{formatPercent(remaining)}</Typography>
             </Box>
           )}
+          {capacity.is_stale && (
+            <Typography variant="caption" color="warning.main">Stale: this value has not changed for hours.</Typography>
+          )}
           {resetAt && (
             <Box className="usage-stat-row">
               <Typography variant="body2" color="text.secondary">Resets</Typography>

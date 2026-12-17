@@ -7,6 +7,7 @@ independently and never adds their percentages.
 | Provider | Windows shown when reported |
 | --- | --- |
 | OpenAI Codex | Session (5-hour) and weekly; code-review session/weekly metrics may also be present |
+| Claude Code | 5-hour and weekly; each can be unavailable on its own |
 | OpenCode Go | Session/5-hour, weekly, and monthly |
 | Firecrawl | Billing-period credits and utilization |
 | OpenRouter | Credit remaining plus daily, weekly, and monthly usage |

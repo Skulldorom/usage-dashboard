@@ -95,6 +95,38 @@ class CodexRefreshOwnership(Base):
     config_id: Mapped[int | None] = mapped_column(ForeignKey("provider_configs.id", ondelete="SET NULL"), unique=True)
 
 
+class ClaudeCodeCollector(Base):
+    """Collector credential and merged quota state for one Claude Code provider.
+
+    Holds no Anthropic credential. ``token_hash`` is the hash of a Usage
+    Dashboard ingestion token; NULL means never issued or revoked.
+    """
+
+    __tablename__ = "claude_code_collectors"
+    provider_config_id: Mapped[int] = mapped_column(
+        ForeignKey("provider_configs.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
+    token_prefix: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    token_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    token_revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    collector_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # These deliberately stay separate: a live collector, a delivered snapshot,
+    # a CLI callback and a changed quota are four different facts.
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_delivery_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_payload_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Readings are accepted only when captured under this epoch. A reset issues a
+    # new one, which holds regardless of either machine's clock.
+    quota_epoch: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    quota_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Per-window merged state; see app.providers.claude_code.merge_window.
+    windows: Mapped[dict] = mapped_column(json_type(), default=dict, server_default="{}")
+
+
 class UsageSnapshot(Base):
     __tablename__ = "usage_snapshots"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

@@ -54,6 +54,12 @@ the safe error category/stage, last attempt, last success, and a retry action.
 - **Custom HTTP**: the host must be public; private/internal addresses are
   rejected to prevent SSRF.
 
+## Claude Code shows no or old quota
+
+Open the key button on the provider row to see whether the collector is offline
+or is connected and waiting for Claude Code. Then follow the
+[collector troubleshooting table](/configuration/claude-code-collector#troubleshooting).
+
 ## Hermes data is missing or unattributed
 
 1. Test and sync the Hermes source under **Settings → Data sources**.

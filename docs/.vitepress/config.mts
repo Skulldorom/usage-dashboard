@@ -62,6 +62,7 @@ export default defineConfig({
           { text: 'Usage analytics', link: '/configuration/analytics' },
           { text: 'Data sources', link: '/configuration/data-sources' },
           { text: 'Hermes Usage Sidecar', link: '/configuration/hermes-usage-sidecar' },
+          { text: 'Claude Code collector', link: '/configuration/claude-code-collector' },
         ],
       },
       {
@@ -74,6 +75,7 @@ export default defineConfig({
           { text: 'OpenRouter', link: '/providers/openrouter' },
           { text: 'Firecrawl', link: '/providers/firecrawl' },
           { text: 'OpenAI Codex', link: '/providers/codex' },
+          { text: 'Claude Code', link: '/providers/claude-code' },
           { text: 'OpenCode Go', link: '/providers/opencode-go' },
           { text: 'MiniMax Token Plan', link: '/providers/minimax' },
           { text: 'Custom HTTP', link: '/providers/custom-http' },

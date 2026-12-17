@@ -234,6 +234,7 @@ class ProviderCapacity(BaseModel):
     capacity_remaining_pct: float | None = None
     overage_pct: float | None = None
     reset_at: datetime | None = None
+    is_stale: bool = False
     window_start: datetime | None = None
     window_end: datetime | None = None
     source: str | None = None

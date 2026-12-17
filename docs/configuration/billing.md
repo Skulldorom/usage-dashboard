@@ -23,6 +23,7 @@ still calculated but marked estimated.
 ```text
 OpenAI Codex   Subscription   20 USD   Monthly
 OpenCode Go   Subscription   10 USD   Monthly
+Claude Code   Subscription   your price   Monthly
 DeepSeek      PAYG
 ```
 

@@ -117,9 +117,17 @@ export function selectedUsageSummary(base, selectedProvider, hermes, economics) 
 export function quotaStatus(window, quality = 'healthy') {
   if (quality === 'stale' || quality === 'unavailable') return quality
   if (window?.used_pct === null || window?.used_pct === undefined) return 'unavailable'
+  if (window.is_stale) return 'stale'
+  if (window.is_uncertain) return 'uncertain'
   if (window.used_pct >= 100) return 'exhausted'
   if (window.used_pct >= 70) return 'warning'
   return 'healthy'
+}
+
+// Shown next to the status, because a window can be stale and uncertain at once.
+export function quotaConflictNote(window) {
+  if (!window?.is_uncertain || window.used_pct === null || window.used_pct === undefined) return null
+  return `Uncertain: another report says ${Number(Number(window.conflicting_used_pct).toFixed(1))}% used. The highest value is shown.`
 }
 
 export function quotaTooltipLabel(window, quality = 'healthy') {
@@ -130,8 +138,9 @@ export function quotaTooltipLabel(window, quality = 'healthy') {
   const reset = window.reset_at
     ? ` · Resets ${new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(window.reset_at))}`
     : ''
+  const conflict = quotaConflictNote(window)
   const source = window.source ? ` · ${window.source.replaceAll('_', ' ')}` : ''
-  return `${label} · ${Math.round(window.used_pct)}% used · ${Math.round(remaining)}% remaining · ${status}${reset}${source}`
+  return `${label} · ${Math.round(window.used_pct)}% used · ${Math.round(remaining)}% remaining · ${status}${reset}${source}${conflict ? ` · ${conflict}` : ''}`
 }
 
 export function billingLabel(row) {

@@ -4,6 +4,7 @@ import { providerNameWithLabel } from './analyticsFormat.js'
 
 export const PREFERRED_METRICS = {
   anthropic: ['input_tokens', 'output_tokens', 'num_requests'],
+  claude_code: ['five_hour_remaining_percent', 'weekly_remaining_percent'],
   codex: ['session_remaining_percent', 'weekly_remaining_percent', 'review_session_remaining_percent', 'review_weekly_remaining_percent', 'reset_credits_available'],
   deepseek: ['total_balance', 'granted_balance', 'topped_up_balance'],
   firecrawl: ['credits_remaining', 'credits_used', 'usage_percent', 'plan_credits'],

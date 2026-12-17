@@ -12,11 +12,11 @@ import ProviderIcon from '../components/ProviderIcon.jsx'
 import { DEFAULT_RANGE, RANGE_OPTIONS, compactNumber, formatMoney, providerNameWithLabel, rangeToParams } from '../lib/analyticsFormat.js'
 import {
   WORKLOAD_METRICS, economicsRows, metricDisplay, pricingQuality, providerUsageRows,
-  observedSeriesKeys, quotaStatus, quotaTooltipLabel, selectedUsageSummary, usageSummary, workloadChartData, workloadTooltipLabel,
+  observedSeriesKeys, quotaConflictNote, quotaStatus, quotaTooltipLabel, selectedUsageSummary, usageSummary, workloadChartData, workloadTooltipLabel,
 } from '../lib/usageDashboardFormat.js'
 
 const TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-const STATUS_COLORS = { healthy: 'success', warning: 'warning', exhausted: 'error', stale: 'warning', unavailable: 'default' }
+const STATUS_COLORS = { healthy: 'success', warning: 'warning', exhausted: 'error', stale: 'warning', uncertain: 'warning', unavailable: 'default' }
 const CHART_COLORS = ['#7c6cff', '#21c8a3', '#f59e0b', '#ec4899', '#38bdf8', '#a3e635']
 
 function dateTime(value) {
@@ -55,10 +55,11 @@ export function Overview({ hermes, economics, overview, selectedProvider }) {
   )
 }
 
-function QuotaWindow({ window, quality }) {
+export function QuotaWindow({ window, quality }) {
   const status = quotaStatus(window, quality)
   const used = window.used_pct
   const tooltip = quotaTooltipLabel(window, quality)
+  const conflict = quotaConflictNote(window)
   return (
     <Box className="usage-quota-window">
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -70,6 +71,7 @@ function QuotaWindow({ window, quality }) {
       </Stack>
       {used !== null && used !== undefined && <Tooltip arrow enterDelay={100} title={tooltip}><LinearProgress tabIndex={0} aria-label={tooltip} variant="determinate" value={Math.min(100, Math.max(0, used))} color={STATUS_COLORS[status] === 'default' ? 'primary' : STATUS_COLORS[status]} sx={{ mt: 0.75, height: 7, borderRadius: 4 }} /></Tooltip>}
       {window.reset_at && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>Resets {dateTime(window.reset_at)}</Typography>}
+      {conflict && <Typography variant="caption" color="warning.main" sx={{ display: 'block', mt: 0.5 }}>{conflict}</Typography>}
     </Box>
   )
 }

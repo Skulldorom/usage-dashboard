@@ -15,6 +15,8 @@ and Homepage widget stay current without manual refreshes.
 - Only enabled provider configurations are polled.
 - Polls run concurrently across providers.
 - Each poll snapshots usage into history, subject to `SNAPSHOT_RETENTION_DAYS`.
+- [Claude Code](/providers/claude-code) is the exception: its collector pushes
+  readings, so a poll only returns the latest one and adds no history.
 
 ## Manual polling
 

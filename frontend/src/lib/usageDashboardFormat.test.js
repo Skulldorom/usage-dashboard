@@ -2,8 +2,8 @@ import React from 'react'
 import { renderToString } from 'react-dom/server'
 import process from 'node:process'
 import { describe, expect, it } from 'vitest'
-import { Overview, WorkloadChart } from '../pages/UsageDashboardPage.jsx'
-import { WORKLOAD_METRICS, billingLabel, costPresentation, observedSeriesKeys, providerUsageRows, quotaStatus, quotaTooltipLabel, selectedUsageSummary, usageSummary, workloadChartData, workloadTooltipLabel } from './usageDashboardFormat.js'
+import { Overview, QuotaWindow, WorkloadChart } from '../pages/UsageDashboardPage.jsx'
+import { WORKLOAD_METRICS, billingLabel, costPresentation, observedSeriesKeys, providerUsageRows, quotaConflictNote, quotaStatus, quotaTooltipLabel, selectedUsageSummary, usageSummary, workloadChartData, workloadTooltipLabel } from './usageDashboardFormat.js'
 
 const subscription = {
   config_id: 1, provider: 'codex', label: 'main', pricing_model: 'subscription', observed: { tokens: 100 },
@@ -31,12 +31,24 @@ it('summarizes commitments and reported PAYG without using prorated cost', () =>
 })
 
 describe('quota window states', () => {
+  it('does not present conflicting readings as confirmed usage', () => {
+    const window = { label: 'weekly', used_pct: 20, is_uncertain: true, conflicting_used_pct: 12 }
+    expect(quotaStatus(window)).toBe('uncertain')
+    expect(quotaStatus({ ...window, used_pct: 100 })).toBe('uncertain')
+    for (const item of [window, { ...window, is_stale: true }]) {
+      const html = renderToString(React.createElement(QuotaWindow, { window: item }))
+      expect(html).toContain('another report says 12% used')
+      expect(html).not.toContain('healthy')
+    }
+    expect(quotaConflictNote({ used_pct: 20 })).toBeNull()
+  })
   it.each([[100, 'exhausted'], [85, 'warning'], [50, 'healthy']])('maps %s used to %s', (used_pct, status) => {
     expect(quotaStatus({ used_pct })).toBe(status)
   })
   it('keeps missing quota unavailable and stale data stale', () => {
     expect(quotaStatus({ used_pct: null })).toBe('unavailable')
     expect(quotaStatus({ used_pct: 20 }, 'stale')).toBe('stale')
+    expect(quotaStatus({ used_pct: 20, is_stale: true })).toBe('stale')
   })
 })
 

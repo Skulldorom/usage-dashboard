@@ -68,12 +68,14 @@ from app.analytics.utilization import utilization_metric, utilization_metrics, u
 from app.core.auth import require_scope
 from app.database import get_session
 from app.models import (
+    ClaudeCodeCollector,
     DataSourceConfig,
     OpenRouterAnalyticsState,
     OpenRouterAnalyticsWindow,
     ProviderConfig,
     UsageObservation,
 )
+from app.providers import claude_code
 from app.providers.registry import get_adapter_class
 from app.schemas import (
     Attribution,
@@ -223,6 +225,7 @@ def _window_label(window: str | None, metric: str) -> str:
 
 _PROVIDER_DISPLAY_NAMES = {
     "anthropic": "Anthropic",
+    "claude_code": "Claude Code",
     "codex": "OpenAI Codex",
     "deepseek": "DeepSeek",
     "firecrawl": "Firecrawl",
@@ -236,6 +239,29 @@ _PROVIDER_DISPLAY_NAMES = {
 
 def _provider_display_name(provider: str | None) -> str:
     return _PROVIDER_DISPLAY_NAMES.get(provider or "", str(provider or "Provider").replace("_", " "))
+
+
+def _window_expired(spec: dict | None, latest: Observation | None, now: datetime) -> bool:
+    """Whether a push-fed reading describes a window that has already reset."""
+    if latest is None or not (spec or {}).get("expires_at_reset"):
+        return False
+    return latest.reset_at is not None and _as_aware(latest.reset_at) <= now
+
+
+def _window_stale(spec: dict | None, latest: Observation | None, now: datetime) -> bool:
+    """Whether a push-fed reading is open but has not moved for a long time."""
+    hours = (spec or {}).get("stale_after_hours")
+    return bool(hours and latest is not None and now - _as_aware(latest.observed_at) > timedelta(hours=hours))
+
+
+async def _uncertain_windows(session: AsyncSession, config: ProviderConfig) -> dict[str, dict]:
+    """Conflicting live readings per metric; recorded history holds none of them."""
+    if config.provider != claude_code.PROVIDER_ID:
+        return {}
+    view = claude_code.collector_view(await session.get(ClaudeCodeCollector, config.id))
+    return {
+        f"{name}_used_percent": window["conflict"] for name, window in view["windows"].items() if window["conflict"]
+    }
 
 
 def _utilization_series_for_metric(observations: list[Observation], metric_name: str, spec: dict) -> list[Observation]:
@@ -512,6 +538,9 @@ async def provider_capacity(
     latest = None
     if util_obs:
         latest = max(util_obs, key=lambda obs: obs.observed_at)
+        if _window_expired(util_spec, latest, now):
+            latest = None
+    if latest is not None:
         used_pct = round(latest.value, 4)
         remaining_pct = round(max(0.0, 100.0 - used_pct), 4)
         overage_pct = round(max(0.0, used_pct - 100.0), 4)
@@ -563,6 +592,7 @@ async def provider_capacity(
         capacity_remaining_pct=remaining_pct,
         overage_pct=overage_pct,
         reset_at=reset_at,
+        is_stale=_window_stale(util_spec, latest, now),
         window_start=window_start,
         window_end=window_end,
         source=source,
@@ -1259,6 +1289,8 @@ async def overview(
             headline_metric_name, headline_spec = headline
             headline_unit = headline_spec.get("unit")
             headline_value = _overview_value(observations, headline_metric_name, headline_spec, start, end)
+            if _window_expired(headline_spec, _latest_point(observations, headline_metric_name, end=end), now):
+                headline_value = None
             if headline_unit and headline_unit != "%" and headline_value is not None:
                 totals[headline_unit] = totals.get(headline_unit, 0.0) + headline_value
 
@@ -1280,8 +1312,11 @@ async def overview(
             point_obs = [obs for obs in observations if obs.metric == util_metric_name]
             util_obs = _utilization_series_for_metric(observations, util_metric_name, util_spec)
             if util_obs:
-                providers_with_forecasts += 1
                 latest = max(util_obs, key=lambda obs: obs.observed_at)
+                if _window_expired(util_spec, latest, now):
+                    latest = None
+            if latest is not None:
+                providers_with_forecasts += 1
                 util_pct = latest.value
                 latest_util_source = latest.source
                 remaining_pct = round(max(0.0, 100.0 - util_pct), 4)
@@ -1438,6 +1473,7 @@ async def overview(
                     )
                 )
 
+        uncertain_windows = await _uncertain_windows(session, config)
         for capacity_metric_name, capacity_spec in all_utils:
             capacity_util_obs = _utilization_series_for_metric(observations, capacity_metric_name, capacity_spec)
             if not capacity_util_obs:
@@ -1457,18 +1493,30 @@ async def overview(
             capacity_reset = capacity_latest.reset_at or _latest_reset_at(
                 [obs for obs in observations if obs.metric == capacity_metric_name]
             )
-            quota_windows.append(
-                {
-                    "metric": capacity_metric_name,
-                    "label": window_label,
-                    "used_pct": capacity_used,
-                    "remaining_pct": round(max(0.0, 100.0 - capacity_used), 4),
-                    "overage_pct": round(max(0.0, capacity_used - 100.0), 4),
-                    "reset_at": capacity_reset.isoformat() if capacity_reset else None,
-                    "source": capacity_latest.source,
-                    "observed_at": capacity_latest.observed_at.isoformat(),
+            window_row = {
+                "metric": capacity_metric_name,
+                "label": window_label,
+                "used_pct": capacity_used,
+                "remaining_pct": round(max(0.0, 100.0 - capacity_used), 4),
+                "overage_pct": round(max(0.0, capacity_used - 100.0), 4),
+                "reset_at": capacity_reset.isoformat() if capacity_reset else None,
+                "source": capacity_latest.source,
+                "observed_at": capacity_latest.observed_at.isoformat(),
+            }
+            if _window_expired(capacity_spec, capacity_latest, now):
+                window_row |= {
+                    "used_pct": None,
+                    "remaining_pct": None,
+                    "overage_pct": None,
+                    "reset_at": None,
+                    "is_expired": True,
                 }
-            )
+            else:
+                if _window_stale(capacity_spec, capacity_latest, now):
+                    window_row["is_stale"] = True
+                if conflict := uncertain_windows.get(capacity_metric_name):
+                    window_row |= {"is_uncertain": True, "conflicting_used_pct": conflict["used_percent"]}
+            quota_windows.append(window_row)
             display_label = _provider_display_name(config.provider)
             if provider_config_counts.get(config.provider, 0) > 1 and config.label and config.label != "main":
                 display_label = f"{display_label} - {config.label}"
