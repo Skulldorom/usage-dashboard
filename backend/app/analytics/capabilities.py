@@ -33,8 +33,13 @@ def metric_spec(
     capacity_metric: str | None = None,
     utilization: bool = False,
     overview: bool = False,
+    expires_at_reset: bool = False,
 ) -> dict:
-    """Build a normalized per-metric capability spec with safe defaults."""
+    """Build a normalized per-metric capability spec with safe defaults.
+
+    ``expires_at_reset`` marks push-fed gauges that nothing re-polls: once the
+    window resets, the last reading is history and must not be shown as current.
+    """
     if type_ not in METRIC_TYPES:
         raise ValueError(f"Unsupported analytics metric type: {type_}")
     spec: dict = {
@@ -49,6 +54,7 @@ def metric_spec(
         "capacity_metric": capacity_metric,
         "utilization": utilization,
         "overview": overview,
+        "expires_at_reset": expires_at_reset,
     }
     return {key: value for key, value in spec.items() if value is not None and value is not False}
 

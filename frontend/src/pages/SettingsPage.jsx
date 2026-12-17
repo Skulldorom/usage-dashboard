@@ -36,6 +36,7 @@ import KeyRoundedIcon from "@mui/icons-material/KeyRounded";
 import LaunchRoundedIcon from "@mui/icons-material/LaunchRounded";
 import NotificationsActiveRoundedIcon from "@mui/icons-material/NotificationsActiveRounded";
 import { api } from "../api.js";
+import ClaudeCodeCollectorDialog from "../components/ClaudeCodeCollectorDialog.jsx";
 import DataSourcesSection from "../components/DataSourcesSection.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
 import {
@@ -109,6 +110,16 @@ const PROVIDER_SETUP = {
     url: "https://platform.claude.com/settings/admin-keys",
     linkLabel: "Open Anthropic Admin keys",
     keyPlaceholder: "sk-ant-admin…",
+  },
+  claude_code: {
+    title: "Claude Code collector",
+    steps: [
+      "Save this provider. No Claude login, Anthropic key, or session token is needed or accepted.",
+      "The next screen creates a collector credential and shows how to install the collector where you use Claude Code.",
+      "Quota appears after your next normal Claude Code response. Requires Claude Pro, Max, or Ultra and Claude Code 2.1.80 or later.",
+    ],
+    url: "https://skulldorom.github.io/usage-dashboard/docs/providers/claude-code.html",
+    linkLabel: "Read the Claude Code guide",
   },
   openrouter: {
     title: "OpenRouter API key",
@@ -481,6 +492,7 @@ export default function SettingsPage() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [credentialTarget, setCredentialTarget] = useState(null);
+  const [collectorTarget, setCollectorTarget] = useState(null);
   const [billingTarget, setBillingTarget] = useState(null);
   const [billingForm, setBillingForm] = useState(null);
   const [billingSaving, setBillingSaving] = useState(false);
@@ -498,6 +510,7 @@ export default function SettingsPage() {
   );
   const isCustom = form.provider === "custom_http";
   const isCodex = form.provider === "codex";
+  const isClaudeCode = form.provider === "claude_code";
   const isOpenRouter = form.provider === "openrouter";
   const isOpenRouterAccountWide = isOpenRouter && form.openrouter_monitoring_mode === "account_wide";
   const setup = isOpenRouter
@@ -598,7 +611,7 @@ export default function SettingsPage() {
     const payload = {
       provider: form.provider,
       label: form.label.trim() || null,
-      api_key: form.api_key.trim(),
+      ...(isClaudeCode ? {} : { api_key: form.api_key.trim() }),
       base_url: isOpenRouterAccountWide ? null : (form.base_url.trim() || null),
       is_enabled: true,
       extra: isOpenRouter ? { monitoring_mode: form.openrouter_monitoring_mode } : {},
@@ -633,7 +646,8 @@ export default function SettingsPage() {
     setError("");
     setSaving(true);
     try {
-      await api.createConfig(payloadFromForm());
+      const created = await api.createConfig(payloadFromForm());
+      if (created?.provider === "claude_code") setCollectorTarget(created);
       setOpen(false);
       setForm(initialForm);
       await load();
@@ -673,6 +687,10 @@ export default function SettingsPage() {
   }
 
   function openCredentialDialog(config) {
+    if (config.provider === "claude_code") {
+      setCollectorTarget(config);
+      return;
+    }
     setCredentialTarget(config);
     setCredentialValue("");
     setCredentialStatus("");
@@ -1395,7 +1413,10 @@ export default function SettingsPage() {
   }, [codexBrowserFlow?.flow_id, codexBrowserFlow?.callback_available, codexBrowserFlow?.expires_at, credentialTarget, load]);
 
   const missingRequired =
-    (!isCodex && !form.api_key.trim()) ||
+    (!isCodex && !isClaudeCode && !form.api_key.trim()) ||
+    (isClaudeCode &&
+      form.pricing_model === "subscription" &&
+      form.subscription_amount === "") ||
     (isCustom &&
       (!form.base_url.trim() ||
         !form.custom_path.trim() ||
@@ -1573,22 +1594,34 @@ export default function SettingsPage() {
                               : "warning"
                           }
                           action={
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              onClick={() => retryConfig(config)}
-                              disabled={retryingConfigId === config.id}
-                            >
-                              {retryingConfigId === config.id
-                                ? "Retrying…"
-                                : "Retry"}
-                            </Button>
+                            config.provider === "claude_code" ? (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                onClick={() => setCollectorTarget(config)}
+                              >
+                                Open collector
+                              </Button>
+                            ) : (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                onClick={() => retryConfig(config)}
+                                disabled={retryingConfigId === config.id}
+                              >
+                                {retryingConfigId === config.id
+                                  ? "Retrying…"
+                                  : "Retry"}
+                              </Button>
+                            )
                           }
                         >
                           <Typography variant="body2">
                             {errSummary
                               ? providerErrorActionLabel(errSummary)
-                              : healthText(health)}
+                              : config.provider === "claude_code"
+                                ? health.latest_error || healthText(health)
+                                : healthText(health)}
                           </Typography>
                           {errSummary?.httpStatus != null && (
                             <Typography
@@ -1638,7 +1671,7 @@ export default function SettingsPage() {
                   </div>
                   <div className="config-detail config-endpoint">
                     <span>Endpoint</span>
-                    {config.base_url || "Provider default"}
+                    {config.provider === "claude_code" ? "Local collector" : config.base_url || "Provider default"}
                   </div>
                   <div className="config-detail config-billing">
                     <span>Billing</span>
@@ -1685,11 +1718,21 @@ export default function SettingsPage() {
                         />
                       </Tooltip>
                     </label>
-                    <Tooltip title="Replace credential">
+                    <Tooltip
+                      title={
+                        config.provider === "claude_code"
+                          ? "Collector setup and credential"
+                          : "Replace credential"
+                      }
+                    >
                       <IconButton
                         size="small"
                         onClick={() => openCredentialDialog(config)}
-                        aria-label={`Replace credential for ${config.label}`}
+                        aria-label={
+                          config.provider === "claude_code"
+                            ? `Collector setup for ${config.label}`
+                            : `Replace credential for ${config.label}`
+                        }
                       >
                         <KeyRoundedIcon fontSize="small" />
                       </IconButton>
@@ -2307,7 +2350,7 @@ export default function SettingsPage() {
                   setForm({
                     ...initialForm,
                     provider: event.target.value,
-                    pricing_model: event.target.value === "minimax" ? "subscription" : initialForm.pricing_model,
+                    pricing_model: ["minimax", "claude_code"].includes(event.target.value) ? "subscription" : initialForm.pricing_model,
                   })
                 }
               >
@@ -2442,7 +2485,7 @@ export default function SettingsPage() {
               </FormControl>
             )}
             {isOpenRouter && <OpenRouterCredentialInstructions mode={form.openrouter_monitoring_mode} />}
-            <TextField
+            {!isClaudeCode && <TextField
               label={
                 isCodex
                   ? "Manual OAuth token bundle fallback"
@@ -2467,8 +2510,8 @@ export default function SettingsPage() {
                     ? "Optional emergency fallback only; pasted JSON is still encrypted at rest."
                     : `Use the ${setup?.title || "key"} described above.`
               }
-            />
-            {!isOpenRouterAccountWide && <TextField
+            />}
+            {!isOpenRouterAccountWide && !isClaudeCode && <TextField
               label="Base URL override"
               value={form.base_url}
               onChange={(event) =>
@@ -2622,13 +2665,15 @@ export default function SettingsPage() {
           >
             Cancel
           </Button>
-          <Button
-            onClick={testConnection}
-            disabled={testDisabled}
-            startIcon={testing ? <CircularProgress size={16} /> : null}
-          >
-            {testing ? "Testing…" : "Test connection"}
-          </Button>
+          {!isClaudeCode && (
+            <Button
+              onClick={testConnection}
+              disabled={testDisabled}
+              startIcon={testing ? <CircularProgress size={16} /> : null}
+            >
+              {testing ? "Testing…" : "Test connection"}
+            </Button>
+          )}
           <Button
             variant="contained"
             onClick={submit}
@@ -2641,6 +2686,14 @@ export default function SettingsPage() {
           </Button>
         </DialogActions>
       </Dialog>
+      {collectorTarget && (
+        <ClaudeCodeCollectorDialog
+          key={collectorTarget.id}
+          config={collectorTarget}
+          onClose={() => setCollectorTarget(null)}
+          onChanged={load}
+        />
+      )}
       <Dialog
         open={manualExtensionDialogOpen}
         onClose={() => {

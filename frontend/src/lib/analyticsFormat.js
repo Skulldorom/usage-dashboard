@@ -4,6 +4,7 @@
 
 export const PROVIDER_DISPLAY_NAMES = {
   anthropic: 'Anthropic',
+  claude_code: 'Claude Code',
   codex: 'OpenAI Codex',
   deepseek: 'DeepSeek',
   firecrawl: 'Firecrawl',

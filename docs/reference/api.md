@@ -28,6 +28,28 @@ GitHub from the browser. See [update notifications](/getting-started/updating#up
 Configuration creation, update, ordering, deletion, credential testing, Codex
 OAuth, and API-token management require an admin session.
 
+## Claude Code collector
+
+| Endpoint | Purpose | Access |
+| --- | --- | --- |
+| `GET /configs/{id}/collector` | Connection and freshness state | Admin |
+| `POST /configs/{id}/collector/token` | Issue or rotate the credential; returned once | Admin |
+| `DELETE /configs/{id}/collector/token` | Revoke the credential | Admin |
+| `POST /configs/{id}/collector/reset` | Forget the current quota | Admin |
+| `POST /ingest/claude-code` | Deliver quota snapshots | Collector credential (`udc_`) only |
+
+The [payload](/configuration/claude-code-collector#exactly-what-is-sent) is
+strict: unknown fields are rejected. The response counts `changed`, `unchanged`,
+`ignored` (older than what is stored), and `rejected` (invalid) windows. Errors
+are `401`, `403` (provider disabled), `413`, `422` (`invalid_payload` or
+`clock_skew`), and `429`.
+
+For `claude_code`, `GET /usage` returns a snapshot derived at read time: its `id`
+is `0`, its `status` is one of `healthy`, `stale`, `expired`, `offline`,
+`disconnected`, `waiting`, or `invalid data`, and `raw.collector` holds the
+per-window state. A window that is missing or has reset has no metrics.
+`POST /configs/{id}/poll` returns the same snapshot without contacting Anthropic.
+
 ## Analytics
 
 All analytics endpoints require `analytics:read`.

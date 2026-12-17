@@ -59,6 +59,11 @@ The `list` array contains one flat object per enabled provider config:
 - `value` → right side (prefers remaining credits/usage, then percent-used, then
   summary fallback)
 
+Claude Code rows read like `Session/5h 76.5% • Weekly 59%`, with a note such as
+`(stale)`, `(collector offline)`, or `(disconnected)` when the values are not
+current. A window that is missing or has reset is left out. When neither is
+available, the row shows the status text instead of a percentage.
+
 The existing scalar fields (`summary`, `configured_providers`,
 `healthy_providers`, `degraded_providers`) and flattened `metrics` object remain
 in the response for use with Option B or extra mappings.

@@ -1,5 +1,6 @@
 from app.providers.anthropic import AnthropicAdapter
 from app.providers.base import ProviderAdapter
+from app.providers.claude_code import ClaudeCodeAdapter
 from app.providers.custom_http import CustomHTTPAdapter
 from app.providers.codex import CodexAdapter
 from app.providers.deepseek import DeepSeekAdapter
@@ -16,6 +17,7 @@ ADAPTERS: dict[str, type[ProviderAdapter]] = {
     DeepSeekAdapter.id: DeepSeekAdapter,
     OpenAIAdapter.id: OpenAIAdapter,
     AnthropicAdapter.id: AnthropicAdapter,
+    ClaudeCodeAdapter.id: ClaudeCodeAdapter,
     OpenRouterAdapter.id: OpenRouterAdapter,
     OpenCodeGoAdapter.id: OpenCodeGoAdapter,
     MiniMaxAdapter.id: MiniMaxAdapter,

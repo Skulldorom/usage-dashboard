@@ -5,6 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.analytics.api import router as analytics_router
+from app.api.claude_code import router as claude_code_router
 from app.api.routes import router as api_router, start_auto_polling, stop_auto_polling, stop_initial_polls
 from app.core.config import settings
 from app.datasources.api import router as datasources_router
@@ -56,5 +57,6 @@ async def health():
 
 
 app.include_router(api_router, prefix=settings.api_v1_prefix)
+app.include_router(claude_code_router, prefix=settings.api_v1_prefix)
 app.include_router(analytics_router, prefix=f"{settings.api_v1_prefix}/analytics")
 app.include_router(datasources_router, prefix=f"{settings.api_v1_prefix}/datasources")

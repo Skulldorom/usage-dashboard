@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from app.providers.codex import codex_public_extra
 
@@ -147,13 +147,24 @@ class ProviderBillingMixin(BaseModel):
 class ProviderConfigCreate(ProviderBillingMixin):
     provider: str = Field(..., examples=["firecrawl"])
     label: str | None = Field(default=None, max_length=120)
-    api_key: str = Field(..., min_length=1)
+    # Required for every provider except claude_code, which must not receive one.
+    api_key: str | None = Field(default=None, min_length=1, validate_default=True)
     base_url: str | None = None
     extra: dict = Field(default_factory=dict)
     is_enabled: bool = True
     is_visible: bool = True
     display_order: int | None = Field(default=None, ge=0)
     alert_thresholds: list[ThresholdRule] = Field(default_factory=list)
+
+    @field_validator("api_key")
+    @classmethod
+    def _credential_matches_provider(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if info.data.get("provider") == "claude_code":
+            if value is not None:
+                raise ValueError("Claude Code does not accept a credential; connect its collector instead")
+        elif value is None:
+            raise ValueError("api_key is required")
+        return value
 
     @field_validator("label", mode="before")
     @classmethod
@@ -212,6 +223,8 @@ class ProviderConfigRead(BaseModel):
     def _remove_legacy_codex_tokens_from_extra(self):
         if self.provider == "codex":
             self.extra = codex_public_extra(self.extra)
+        elif self.provider == "claude_code":
+            self.api_key_masked = "Not required"
         return self
 
 

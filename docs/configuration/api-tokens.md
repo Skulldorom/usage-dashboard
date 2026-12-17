@@ -16,6 +16,9 @@ Tokens use a `udt_` prefix and can carry one or more scopes.
 | `usage:read`    | `GET /usage` and `GET /homepage` - read current usage and the Homepage payload.              |
 | `analytics:read`| `GET /analytics/*` - read historical analytics, forecasts, and summaries.                    |
 
+The Claude Code collector uses its own write-only `udc_` credential, not an API
+token. See [Claude Code collector](/configuration/claude-code-collector#credential).
+
 ## Managing tokens
 
 Tokens are managed by admin routes:

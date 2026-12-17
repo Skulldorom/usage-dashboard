@@ -48,7 +48,7 @@ For changes to auth, token handling, provider secrets, host allowlists, SSRF con
 Provider integrations are registry-driven:
 
 - `backend/app/providers/base.py` defines `Metric`, `ProviderUsage`, `ProviderAdapter`, and the optional `native_observations` and analytics capability contracts.
-- `backend/app/providers/registry.py` owns `ADAPTERS` and the provider catalog. Current adapters live under `backend/app/providers/` for Firecrawl, Codex, DeepSeek, OpenAI, Anthropic, OpenRouter, OpenCode Go, MiniMax Token Plan, and Custom HTTP.
+- `backend/app/providers/registry.py` owns `ADAPTERS` and the provider catalog. Current adapters live under `backend/app/providers/` for Firecrawl, Codex, DeepSeek, OpenAI, Anthropic, OpenRouter, OpenCode Go, MiniMax Token Plan, Claude Code, and Custom HTTP. Claude Code is push-fed by `collector/claude-code/` through `backend/app/api/claude_code.py`; it must never hold Claude credentials or contact Anthropic.
 - `backend/app/providers/icons.py` supplies catalog icons. `backend/app/api/routes.py` validates provider IDs and exposes the catalog. `frontend/src/api.js` and `frontend/src/pages/SettingsPage.jsx` consume that catalog rather than maintaining a second provider list.
 - When adding or changing a provider, update the adapter contract, registry, icon/catalog behavior where needed, credential and monitoring-mode handling, analytics capability/native history, provider documentation, and focused adapter/API/frontend tests. Check both initial/manual polling and automatic background polling.
 - Preserve provider-specific credential modes, units, limits, reset windows, billing semantics, error categories, degraded states, and unsupported/unavailable metrics. Do not normalize distinct provider meanings into generic zeroes.

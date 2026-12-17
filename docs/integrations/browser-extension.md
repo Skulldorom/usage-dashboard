@@ -24,6 +24,15 @@ a minimal, write-only external API:
 The extension derives the dashboard URL from the sending page's browser-provided
 origin and never trusts a URL supplied in the message body.
 
+## Claude Code
+
+The extension needs no extra permission or token scope for
+[Claude Code](/providers/claude-code). It receives the same `/usage` data as any
+provider, including a status such as `stale`, `offline`, or `disconnected`.
+Extension versions without dedicated Claude Code support show the 5-hour
+remaining percentage as the single main metric, or the weekly one when the
+5-hour window is unavailable. The collector credential is never part of this data.
+
 ## Overriding extension IDs (dev/testing)
 
 The frontend resolves browser extension IDs at runtime through
