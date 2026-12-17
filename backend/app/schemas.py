@@ -80,6 +80,8 @@ class ProviderAlertMetric(BaseModel):
 class ProviderIcon(BaseModel):
     viewBox: str
     path: str
+    # Brand colour; None inherits the surrounding text colour.
+    color: str | None = None
 
 
 class ProviderInfo(BaseModel):

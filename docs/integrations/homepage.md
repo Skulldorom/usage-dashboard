@@ -101,6 +101,34 @@ These keys continue to include the configuration label for backward
 compatibility, even when the visible dynamic-list row only shows the canonical
 provider name.
 
+### Claude Code tile
+
+Homepage sets one icon per service, so rows in a dynamic list cannot have their
+own. For a separate Claude Code tile with the Claude logo, copy
+[claude-spark.svg](https://github.com/Skulldorom/usage-dashboard/blob/main/docs/public/icons/claude-spark.svg)
+into the folder you mount at `/app/public/icons` in the Homepage container and
+restart it. Homepage then serves the logo itself.
+
+```yaml
+- Claude Code:
+    icon: /icons/claude-spark.svg
+    widget:
+      type: customapi
+      url: http://frontend/api/v1/homepage
+      refreshInterval: 300000
+      mappings:
+        - field: metrics.claude_code_main_five_hour_remaining_percent
+          label: 5-hour left
+          suffix: "%"
+        - field: metrics.claude_code_main_weekly_remaining_percent
+          label: Weekly left
+          suffix: "%"
+```
+
+Replace `main` with your configuration label. These numbers carry no stale or
+uncertain note; the dynamic list does. If you use a token, add the same `headers`
+as above.
+
 ## Public homepage behind reverse-proxy auth
 
 Set `HOMEPAGE_ALLOWED_HOSTS` when a trusted proxy such as Authentik protects the

@@ -2,6 +2,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -18,6 +19,7 @@ from app.database import get_session
 from app.main import app
 from app.models import AdminCredential, ApiToken, ProviderConfig, UsageSnapshot
 from app.providers.base import Metric, ProviderAdapter, ProviderUsage
+from app.providers.icons import PROVIDER_ICONS
 from app.providers.registry import ADAPTERS
 from db_fixtures import fixture_engine
 
@@ -127,6 +129,13 @@ async def test_config_crud_and_homepage():
         assert deleted.status_code == 204
 
 
+def test_claude_code_icon_matches_the_bundled_svg():
+    svg = (Path(__file__).parents[2] / "docs/public/icons/claude-spark.svg").read_text()
+    icon = PROVIDER_ICONS["claude_code"]
+    assert f'viewBox="{icon["viewBox"]}"' in svg
+    assert f'<path d="{icon["path"]}" fill="{icon["color"]}"/>' in svg
+
+
 @pytest.mark.asyncio
 async def test_providers_include_icons():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -142,6 +151,8 @@ async def test_providers_include_icons():
     assert by_id["firecrawl"]["icon"]["viewBox"] == "0 0 50 72"
     assert by_id["opencode-go"]["icon"]["viewBox"] == "0 0 240 300"
     assert by_id["opencode-go"]["icon"]["path"] == "M180 60H60V120H180V60ZM240 300H0V0H240V300Z"
+    assert by_id["claude_code"]["icon"]["path"] != by_id["anthropic"]["icon"]["path"]
+    assert [name for name, item in by_id.items() if item["icon"] and item["icon"]["color"]] == ["claude_code"]
     assert by_id["minimax"]["icon"] is None
     assert by_id["custom_http"]["icon"] is None
 
