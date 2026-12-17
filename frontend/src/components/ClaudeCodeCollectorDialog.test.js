@@ -27,10 +27,20 @@ describe('CollectorSetup', () => {
     expect(output).toContain('Waiting for the collector')
   })
 
+  it('names supported and unverified session types before the first step', () => {
+    const output = text(setup({ info: info('awaiting_collector') }))
+    const intro = output.slice(0, output.indexOf('1. Generate'))
+    for (const part of ['interactive Claude Code in a terminal', '2.1.80', 'Pro, Max or Ultra', 'Not verified: T3 Code', 'claude -p', 'Agent SDK', 'Linux, Python 3.9', 'systemd']) {
+      expect(intro.replace(/\s+/g, ' ')).toContain(part)
+    }
+  })
+
   it('separates collector connectivity from a received quota', () => {
     expect(text(setup({ info: info('awaiting_data') }))).toContain('Connected, waiting for quota')
     expect(text(setup({ info: info('connected') }))).toContain('Quota changed recently')
     expect(text(setup({ info: info('collector_offline') }))).toContain('Collector offline')
+    expect(setup({ info: info('connected') })).toMatch(/colorSuccess[^>]*role="status"/)
+    expect(setup({ info: info('connected', { uncertain: true, message: 'Conflicting readings' }) })).toMatch(/colorWarning[^>]*role="status"/)
   })
 
   it('shows the credential once and never inside a command', () => {
@@ -43,6 +53,9 @@ describe('CollectorSetup', () => {
   it('explains how to switch accounts safely', () => {
     const output = text(setup({ info: info('connected'), confirming: 'reset' }))
     expect(output).toContain('Close every Claude Code session on every connected machine')
+    const steps = ['Close every Claude', 'Select “Forget current quota”', 'claude_code_collector.py sync', 'Open Claude Code. To switch'].map((part) => output.indexOf(part))
+    expect(Math.min(...steps)).toBeGreaterThan(0)
+    expect(steps).toEqual([...steps].sort((a, b) => a - b))
     expect(output).toContain('Sessions that are already open are ignored afterwards')
   })
 

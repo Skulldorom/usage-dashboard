@@ -24,6 +24,7 @@ the other.
 | --- | --- |
 | Plan | Claude Pro, Max, or Ultra, signed in through Claude Code. API-key, Bedrock, and Vertex sessions do not report these limits. |
 | Claude Code | 2.1.80 or later. 2.1.243 or later is better: earlier releases could keep showing an idle percentage after its window had reset. |
+| Sessions | Interactive Claude Code in a terminal. T3 Code, `claude -p`, and sessions hosted by the Agent SDK are **not verified**; do not rely on them to update quota. |
 | Collector machine | Linux with Python 3.9 or later. No root access. |
 | Dashboard | Reachable from that machine over HTTPS. |
 
@@ -115,13 +116,21 @@ Follow the order:
 1. Close **every** Claude Code session on **every** machine connected to this
    provider.
 2. On the collector screen, select **Forget current quota**.
-3. Open Claude Code. If you are switching account, sign in to it before you send
+3. On **every** connected machine, run `python3 claude_code_collector.py sync`.
+   Wait until it says **Synchronized** and shows the time of this reset.
+4. Open Claude Code. If you are switching account, sign in to it before you send
    a prompt.
 
-The dashboard then starts a new usage generation. Readings from before it,
-including queued and delayed ones, are refused, and each collector clears its
-queue when it next connects, normally within a minute. From then on it records
-only Claude Code processes started after the reset.
+The dashboard starts a new usage generation in step 2. Readings from before it,
+including queued and delayed ones, are refused. In step 3 each collector clears
+its queue, and from then on it records only Claude Code processes started after
+the reset.
+
+The background sender also notices a reset by itself, normally within a minute
+but later if it is offline. If you open Claude Code before that, its first
+readings are refused and quota appears only after a later response; a session
+opened in the same moment can be ignored until you reopen it. If `sync` reports an
+error, do not open Claude Code yet.
 
 ::: warning Signing in to another account inside an open session is not enough
 Usage Dashboard does not look at which account is signed in, so it cannot detect

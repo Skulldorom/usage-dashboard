@@ -176,6 +176,7 @@ Undo this by restoring your script and deleting the folder. The `uninstall` and
 | `install` | Add the callback to your status line; safe to repeat |
 | `service` | Install, enable, and start the systemd user service; safe to repeat |
 | `run`, `send` | Deliver continuously, or once |
+| `sync` | Follow a quota reset now and confirm it. Run it after **Forget current quota**, before opening Claude Code. Safe while the service runs. |
 | `status` | Show local state, queue length, and the last problem |
 | `disable`, `enable` | Pause and resume without touching Claude Code settings |
 | `uninstall` | Restore your previous status line and remove the service |

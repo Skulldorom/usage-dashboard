@@ -747,6 +747,52 @@ def test_reset_learned_late_still_accepts_sessions_opened_after_it(module, box, 
     assert len(module.spool_files()) == 1
 
 
+def test_sync_confirms_the_reset_before_claude_code_is_reopened(box, server):
+    box.configure(server.url)
+    box.install()
+    assert "never reset" in box.run("sync").stdout
+    box.callback(status_input(five=80))
+
+    # Reset on the dashboard, but a session opens before this machine knows.
+    server.answer = accept(NEXT_EPOCH, 0.0)
+    box.callback(status_input(five=3), new_session=True)
+    assert {json.loads(path.read_text())["epoch"] for path in box.spool} == {EPOCH}
+
+    done = box.run("sync")
+    assert "Synchronized" in done.stdout and "You can open Claude Code now" in done.stdout
+    sent = [json.loads(request[2]) for request in server.received[-2:]]
+    assert [item["epoch"] for item in sent] == [EPOCH, NEXT_EPOCH]  # switched, then confirmed
+    assert [item["snapshots"] for item in sent] == [[], []]
+    assert box.spool == []
+
+    # The first reading of a session opened now counts, even with the same values.
+    box.callback(status_input(five=3), new_session=True)
+    (entry,) = box.spool
+    assert json.loads(entry.read_text())["epoch"] == NEXT_EPOCH
+
+
+def test_sync_never_claims_success_without_confirmation(module, box, server, monkeypatch):
+    box.configure(server.url)
+    box.run("test")
+    server.answer = (503, {}, b"")
+    failed = box.run("sync", check=1)
+    assert "Do not open Claude Code yet" in failed.stderr
+    assert "Synchronized" not in failed.stdout
+
+    server.answer = accept(NEXT_EPOCH, 0.0)
+    monkeypatch.setattr(module, "adopt_epoch", lambda *args: None)  # the switch does not stick
+    with pytest.raises(module.CollectorError, match="Not synchronized"):
+        module.sync(None)
+
+
+def test_a_late_answer_cannot_undo_a_newer_switch(module, box, server):
+    box.configure(server.url)
+    module.deliver(module.load_config())
+    module.adopt_epoch(NEXT_EPOCH, 0.0, EPOCH)
+    module.adopt_epoch("c" * 32, 5.0, EPOCH)  # an answer to a request sent before the switch
+    assert module.read_epoch()[0] == NEXT_EPOCH
+
+
 def test_session_boundary_is_conservative(module, monkeypatch):
     boot, now = module._boot_clock()
     start = module._session_start(True)

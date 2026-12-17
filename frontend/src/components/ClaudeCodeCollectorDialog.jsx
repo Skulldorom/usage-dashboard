@@ -39,7 +39,7 @@ const CONFIRMATIONS = {
     action: "Revoke credential",
   },
   reset: {
-    text: "Forget the current quota? Close every Claude Code session first. Sessions that are already open are ignored afterwards, so their old values cannot come back. Earlier history is kept separately.",
+    text: "Forget the current quota? Close every Claude Code session first. Sessions that are already open are ignored afterwards, so their old values cannot come back. Then run the sync command on each machine before you open Claude Code again. Earlier history is kept separately.",
     action: "Forget quota",
   },
 };
@@ -94,7 +94,10 @@ export function CollectorSetup({
         in as it is; a small local collector forwards only the quota percentages
         and reset times it already shows in its status line.
       </Alert>
-      <Alert severity={state.severity} role="status">
+      <Alert
+        severity={view?.uncertain && state.severity === "success" ? "warning" : state.severity}
+        role="status"
+      >
         <strong>{state.label}.</strong> {state.detail}
         {collectorNotice(view) && <div>{collectorNotice(view)}</div>}
         {view && (
@@ -136,6 +139,30 @@ export function CollectorSetup({
           {CONFIRMATIONS[confirming].text}
         </Alert>
       )}
+      <Box component="section">
+        <Typography component="h3" variant="subtitle2">
+          Before you start
+        </Typography>
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          component="ul"
+          sx={{ pl: 2.5, my: 0 }}
+        >
+          <li>
+            Supported: interactive Claude Code in a terminal, version 2.1.80 or
+            later, signed in with a Pro, Max or Ultra plan.
+          </li>
+          <li>
+            Not verified: T3 Code, non-interactive runs (claude -p) and sessions
+            hosted by the Agent SDK. Do not rely on them to update quota.
+          </li>
+          <li>
+            The machine needs Linux, Python 3.9 or later, and sh, bash, dash, zsh
+            or ksh as login shell. The background service needs systemd.
+          </li>
+        </Typography>
+      </Box>
       <Step number={1} title="Generate the collector credential">
         <Typography variant="body2" color="text.secondary">
           It can only deliver quota to this provider. It cannot read the
@@ -185,8 +212,8 @@ export function CollectorSetup({
       </Step>
       <Step number={2} title="Connect the machine that runs Claude Code">
         <Typography variant="body2" color="text.secondary">
-          Linux with Python 3.9 or later. Paste the credential when asked; the
-          prompt hides it and it is stored in a private file.
+          Paste the credential when asked; the prompt hides it and it is stored
+          in a private file.
         </Typography>
         {collectorNeedsHttps(dashboardUrl) && (
           <Alert severity="warning" sx={{ mt: 1 }}>
@@ -211,7 +238,7 @@ export function CollectorSetup({
       </Step>
       <Step number={5} title="Use Claude Code as usual">
         <Typography variant="body2" color="text.secondary">
-          Quota appears after the next normal response in an interactive
+          Quota appears after the next normal response in an interactive terminal
           session. The collector never sends a prompt to fetch it.
         </Typography>
       </Step>
@@ -227,6 +254,11 @@ export function CollectorSetup({
         >
           <li>Close every Claude Code session on every connected machine.</li>
           <li>Select “Forget current quota” here.</li>
+          <li>
+            On every connected machine, run this and wait until it says
+            “Synchronized”:
+            <Commands>{commands.sync}</Commands>
+          </li>
           <li>
             Open Claude Code. To switch account, sign in to it before you send a
             prompt.

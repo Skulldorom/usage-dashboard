@@ -64,6 +64,7 @@ export function collectorCommands({ dashboardUrl, version }) {
     ].join('\n'),
     install: [`${script} install --dry-run`, `${script} install`].join('\n'),
     service: `${script} service`,
+    sync: `${script} sync`,
     pause: [`${script} disable`, `${script} enable`].join('\n'),
     uninstall: `${script} uninstall --purge`,
   }

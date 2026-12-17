@@ -781,6 +781,8 @@ async def test_downward_correction_is_shown_as_uncertain(client, db):
     assert row["alert_state"] == "warning"  # no false recovery, and no new history to alert on
     assert await count(db, UsageObservation) == history
     assert "(uncertain)" in (await client.get("/api/v1/homepage")).text
+    (window_row,) = (await client.get("/api/v1/analytics/overview")).json()["providers"][0]["quota_windows"]
+    assert (window_row["used_pct"], window_row["is_uncertain"], window_row["conflicting_used_pct"]) == (80, True, 10)
 
     # Manual resynchronization accepts the lower value from a new session.
     await client.post(f"/api/v1/configs/{config_id}/collector/reset")
@@ -788,3 +790,5 @@ async def test_downward_correction_is_shown_as_uncertain(client, db):
     row = await usage(client, config_id)
     assert metrics_of(row)["five_hour_used_percent"] == 10
     assert (row["latest"]["status"], row["alert_state"]) == ("healthy", "normal")
+    (window_row,) = (await client.get("/api/v1/analytics/overview")).json()["providers"][0]["quota_windows"]
+    assert window_row["used_pct"] == 10 and "is_uncertain" not in window_row

@@ -259,8 +259,12 @@ def _session_allowed(boundary, direct):
         return False
 
 
-def adopt_epoch(epoch, reset_age):
-    """Switch to the dashboard's epoch, dropping everything from the old one."""
+def adopt_epoch(epoch, reset_age, sent):
+    """Switch to the dashboard's epoch, dropping everything from the old one.
+
+    ``sent`` is the epoch the request carried. If another process switched in
+    the meantime, this answer may be older than the one it followed.
+    """
     boot, now = _boot_clock()
     _private_dir(spool_dir())
     lock = _lock(os.path.join(state_dir(), "callback.lock"), 5)
@@ -268,7 +272,7 @@ def adopt_epoch(epoch, reset_age):
         raise OSError("state is locked")
     try:
         known, boundary = read_epoch()
-        if known == epoch:
+        if known == epoch or known != sent:
             return
         # Measured after the response arrived, so at or after the actual reset.
         at = now - reset_age if reset_age is not None else now if known else None
@@ -542,7 +546,7 @@ def deliver(config, entries=()):
     result = post(config, build_payload(time.time(), entries, epoch))
     if result["epoch"] == epoch:
         return False
-    adopt_epoch(result["epoch"], result.get("reset_age_seconds"))
+    adopt_epoch(result["epoch"], result.get("reset_age_seconds"), epoch)
     return epoch is not None
 
 
@@ -1464,6 +1468,42 @@ def send_command(args):
     return 0
 
 
+def sync(args):
+    """Follow a dashboard reset now, and confirm it.
+
+    Until this machine knows the new epoch, sessions record under the old one,
+    and those readings are refused. Only an answer that matches the local epoch
+    proves that the switch is complete. Queued readings are not sent.
+    """
+    _private_dir(state_dir())
+    for _ in range(5):
+        now = time.time()
+        epoch, _ = read_epoch()
+        try:
+            config = load_config()
+            result = post(config, build_payload(now, (), epoch))
+            if result["epoch"] != epoch:
+                adopt_epoch(result["epoch"], result.get("reset_age_seconds"), epoch)
+                continue  # ask again: the answer must confirm what is stored
+        except (DeliveryError, OSError) as exc:
+            reason = exc.reason if isinstance(exc, DeliveryError) else "local state could not be updated"
+            _note(now, reason)
+            raise CollectorError("Not synchronized: %s. Do not open Claude Code yet." % reason) from None
+        _note(now)
+        age = result.get("reset_age_seconds")
+        print("Synchronized with the dashboard.")
+        if age is None:
+            print("Quota was never reset there. If you expected a reset, select Forget current quota first.")
+        else:
+            print("Last quota reset: %s. Check that this is the reset you just made." % _when(int(now - age)))
+        if os.path.exists(os.path.join(state_dir(), "disabled")):
+            print("Collection is paused. Run enable to record quota again.")
+        else:
+            print("You can open Claude Code now.")
+        return 0
+    raise CollectorError("Not synchronized: the quota was reset again meanwhile. Run sync again.")
+
+
 def main(argv=None):
     import argparse
 
@@ -1496,6 +1536,7 @@ def main(argv=None):
     sub.add_argument("--print-only", action="store_true", help="print the unit instead of installing it")
     command("run", lambda args: run(), "run the sender in the foreground")
     command("send", send_command, "deliver once and exit, for example from cron")
+    command("sync", sync, "confirm that this machine follows the last quota reset")
     command("status", status, "show local collector state")
     command("disable", disable, "pause collection without touching Claude Code settings")
     command("enable", enable, "resume collection")

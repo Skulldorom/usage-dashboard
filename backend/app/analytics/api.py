@@ -68,12 +68,14 @@ from app.analytics.utilization import utilization_metric, utilization_metrics, u
 from app.core.auth import require_scope
 from app.database import get_session
 from app.models import (
+    ClaudeCodeCollector,
     DataSourceConfig,
     OpenRouterAnalyticsState,
     OpenRouterAnalyticsWindow,
     ProviderConfig,
     UsageObservation,
 )
+from app.providers import claude_code
 from app.providers.registry import get_adapter_class
 from app.schemas import (
     Attribution,
@@ -250,6 +252,16 @@ def _window_stale(spec: dict | None, latest: Observation | None, now: datetime) 
     """Whether a push-fed reading is open but has not moved for a long time."""
     hours = (spec or {}).get("stale_after_hours")
     return bool(hours and latest is not None and now - _as_aware(latest.observed_at) > timedelta(hours=hours))
+
+
+async def _uncertain_windows(session: AsyncSession, config: ProviderConfig) -> dict[str, dict]:
+    """Conflicting live readings per metric; recorded history holds none of them."""
+    if config.provider != claude_code.PROVIDER_ID:
+        return {}
+    view = claude_code.collector_view(await session.get(ClaudeCodeCollector, config.id))
+    return {
+        f"{name}_used_percent": window["conflict"] for name, window in view["windows"].items() if window["conflict"]
+    }
 
 
 def _utilization_series_for_metric(observations: list[Observation], metric_name: str, spec: dict) -> list[Observation]:
@@ -1461,6 +1473,7 @@ async def overview(
                     )
                 )
 
+        uncertain_windows = await _uncertain_windows(session, config)
         for capacity_metric_name, capacity_spec in all_utils:
             capacity_util_obs = _utilization_series_for_metric(observations, capacity_metric_name, capacity_spec)
             if not capacity_util_obs:
@@ -1498,8 +1511,11 @@ async def overview(
                     "reset_at": None,
                     "is_expired": True,
                 }
-            elif _window_stale(capacity_spec, capacity_latest, now):
-                window_row["is_stale"] = True
+            else:
+                if _window_stale(capacity_spec, capacity_latest, now):
+                    window_row["is_stale"] = True
+                if conflict := uncertain_windows.get(capacity_metric_name):
+                    window_row |= {"is_uncertain": True, "conflicting_used_pct": conflict["used_percent"]}
             quota_windows.append(window_row)
             display_label = _provider_display_name(config.provider)
             if provider_config_counts.get(config.provider, 0) > 1 and config.label and config.label != "main":
