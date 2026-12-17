@@ -41,6 +41,7 @@ the other.
 
 Reopen the screen at any time with the key button on the provider row. Use one
 provider entry per Claude account: two accounts feeding the same entry would mix.
+If you change account, follow [switch account](#switch-account-or-start-over).
 
 ## What you see
 
@@ -59,11 +60,13 @@ limit, token count, or monetary value is inferred.
 | Status | Meaning | What to do |
 | --- | --- | --- |
 | Waiting for the collector | Nothing has connected with the current credential | Finish the collector setup |
-| Connected, waiting for first quota | The collector works, but Claude Code has not reported quota | Use Claude Code interactively |
-| Receiving quota | Quota changed within the last 30 minutes | — |
-| Last known | No change for more than 30 minutes | Normal when idle |
+| Connected, waiting for quota | The collector works, but there is no quota yet | Use Claude Code; after **Forget current quota**, open a new session |
+| Quota changed recently | Every reported window changed within 30 minutes | — |
+| Last known | At least one window has not changed for 30 minutes | Normal when idle |
+| One window is out of date | One window is stale or has reset, the other is not | Read the note under each window |
 | Stale | No change for more than 6 hours | Use elsewhere may be missing |
-| Window reset | The last reported window is over | New values arrive with the next response |
+| Window reset | The last reported windows are over | New values arrive with the next response |
+| Uncertain | Claude Code reported conflicting values | See [conflicting readings](#conflicting-readings) |
 | Collector offline | No heartbeat for 15 minutes | Check the sender service |
 | Disconnected | The credential was revoked | Generate a new one |
 | Quota data not usable | The CLI reported an unexpected format | Check for a collector update |
@@ -75,22 +78,68 @@ cached value. The dashboard therefore keeps these times apart:
 
 - **Collector last seen**: the background sender is alive. Says nothing about quota.
 - **Last Claude Code report**: the status line ran. The values may be cached.
-- **Quota last changed**: a number actually moved. Only this counts as fresh.
+- **Quota last changed**, per window: that number actually moved. Only this
+  counts towards a window's age.
 
-Several open sessions can each hold a different cached value. Within one window
-usage only goes up, so a lower value is treated as an old cache and ignored. If
-Anthropic lowers your usage within a window, the dashboard shows it from the next
-window on. To start over at once, for example after switching account or plan, use
-**Forget current quota** on the collector screen.
+Each window ages on its own. A moving 5-hour value does not make an unchanged
+weekly value look current, and a repeated identical value never renews either.
+A recently changed value is still a report from the CLI, not proof of the value
+Anthropic holds now.
 
 **Refresh** shows the latest delivered snapshot again. It does not contact
 Anthropic, and there is no way to fetch a newer value without using Claude Code.
+
+## Conflicting readings
+
+Several open sessions can each hold a different cached value, and the order in
+which they report proves nothing. Within one window:
+
+- The **highest** reading is shown.
+- A lower reading captured later is stored as a conflict. It may be an old cache
+  or a real downward correction by Anthropic; the two cannot be told apart. The
+  window is marked **Uncertain** and the card names the other value.
+- A lower reading captured earlier or in the same second is ignored.
+- Percentages, alerts, and history do not change, so a conflict can neither
+  report a recovery nor repeat an alert.
+
+The mark clears when a higher value arrives, when the next window starts, or when
+you start over as described below. Because the collector does not repeat every
+identical reading at once, a correction can take up to 15 minutes to show up as a
+conflict.
+
+## Switch account or start over
+
+Use this after switching Claude account or plan, or to accept a lower value.
+Follow the order:
+
+1. Close **every** Claude Code session on **every** machine connected to this
+   provider.
+2. On the collector screen, select **Forget current quota**.
+3. Open Claude Code. If you are switching account, sign in to it before you send
+   a prompt.
+
+The dashboard then starts a new usage generation. Readings from before it,
+including queued and delayed ones, are refused, and each collector clears its
+queue when it next connects, normally within a minute. From then on it records
+only Claude Code processes started after the reset.
+
+::: warning Signing in to another account inside an open session is not enough
+Usage Dashboard does not look at which account is signed in, so it cannot detect
+a switch by itself. A session that was already open may still hold the previous
+account's values and is ignored after a reset until you close it. If you reset
+first and the new session still uses the old account, that account's values are
+recorded; repeat the steps.
+:::
+
+Earlier history stays, in its own generation. Generating or revoking a credential
+does not start a new generation.
 
 ## History, alerts, and billing
 
 - A history point is written when a new window starts, when usage moves by at
   least one percentage point, or when it reaches 100%. Polling, repeated
-  callbacks, and heartbeats add none. Gaps stay gaps.
+  callbacks, heartbeats, and conflicting readings add none. A point covers only
+  the window that moved. Gaps stay gaps.
 - [Alert thresholds](/configuration/connected-providers) are available for used
   and remaining percentages of both windows. Windows that are missing or have
   reset do not trigger alerts; the rule applies again in the next window.

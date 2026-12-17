@@ -119,6 +119,10 @@ class ClaudeCodeCollector(Base):
     last_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Readings are accepted only when captured under this epoch. A reset issues a
+    # new one, which holds regardless of either machine's clock.
+    quota_epoch: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    quota_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Per-window merged state; see app.providers.claude_code.merge_window.
     windows: Mapped[dict] = mapped_column(json_type(), default=dict, server_default="{}")
 

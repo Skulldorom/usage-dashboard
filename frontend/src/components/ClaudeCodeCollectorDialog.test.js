@@ -28,8 +28,8 @@ describe('CollectorSetup', () => {
   })
 
   it('separates collector connectivity from a received quota', () => {
-    expect(text(setup({ info: info('awaiting_data') }))).toContain('Connected, waiting for first quota')
-    expect(text(setup({ info: info('connected') }))).toContain('Receiving quota')
+    expect(text(setup({ info: info('awaiting_data') }))).toContain('Connected, waiting for quota')
+    expect(text(setup({ info: info('connected') }))).toContain('Quota changed recently')
     expect(text(setup({ info: info('collector_offline') }))).toContain('Collector offline')
   })
 
@@ -38,6 +38,12 @@ describe('CollectorSetup', () => {
     expect(html.split(TOKEN)).toHaveLength(2)
     for (const [, command] of html.matchAll(/<pre[^>]*>([\s\S]*?)<\/pre>/g)) expect(command).not.toContain('udc_')
     expect(text(html)).toContain('will not be shown again')
+  })
+
+  it('explains how to switch accounts safely', () => {
+    const output = text(setup({ info: info('connected'), confirming: 'reset' }))
+    expect(output).toContain('Close every Claude Code session on every connected machine')
+    expect(output).toContain('Sessions that are already open are ignored afterwards')
   })
 
   it('asks before rotating, revoking or forgetting', () => {
@@ -69,12 +75,13 @@ describe('Claude Code usage card', () => {
         { label: 'five_hour_remaining_percent', value: 76.5, unit: '%' },
         { label: 'five_hour_reset_at', value: reset },
       ],
-      collector: { state: 'connected', windows: { five_hour: { status: 'recent' }, weekly: { status: 'unavailable' } } },
+      collector: { state: 'connected', windows: { five_hour: { status: 'recently_changed' }, weekly: { status: 'unavailable' } } },
     })
     expect(output).toContain('23.5% used / 76.5% remaining')
     expect(output).toMatch(/Resets .* · in 2h/)
     expect(output).toContain('Weekly usage limit Unavailable')
-    expect(output).toContain('Receiving quota')
+    expect(output).toContain('Quota changed recently')
+    expect(output).not.toContain('Healthy')
     expect(output).toContain('Subscription commitment: 100.00 USD / month')
     expect(output).not.toContain('0% used')
   })

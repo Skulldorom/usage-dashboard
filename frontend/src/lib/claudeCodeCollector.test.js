@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  claudeCodeChip,
   claudeCodeLimitSections,
+  claudeCodeStatusLines,
   collectorCommands,
+  collectorNotice,
   collectorDownloadUrl,
   collectorNeedsHttps,
   collectorStateMeta,
@@ -9,7 +12,7 @@ import {
 } from './claudeCodeCollector.js'
 
 const now = Date.parse('2030-01-01T00:00:00Z')
-const snapshot = (used, resetAt, status = 'recent') => ({
+const snapshot = (used, resetAt, status = 'recently_changed') => ({
   metrics: [
     { label: 'five_hour_used_percent', value: used },
     { label: 'five_hour_reset_at', value: resetAt },
@@ -34,6 +37,46 @@ describe('claudeCodeLimitSections', () => {
     expect(claudeCodeLimitSections(snapshot(5, '2030-01-01T01:00:00Z', 'stale'), now)[0].note).toContain('Stale')
     expect(claudeCodeLimitSections(snapshot(5, '2030-01-01T01:00:00Z', 'last_known'), now)[0].note).toContain('Last known')
     expect(claudeCodeLimitSections(null, now).map((section) => section.status)).toEqual(['unavailable', 'unavailable'])
+  })
+})
+
+describe('independent and uncertain windows', () => {
+  const collector = {
+    state: 'partly_stale',
+    windows: {
+      five_hour: { status: 'recently_changed', last_changed_at: '2030-01-01T00:00:00Z', conflict: { used_percent: 10 } },
+      weekly: { status: 'stale', last_changed_at: '2029-12-30T00:00:00Z', conflict: null },
+    },
+  }
+  const item = {
+    metrics: ['five_hour', 'weekly'].flatMap((prefix) => [
+      { label: `${prefix}_used_percent`, value: 80 },
+      { label: `${prefix}_reset_at`, value: '2030-01-02T00:00:00Z' },
+    ]),
+    raw: { collector },
+  }
+
+  it('qualifies each window on its own', () => {
+    const [five, weekly] = claudeCodeLimitSections(item, now)
+    expect(five).toMatchObject({ note: null, remaining: 20 })
+    expect(five.conflict).toContain('another report says 10% used')
+    expect(weekly.note).toContain('Stale')
+    expect(weekly.conflict).toBeNull()
+    const lines = claudeCodeStatusLines(collector).filter((line) => line.label.endsWith('last changed'))
+    expect(lines).toHaveLength(2)
+    expect(lines[0].value).not.toBe(lines[1].value)
+  })
+
+  it('adds the server explanation only where it says more', () => {
+    expect(collectorNotice({ state: 'partly_stale', message: 'Weekly quota has reset' })).toBe('Weekly quota has reset.')
+    expect(collectorNotice({ state: 'awaiting_data', quota_reset_at: 'x', message: 'Quota was cleared' })).toBe('Quota was cleared.')
+    expect(collectorNotice({ state: 'awaiting_data', message: 'Waiting' })).toBeNull()
+  })
+
+  it('never calls CLI data healthy', () => {
+    expect(claudeCodeChip({ state: 'connected' })).toEqual({ color: 'success', label: 'Reporting', status: 'healthy' })
+    expect(claudeCodeChip({ state: 'connected', uncertain: true }).label).toBe('Uncertain')
+    expect(claudeCodeChip({ state: 'partly_stale' })).toBeNull()
   })
 })
 

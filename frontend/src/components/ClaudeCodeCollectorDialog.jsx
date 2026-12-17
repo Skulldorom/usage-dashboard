@@ -18,11 +18,16 @@ import {
   CLAUDE_CODE_DOCS_URL,
   claudeCodeStatusLines,
   collectorCommands,
+  collectorNotice,
   collectorNeedsHttps,
   collectorStateMeta,
 } from "../lib/claudeCodeCollector.js";
 
 const REFRESH_MS = 5000;
+
+// The actions sit further down the dialog than the confirmation.
+const scrollIntoView = (element) =>
+  element?.scrollIntoView?.({ block: "nearest" });
 
 const CONFIRMATIONS = {
   rotate: {
@@ -34,7 +39,7 @@ const CONFIRMATIONS = {
     action: "Revoke credential",
   },
   reset: {
-    text: "Forget the current quota? Use this after switching Claude account or plan. Earlier history is kept separately.",
+    text: "Forget the current quota? Close every Claude Code session first. Sessions that are already open are ignored afterwards, so their old values cannot come back. Earlier history is kept separately.",
     action: "Forget quota",
   },
 };
@@ -91,6 +96,7 @@ export function CollectorSetup({
       </Alert>
       <Alert severity={state.severity} role="status">
         <strong>{state.label}.</strong> {state.detail}
+        {collectorNotice(view) && <div>{collectorNotice(view)}</div>}
         {view && (
           <Box component="dl" sx={{ m: 0, mt: 1 }}>
             {claudeCodeStatusLines(view)
@@ -109,6 +115,7 @@ export function CollectorSetup({
       </Alert>
       {confirming && (
         <Alert
+          ref={scrollIntoView}
           severity="warning"
           action={
             <Stack direction="row" spacing={1}>
@@ -197,6 +204,9 @@ export function CollectorSetup({
         <Commands>{commands.install}</Commands>
       </Step>
       <Step number={4} title="Start the background sender">
+        <Typography variant="body2" color="text.secondary">
+          Installs and starts a systemd service for your user.
+        </Typography>
         <Commands>{commands.service}</Commands>
       </Step>
       <Step number={5} title="Use Claude Code as usual">
@@ -205,6 +215,32 @@ export function CollectorSetup({
           session. The collector never sends a prompt to fetch it.
         </Typography>
       </Step>
+      <Box component="details" open={view?.uncertain || undefined}>
+        <Typography component="summary" variant="subtitle2">
+          Switch account or correct a wrong value
+        </Typography>
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          component="ol"
+          sx={{ pl: 2.5 }}
+        >
+          <li>Close every Claude Code session on every connected machine.</li>
+          <li>Select “Forget current quota” here.</li>
+          <li>
+            Open Claude Code. To switch account, sign in to it before you send a
+            prompt.
+          </li>
+        </Typography>
+        <Button
+          size="small"
+          variant="outlined"
+          onClick={() => onConfirm("reset")}
+          disabled={busy || !info}
+        >
+          Forget current quota
+        </Button>
+      </Box>
       <Box component="details">
         <Typography component="summary" variant="subtitle2">
           Pause, disconnect or uninstall
@@ -215,7 +251,8 @@ export function CollectorSetup({
           </Typography>
           <Commands>{commands.pause}</Commands>
           <Typography variant="body2" color="text.secondary">
-            Uninstall and restore your previous status line:
+            Uninstall: restores your previous status line, then stops the
+            service and deletes the local credential and queue:
           </Typography>
           <Commands>{commands.uninstall}</Commands>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
@@ -226,13 +263,6 @@ export function CollectorSetup({
               disabled={busy || !hasCredential}
             >
               Revoke credential
-            </Button>
-            <Button
-              size="small"
-              onClick={() => onConfirm("reset")}
-              disabled={busy || !info}
-            >
-              Forget current quota
             </Button>
           </Stack>
         </Stack>

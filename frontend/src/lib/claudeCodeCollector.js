@@ -10,9 +10,10 @@ const RAW_BASE = 'https://raw.githubusercontent.com/Skulldorom/usage-dashboard'
 // Wording keeps "the collector is online" apart from "quota has been received".
 export const COLLECTOR_STATES = {
   awaiting_collector: { severity: 'info', label: 'Waiting for the collector', detail: 'No collector has connected with the current credential yet.' },
-  awaiting_data: { severity: 'info', label: 'Connected, waiting for first quota', detail: 'The collector is connected. Quota arrives after Claude Code next receives a response in your normal use.' },
-  connected: { severity: 'success', label: 'Receiving quota', detail: 'A valid quota snapshot was received.' },
-  last_known: { severity: 'success', label: 'Last known quota', detail: 'The collector is online. Quota has not changed recently, for example because Claude Code is idle.' },
+  awaiting_data: { severity: 'info', label: 'Connected, waiting for quota', detail: 'The collector is connected. Quota arrives after Claude Code next receives a response in your normal use.' },
+  connected: { severity: 'success', label: 'Quota changed recently', detail: 'Every reported window changed recently. Claude Code does not say when Anthropic measured it.', chip: 'Reporting' },
+  last_known: { severity: 'success', label: 'Last known quota', detail: 'The collector is online. At least one window has not changed recently, for example because Claude Code is idle.', chip: 'Last known' },
+  partly_stale: { severity: 'warning', label: 'One window is out of date', detail: 'The collector is online, but only one of the two windows changed recently.' },
   stale: { severity: 'warning', label: 'Stale quota', detail: 'The collector is online, but quota has not changed for several hours. Usage on other devices may be missing.' },
   expired: { severity: 'warning', label: 'Window reset, waiting for new quota', detail: 'The last reported window has reset. New values arrive with your next Claude Code response.' },
   collector_offline: { severity: 'warning', label: 'Collector offline', detail: 'The collector stopped reporting. Check its service on the Claude Code machine.' },
@@ -22,6 +23,19 @@ export const COLLECTOR_STATES = {
 
 export function collectorStateMeta(view) {
   return COLLECTOR_STATES[view?.state] || COLLECTOR_STATES.awaiting_collector
+}
+
+// The server explains these cases better than the fixed text can.
+export function collectorNotice(view) {
+  const useful = view?.state === 'partly_stale' || view?.uncertain || (view?.state === 'awaiting_data' && view.quota_reset_at)
+  return useful && view.message ? `${view.message}.` : null
+}
+
+// Chip text for the dashboard card. "Healthy" would claim more than the CLI proves.
+export function claudeCodeChip(view) {
+  if (view?.uncertain) return { color: 'warning', label: 'Uncertain', status: 'stale' }
+  const { chip } = collectorStateMeta(view)
+  return chip ? { color: 'success', label: chip, status: 'healthy' } : null
 }
 
 // Pins the download to the installed release when this is a release build.
@@ -49,21 +63,15 @@ export function collectorCommands({ dashboardUrl, version }) {
       `${script} test`,
     ].join('\n'),
     install: [`${script} install --dry-run`, `${script} install`].join('\n'),
-    service: [
-      `${script} service`,
-      `systemctl --user daemon-reload && systemctl --user enable --now usage-dashboard-claude-collector`,
-    ].join('\n'),
+    service: `${script} service`,
     pause: [`${script} disable`, `${script} enable`].join('\n'),
-    uninstall: [
-      `systemctl --user disable --now usage-dashboard-claude-collector`,
-      `${script} uninstall --purge`,
-    ].join('\n'),
+    uninstall: `${script} uninstall --purge`,
   }
 }
 
 const CLAUDE_CODE_WINDOWS = [
-  { prefix: 'five_hour', title: '5-hour usage limit', includeDate: false },
-  { prefix: 'weekly', title: 'Weekly usage limit', includeDate: true },
+  { prefix: 'five_hour', name: '5-hour', title: '5-hour usage limit', includeDate: false },
+  { prefix: 'weekly', name: 'Weekly', title: 'Weekly usage limit', includeDate: true },
 ]
 
 export const CLAUDE_CODE_LIMIT_METRIC_LABELS = CLAUDE_CODE_WINDOWS.flatMap(({ prefix }) =>
@@ -102,6 +110,9 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,
       relativeLabel: open ? formatRelativeReset(resetAt, now) : null,
       note: WINDOW_NOTES[status] || null,
+      conflict: open && view.conflict
+        ? `Uncertain: another report says ${trimPercent(view.conflict.used_percent)} used. The highest value is shown.`
+        : null,
     }
   })
 }
@@ -112,7 +123,10 @@ export function claudeCodeStatusLines(view) {
     { label: 'Collector', value: collectorStateMeta(view).label },
     { label: 'Collector last seen', value: when(view?.last_heartbeat_at) },
     { label: 'Last Claude Code report', value: when(view?.last_payload_at) },
-    { label: 'Quota last changed', value: when(view?.last_changed_at) },
+    ...CLAUDE_CODE_WINDOWS.map(({ prefix, name }) => ({
+      label: `${name} quota last changed`,
+      value: when(view?.windows?.[prefix]?.last_changed_at),
+    })),
   ]
 }
 

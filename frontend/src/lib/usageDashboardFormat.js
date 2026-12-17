@@ -117,6 +117,7 @@ export function selectedUsageSummary(base, selectedProvider, hermes, economics) 
 export function quotaStatus(window, quality = 'healthy') {
   if (quality === 'stale' || quality === 'unavailable') return quality
   if (window?.used_pct === null || window?.used_pct === undefined) return 'unavailable'
+  if (window.is_stale) return 'stale'
   if (window.used_pct >= 100) return 'exhausted'
   if (window.used_pct >= 70) return 'warning'
   return 'healthy'

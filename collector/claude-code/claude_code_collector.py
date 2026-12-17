@@ -35,7 +35,7 @@ SEEN_LIMIT = 32
 LOCK_WAIT = 0.05
 
 SEND_BATCH = 20
-HEARTBEAT_INTERVAL = 300
+HEARTBEAT_INTERVAL = 60  # also bounds how long a dashboard reset goes unnoticed
 IDLE_INTERVAL = 5
 BACKOFF_START = 5
 BACKOFF_MAX = 900
@@ -192,6 +192,98 @@ def spool_files():
         return []
 
 
+# --------------------------------------------------------------------------
+# Quota epoch: keeps readings from before a dashboard reset out of the new one
+# --------------------------------------------------------------------------
+
+
+def _boot_clock():
+    """``(boot ID, seconds since boot)``: immune to wall-clock changes."""
+    with open("/proc/sys/kernel/random/boot_id") as handle:
+        return handle.read().strip(), time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def _process(pid):
+    """``(name, parent PID, start in seconds since boot)`` of one process."""
+    with open("/proc/%d/stat" % pid, "rb") as handle:
+        head, _, tail = handle.read().rpartition(b")")
+    fields = tail.split()
+    return head.partition(b"(")[2], int(fields[1]), int(fields[19]) / os.sysconf("SC_CLK_TCK")
+
+
+def _session_start(direct):
+    """When the Claude Code process that runs this callback started, or None.
+
+    The installed command is ``direct``: its shell execs into this process, so
+    the parent is whatever Claude Code runs as. The nearest ancestor named
+    ``claude`` is also consulted, and is the only evidence for a manual
+    integration, where a short-lived shell sits in between. Only process names
+    and start times are read.
+    """
+    _, pid, _ = _process(os.getpid())
+    name, parent, start = _process(pid)
+    for _ in range(8):
+        if name == b"claude":
+            return start
+        if parent <= 0:
+            break
+        name, parent, ancestor = _process(parent)
+        start = min(start, ancestor) if name == b"claude" else start
+    return start if direct else None
+
+
+def _epoch_path():
+    return os.path.join(state_dir(), "epoch.json")
+
+
+def read_epoch():
+    """``(epoch, boundary)``; both None before the first dashboard contact."""
+    state = read_json(_epoch_path()) or {}
+    epoch, boundary = state.get("epoch"), state.get("boundary")
+    return (epoch if isinstance(epoch, str) else None), (boundary if isinstance(boundary, dict) else None)
+
+
+def _session_allowed(boundary, direct):
+    """Whether the calling session started after the last reset.
+
+    A session keeps showing its cached percentages, so one that was already open
+    could report the previous account's quota at any later time. Unknown counts
+    as too old.
+    """
+    if boundary is None:
+        return True
+    try:
+        boot, _ = _boot_clock()
+        return boot != boundary["boot_id"] or _session_start(direct) > boundary["at"]
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return False
+
+
+def adopt_epoch(epoch, reset_age):
+    """Switch to the dashboard's epoch, dropping everything from the old one."""
+    boot, now = _boot_clock()
+    _private_dir(spool_dir())
+    lock = _lock(os.path.join(state_dir(), "callback.lock"), 5)
+    if lock is None:
+        raise OSError("state is locked")
+    try:
+        known, boundary = read_epoch()
+        if known == epoch:
+            return
+        # Measured after the response arrived, so at or after the actual reset.
+        at = now - reset_age if reset_age is not None else now if known else None
+        if at is not None and at > 0:
+            if boundary and boundary.get("boot_id") == boot and isinstance(boundary.get("at"), (int, float)):
+                at = max(at, boundary["at"])
+            boundary = {"boot_id": boot, "at": at}
+        # Written first: queued entries are checked against it when sent.
+        write_json(_epoch_path(), {"epoch": epoch, "boundary": boundary}, durable=True)
+        _remove_spooled(spool_files())
+        write_json(os.path.join(state_dir(), "callback.json"), {}, tmp_name=".callback.tmp")
+    finally:
+        os.close(lock)
+
+
 def _remove_spooled(names):
     for name in names:
         try:
@@ -200,7 +292,7 @@ def _remove_spooled(names):
             pass  # delivered or pruned by the other process
 
 
-def record(raw, now=None):
+def record(raw, now=None, direct=True):
     """Spool a changed quota reading. Bounded, atomic, safe across sessions."""
     now = time.time() if now is None else now
     if not raw or len(raw) > MAX_STDIN_PARSE:
@@ -219,18 +311,20 @@ def record(raw, now=None):
         seen = state.get("seen")
         seen = {k: v for k, v in seen.items() if isinstance(v, (int, float))} if isinstance(seen, dict) else {}
         key = json.dumps(windows, sort_keys=True)
+        epoch, boundary = read_epoch()
+        held_back = bool(windows) and not _session_allowed(boundary, direct)
         # Several sessions can alternate between cached readings. Remembering
         # recent ones stops that from queueing endlessly; the occasional resend
         # lets a restored or reset dashboard recover.
-        if windows and not 0 <= now - seen.get(key, 0) < RESEND_AFTER:
+        if windows and not held_back and not 0 <= now - seen.get(key, 0) < RESEND_AFTER:
             names = spool_files()
             _remove_spooled(names[: max(0, len(names) - SPOOL_LIMIT + 1)])
             name = "%020d-%s.json" % (int(now * 1e6), os.urandom(4).hex())
-            entry = dict(windows, captured_at=int(now))
+            entry = dict(windows, captured_at=int(now), epoch=epoch)
             write_atomic(os.path.join(spool_dir(), name), json.dumps(entry).encode(), tmp_name=".entry.tmp")
             seen[key] = now
         newest = sorted(seen.items(), key=lambda item: item[1])[-SEEN_LIMIT:]
-        state = {"last_payload_at": int(now), "invalid": invalid, "seen": dict(newest)}
+        state = {"last_payload_at": int(now), "invalid": invalid, "held_back": held_back, "seen": dict(newest)}
         write_json(seen_path, state, tmp_name=".callback.tmp")
     finally:
         os.close(lock)
@@ -246,54 +340,83 @@ def _original_environment():
         return dict(os.environb)
 
 
+def _replay(raw):
+    """Put the consumed input back on stdin. Returns False when impossible."""
+    import fcntl
+
+    try:
+        fd = os.memfd_create("statusline-input")
+        view = memoryview(raw)
+        while view:
+            view = view[os.write(fd, view) :]
+        os.lseek(fd, 0, os.SEEK_SET)
+    except OSError:
+        # No anonymous memory: a pipe works when it can hold the whole input.
+        try:
+            fd, writer = os.pipe()
+            try:
+                fcntl.fcntl(writer, 1031, max(len(raw), 1))  # F_SETPIPE_SZ
+            except OSError:
+                pass
+            if fcntl.fcntl(writer, 1032) < len(raw):  # F_GETPIPE_SZ
+                return False
+            os.write(writer, raw)
+            os.close(writer)
+        except OSError:
+            return False
+    os.dup2(fd, 0)
+    return True
+
+
+SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
+
+
 def hand_over(command, shell, raw):
     """Replace this process with the original status-line command.
 
     exec keeps the process ID, stdout, stderr, exit status and cancellation
-    behaviour native. The input is replayed from anonymous memory, not disk.
+    behaviour native. The input is replayed from memory, never from disk.
     """
     import signal
 
-    fd = os.memfd_create("statusline-input")
-    view = memoryview(raw)
-    while view:
-        view = view[os.write(fd, view) :]
-    os.lseek(fd, 0, os.SEEK_SET)
-    os.dup2(fd, 0)
+    if os.path.basename(shell).lstrip("-") not in SHELLS:
+        shell = "/bin/sh"
+    environment = _original_environment()
+    if not _replay(raw):
+        import subprocess
+
+        code = subprocess.run([shell, "-c", command], input=raw, env=environment).returncode
+        return 128 - code if code < 0 else code
     # Python ignores these and an ignored signal would survive exec.
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
-    known = os.path.basename(shell).lstrip("-") in {"sh", "bash", "dash", "zsh", "ksh"}
-    if not known:
-        shell = "/bin/sh"
     try:
-        os.execvpe(shell, [shell, "-c", command], _original_environment())
+        os.execvpe(shell, [shell, "-c", command], environment)
     except OSError:
-        os.execve("/bin/sh", ["/bin/sh", "-c", command], _original_environment())
+        os.execve("/bin/sh", ["/bin/sh", "-c", command], environment)
 
 
-def statusline(shell):
+def statusline(shell, command=""):
+    """Record quota, then run ``command``, which must work whatever happens here.
+
+    The command arrives as an argument instead of from the install record, so a
+    damaged, missing or removed record cannot cost anyone their status line.
+    """
     global _state_override
+    raw = b""
     try:
         raw = sys.stdin.buffer.read()
-    except OSError:
-        raw = b""
-    # Located next to this file: Claude Code's environment may differ from the
-    # shell that installed it. The retired record serves sessions that have not
-    # reloaded their settings since an uninstall.
-    record_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "install.json")
-    active = read_json(record_path)
-    manifest = active or read_json(record_path + ".removed") or {}
-    try:
-        _state_override = manifest.get("state_dir")
-        if active and not os.path.exists(os.path.join(state_dir(), "disabled")):
-            record(raw)
+        # Located next to this file: Claude Code's environment may differ from
+        # the shell that installed it. No record means collection is off.
+        manifest = read_json(os.path.join(os.path.dirname(os.path.abspath(__file__)), "install.json"))
+        if manifest is not None:
+            override = manifest.get("state_dir")
+            _state_override = override if isinstance(override, str) and os.path.isabs(override) else None
+            if not os.path.exists(os.path.join(state_dir(), "disabled")):
+                record(raw, direct="settings_path" in manifest)
     except Exception:  # noqa: BLE001 - monitoring must never break the status line
         pass
-    command = manifest.get("original_command")
-    if isinstance(command, str) and command.strip():
-        hand_over(command, shell, raw)
-    return 0
+    return hand_over(command, shell, raw) if command.strip() else 0
 
 
 # --------------------------------------------------------------------------
@@ -377,6 +500,11 @@ def post(config, payload):
         result = json.loads(body)
         if not isinstance(result, dict) or result.get("status") != "ok":
             raise ValueError
+        epoch, age = result.get("epoch"), result.get("reset_age_seconds")
+        if not isinstance(epoch, str) or len(epoch) != 32 or not epoch.isalnum():
+            raise ValueError
+        if age is not None and (isinstance(age, bool) or not isinstance(age, (int, float)) or not 0 <= age < 2**40):
+            raise ValueError
         return result
     except urllib.error.HTTPError as exc:
         code = exc.code
@@ -408,22 +536,35 @@ def post(config, payload):
         raise DeliveryError("no usable response (%s)" % type(exc).__name__) from None
 
 
-def _spool_entry(name, now):
+def deliver(config, entries=()):
+    """Send one payload and follow a dashboard reset. Returns True after one."""
+    epoch, _ = read_epoch()
+    result = post(config, build_payload(time.time(), entries, epoch))
+    if result["epoch"] == epoch:
+        return False
+    adopt_epoch(result["epoch"], result.get("reset_age_seconds"))
+    return epoch is not None
+
+
+def _spool_entry(name, now, epoch):
     """Re-validate a spool file; return its allowlisted content or None."""
     entry = read_json(os.path.join(spool_dir(), name), SPOOL_FILE_BYTES)
     captured = entry.get("captured_at") if entry else None
+    if entry is not None and entry.get("epoch") != epoch:
+        return None  # captured before a dashboard reset
     if isinstance(captured, bool) or not isinstance(captured, int) or not now - SPOOL_MAX_AGE < captured <= now:
         return None
     windows, invalid = extract_windows({"rate_limits": entry}, captured)
     return None if invalid or not windows else dict(windows, captured_at=captured)
 
 
-def build_payload(now, entries=()):
+def build_payload(now, entries=(), epoch=None):
     state = read_json(os.path.join(state_dir(), "callback.json")) or {}
     payload = {
         "protocol": PROTOCOL,
         "collector_version": VERSION,
         "sent_at": int(now),
+        "epoch": epoch,
         "snapshots": list(entries),
         "invalid": state.get("invalid") is True,
     }
@@ -436,11 +577,12 @@ def build_payload(now, entries=()):
 def send_once(config, heartbeat=False):
     """Deliver one batch. Returns True when anything was sent."""
     now = time.time()
+    epoch, _ = read_epoch()
     batch, entries = [], []
     for name in spool_files():
         if len(entries) == SEND_BATCH:
             break
-        entry = _spool_entry(name, now)
+        entry = _spool_entry(name, now, epoch)
         if entry is None:
             _remove_spooled([name])
         else:
@@ -449,7 +591,8 @@ def send_once(config, heartbeat=False):
     if not entries and not heartbeat:
         return False
     try:
-        post(config, build_payload(now, entries))
+        if deliver(config, entries):
+            print("The dashboard's quota was reset. The local queue was cleared.", flush=True)
     except DeliveryError as exc:
         if exc.drop:
             _remove_spooled(batch)
@@ -732,21 +875,65 @@ def installed_script():
     return os.path.join(data_dir(), "claude_code_collector.py")
 
 
-def callback_command():
-    python = getattr(sys, "_base_executable", None) or sys.executable
-    # "$0" is the shell Claude Code chose, so the original command keeps it.
-    return 'exec %s -I -S %s statusline "$0"' % (_quote(python), _quote(installed_script()))
+def callback_command(original=""):
+    """The status-line command that records quota and then runs ``original``.
+
+    The shell falls back to the original when Python or this file is gone, for
+    example after a system upgrade. "$0" is the shell Claude Code chose.
+    """
+    python, script = _quote(getattr(sys, "_base_executable", None) or sys.executable), _quote(installed_script())
+    return (
+        '_udc_command=%s; if [ -x %s ] && [ -r %s ]; then exec %s -I -S %s statusline "$0" "$_udc_command"; fi; '
+        'eval "$_udc_command"'
+    ) % (_quote(original), python, script, python, script)
 
 
 def is_ours(command):
     return isinstance(command, str) and _quote(installed_script()) in command and " statusline " in command
 
 
+def check_shell():
+    """Refuse when the status line may run in a shell this cannot support."""
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    if os.path.basename(shell) not in SHELLS:
+        raise CollectorError(
+            "Your login shell is %s. Automatic installation supports %s only. Use manual integration."
+            % (os.path.basename(shell), ", ".join(SHELLS))
+        )
+    return sorted({"/bin/sh", shell})
+
+
+def preflight():
+    """Prove on this machine that a wrapped command behaves like a plain one."""
+    import subprocess
+
+    probe = "cat; echo problem >&2; exit 7"
+    given = b"not JSON, so nothing is recorded"
+    for shell in check_shell():
+        try:
+            done = subprocess.run(
+                [shell, "-c", callback_command(probe)],
+                input=given,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+            )
+            works = (done.returncode, done.stdout, done.stderr) == (7, given, b"problem\n")
+        except (OSError, subprocess.SubprocessError):
+            works = False
+        if not works:
+            raise CollectorError(
+                "A test command did not behave the same through the collector in %s. "
+                "Your settings were not changed. Use manual integration." % shell
+            )
+
+
 class Plan:
     def __init__(self, args):
         self.path = os.path.join(claude_dir(), "settings.json")
         self.text, self.settings = read_settings(self.path)
-        self.manifest = read_json(manifest_path())
+        self.manifest = load_manifest(strict=False)
+        check_shell()
         self.notes = check_policy(self.settings, args.project)
         self.version = claude_version(args.claude)
         if self.version < MIN_CLAUDE_VERSION:
@@ -770,7 +957,10 @@ class Plan:
                 "The collector is in your settings but its install record is missing. Fix it manually."
             )
         self.current = current
-        self.installed = dict(current or {}, type="command", command=callback_command())
+        self.original_command = (
+            self.manifest["original_command"] if self.already else (current or {}).get("command")
+        ) or ""
+        self.installed = dict(current or {}, type="command", command=callback_command(self.original_command))
         if args.refresh_interval is not None:
             if self.version < MIN_REFRESH_VERSION:
                 raise CollectorError("refreshInterval needs Claude Code 2.1.97 or later.")
@@ -779,8 +969,8 @@ class Plan:
             existing = (current or {}).get("refreshInterval", args.refresh_interval)
             if existing != args.refresh_interval and not args.replace_refresh_interval:
                 raise CollectorError(
-                    "You already set refreshInterval to %r; it is kept. "
-                    "Add --replace-refresh-interval to change it." % existing
+                    "You already set a different refreshInterval; it is kept. "
+                    "Add --replace-refresh-interval to change it."
                 )
             self.installed["refreshInterval"] = args.refresh_interval
         self.after = edit_status_line(self.text, dump_value(self.installed, self.text))
@@ -795,8 +985,8 @@ def _dotted(version):
 
 
 def describe(plan):
-    import difflib
-
+    """Summarize the change. Never prints file content or existing commands:
+    settings and status-line arguments can hold credentials."""
     print("Claude Code %s detected (not modified)." % _dotted(plan.version))
     print("Settings file: %s" % plan.path)
     for note in plan.notes:
@@ -805,11 +995,22 @@ def describe(plan):
     if not plan.changes:
         print("Already installed; no settings change is needed.")
         return
-    if plan.current:
-        print("Your existing status-line command is preserved and keeps running with the same input.")
-    before = (plan.text or "").splitlines(keepends=True)
-    diff = difflib.unified_diff(before, plan.after.splitlines(keepends=True), "current", "proposed", n=2)
-    print("\n" + "".join(line if line.endswith("\n") else line + "\n" for line in diff))
+    current = plan.current or {}
+    print("\nOnly the statusLine entry changes:")
+    if not plan.current:
+        print("  + type: command")
+    if current.get("command") != plan.installed["command"]:
+        print(
+            "  %s command: run the collector%s"
+            % ("~" if plan.current else "+", ", then your command" if plan.original_command else "")
+        )
+    interval = plan.installed.get("refreshInterval")
+    if interval != current.get("refreshInterval"):
+        print("  %s refreshInterval: %d" % ("~" if "refreshInterval" in current else "+", interval))
+    if plan.original_command:
+        print("Your existing status-line command is kept and gets the same input. It is not shown here.")
+    others = len(set(plan.settings) - {"statusLine"})
+    print("Other settings left as they are: %d.\n" % others)
 
 
 def approve(args, question):
@@ -834,6 +1035,7 @@ def install(args):
         return 1
     _private_dir(data_dir())
     _copy_self()
+    preflight()
     if plan.already:
         manifest = dict(plan.manifest)
         # Edits made since the first install are not in its backup, so a full
@@ -848,14 +1050,14 @@ def install(args):
             "backup": backup if plan.text is not None else None,
             "original": plan.current,
             "original_raw": raw_status_line(plan.text),
-            "original_command": (plan.current or {}).get("command"),
+            "original_command": plan.original_command,
             "state_dir": state_dir(),
         }
         rollback_safe = True
     manifest["installed"] = plan.installed
     manifest["installed_digest"] = _digest(plan.after) if rollback_safe else None
     # The manifest goes first: the callback needs it the moment settings reload.
-    previous = read_json(manifest_path())
+    previous = plan.manifest
     write_json(manifest_path(), manifest, durable=True)
     try:
         save_settings(plan.path, plan.text, plan.after, dict(plan.settings, statusLine=plan.installed))
@@ -883,17 +1085,44 @@ def _copy_self():
             write_atomic(installed_script(), handle.read(), mode=0o700, durable=True)
 
 
-def _refuse_manual(manifest):
-    if manifest and "settings_path" not in manifest:
-        raise CollectorError("This is a manual integration. Undo your own change, then delete %s." % data_dir())
+def load_manifest(strict=True):
+    """Return the install record, None without one, and refuse a damaged one."""
+    if not os.path.lexists(manifest_path()):
+        return None
+    manifest = read_json(manifest_path())
+    if manifest is not None and "settings_path" not in manifest:
+        if strict:
+            raise CollectorError("This is a manual integration. Undo your own change, then delete %s." % data_dir())
+        return None
+    original = manifest.get("original") if manifest else None
+    valid = (
+        manifest is not None
+        and isinstance(manifest["settings_path"], str)
+        and isinstance(manifest.get("installed"), dict)
+        and isinstance(manifest.get("original_command"), str)
+        and (original is None or (isinstance(original, dict) and isinstance(manifest.get("original_raw"), str)))
+        and isinstance(manifest.get("backup"), (str, type(None)))
+    )
+    if not valid:
+        raise CollectorError(
+            "The install record %s is damaged. Nothing was changed. Your status line keeps working. To recover, set "
+            "statusLine in your settings back to the value in the newest settings-backup file in that folder, "
+            "delete the record, and try again." % manifest_path()
+        )
+    return manifest
 
 
 def uninstall(args):
-    manifest = read_json(manifest_path())
-    _refuse_manual(manifest)
+    manifest = load_manifest()
     if not manifest:
+        current = read_settings(os.path.join(claude_dir(), "settings.json"))[1].get("statusLine")
+        if isinstance(current, dict) and is_ours(current.get("command")):
+            raise CollectorError(
+                "Your settings still run the collector, but its install record is missing. Set statusLine back "
+                "yourself (a settings-backup file may be in %s), then run this again." % data_dir()
+            )
         print("No installation record found; Claude Code settings were not touched.")
-        return _purge() if args.purge else 0
+        return _finish_uninstall(args, state_dir())
     path = manifest["settings_path"]
     text, settings = read_settings(path)
     current = settings.get("statusLine")
@@ -934,24 +1163,30 @@ def uninstall(args):
             return 1
         save_settings(path, text, after, expected)
         print("Previous status-line configuration restored; other settings were left as they are.")
-    _retire_manifest()
-    return _purge() if args.purge else 0
+    # Without the record the callback stops collecting. Sessions that still hold
+    # the old command keep running the original, which that command contains.
+    os.unlink(manifest_path())
+    recorded = manifest.get("state_dir")
+    return _finish_uninstall(args, recorded if isinstance(recorded, str) else state_dir())
 
 
-def _retire_manifest():
-    # Sessions may still hold the old command briefly; keep the passthrough data.
-    os.replace(manifest_path(), manifest_path() + ".removed")
+def _finish_uninstall(args, state):
+    remove_service(state, required=args.purge)
+    if args.purge:
+        _purge(state)
+    else:
+        print("The credential and queue are kept. Add --purge to delete them.")
+    return 0
 
 
 def rollback(args):
     """Restore the exact pre-install file, only if nothing changed since."""
-    manifest = read_json(manifest_path())
+    manifest = load_manifest()
     if not manifest:
         raise CollectorError("No installation record found; there is nothing to roll back.")
-    _refuse_manual(manifest)
     path = manifest["settings_path"]
     text, _ = read_settings(path)
-    if _digest(text) != manifest["installed_digest"]:
+    if _digest(text) != manifest.get("installed_digest"):
         raise CollectorError(
             "%s changed after installation, so a full rollback would lose those edits. "
             "Run uninstall instead; it restores only the status line." % path
@@ -965,8 +1200,9 @@ def rollback(args):
         print("Nothing was changed.")
         return 1
     save_settings(path, text, before, expected)
-    _retire_manifest()
+    os.unlink(manifest_path())
     print("Settings restored from the pre-install backup.")
+    print("The sender, credential and queue are still there. Run uninstall to remove them.")
     return 0
 
 
@@ -975,20 +1211,109 @@ def unit_path():
     return os.path.join(base, "systemd", "user", APP + ".service")
 
 
-def _purge():
+UNIT = APP + ".service"
+UNIT_MARKER = "# Written by %s; removed by its uninstall command.\n" % APP
+
+
+def _systemctl(*args):
+    """Run ``systemctl --user``. Returns ``(exit code, output)``."""
+    import subprocess
+
+    try:
+        done = subprocess.run(
+            ["systemctl", "--user", "--no-pager"] + list(args),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, type(exc).__name__
+    return done.returncode, done.stdout.decode("utf-8", "replace").strip()
+
+
+def _systemd_available():
+    return _systemctl("show", "--property=Version")[0] == 0
+
+
+def _unit_property(name):
+    return _systemctl("show", "--property=" + name, "--value", UNIT)[1]
+
+
+def _unit_is_ours():
+    try:
+        with open(unit_path(), encoding="utf-8") as handle:
+            return handle.readline() == UNIT_MARKER
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _sender_running(state, wait=0.0):
+    path = os.path.join(state, "sender.lock")
+    if not os.path.exists(path):
+        return False
+    lock = _lock(path, wait)
+    if lock is None:
+        return True
+    os.close(lock)
+    return False
+
+
+def remove_service(state, required):
+    """Stop, disable and delete our unit. Safe to repeat; touches no other unit.
+
+    ``required`` makes a sender that cannot be stopped an error, so its files
+    are never deleted underneath it.
+    """
+    path = unit_path()
+    present = os.path.lexists(path)
+    if present and not _unit_is_ours():
+        raise CollectorError("%s was not written by this tool, so it was left alone. Remove it yourself." % path)
+    managed = _systemd_available()
+    if managed and (present or _unit_property("FragmentPath") == path):
+        code, output = _systemctl("disable", "--now", UNIT)
+        if code and _unit_property("ActiveState") in ("active", "activating", "reloading"):
+            raise CollectorError("The service could not be stopped: %s" % output)
+        # Covers a unit whose file was deleted while it kept running.
+        if _unit_property("ActiveState") in ("active", "activating", "reloading", "deactivating"):
+            code, output = _systemctl("stop", UNIT)
+            if code:
+                raise CollectorError("The service could not be stopped: %s" % output)
+    if _sender_running(state, wait=5.0 if managed else 0.5):
+        message = "A sender is still running%s. Stop it, then run uninstall%s again." % (
+            "" if managed else " and the systemd user session cannot be reached",
+            " --purge" if required else "",
+        )
+        if required:
+            raise CollectorError(message + " Its credential and queue were not deleted.")
+        print("Warning: " + message)
+        return
+    if present:
+        link = os.path.join(os.path.dirname(path), "default.target.wants", UNIT)
+        if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(path):
+            os.unlink(link)  # left behind when systemd could not be reached
+        os.unlink(path)
+        if managed:
+            code, output = _systemctl("daemon-reload")
+            if code:
+                print("Warning: systemd could not reload its units: %s" % output)
+            _systemctl("reset-failed", UNIT)
+        print("The background service was stopped and removed.")
+
+
+def _purge(state):
     import shutil
 
-    for path in (unit_path(), config_path()):
+    for path in (config_path(), installed_script()):
         try:
             os.unlink(path)
-            print("Removed %s" % path)
         except FileNotFoundError:
             pass
-    shutil.rmtree(state_dir(), ignore_errors=True)
-    print("Local credential, queue and service file removed. Settings backups remain in %s." % data_dir())
-    print("If the sender is running, stop it: systemctl --user disable --now %s" % APP)
+    shutil.rmtree(state, ignore_errors=True)
+    if os.path.exists(state):
+        raise CollectorError("The queue in %s could not be deleted completely." % state)
+    print("Credential and queue deleted. Settings backups, if any, remain in %s." % data_dir())
     print("Also revoke the collector credential in Usage Dashboard.")
-    return 0
 
 
 # --------------------------------------------------------------------------
@@ -1021,7 +1346,7 @@ def test_connection(args):
     now = time.time()
     _private_dir(state_dir())
     try:
-        post(load_config(), build_payload(now))
+        deliver(load_config())
     except DeliveryError as exc:
         _note(now, exc.reason)
         raise CollectorError("Connection failed: %s." % exc.reason) from None
@@ -1038,7 +1363,9 @@ def _when(value):
 def status(args):
     manifest = read_json(manifest_path())
     wired = "not installed"
-    if manifest and "settings_path" not in manifest:
+    if manifest is None and os.path.lexists(manifest_path()):
+        wired = "install record damaged; collection is off"
+    elif manifest and "settings_path" not in manifest:
         wired = "manual"
     elif manifest:
         try:
@@ -1054,6 +1381,9 @@ def status(args):
     print("Status line integration: %s" % wired)
     print("Credential configured:   %s" % ("yes" if os.path.exists(config_path()) else "no"))
     print("Last CLI payload:        %s" % _when(callback.get("last_payload_at")))
+    if callback.get("held_back"):
+        print("Note: the latest report came from a session opened before the last quota reset and was ignored.")
+        print("      Close and reopen Claude Code to report quota again.")
     if callback.get("invalid"):
         print("Warning: the latest CLI payload had quota fields in an unexpected format.")
     print("Queued readings:         %d" % len(spool_files()))
@@ -1088,18 +1418,36 @@ def service(args):
         for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
         if os.environ.get(name) and not set(os.environ[name]) & set('"\\\n')
     )
-    unit = (
+
+    def escape(value):
+        return value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+
+    unit = UNIT_MARKER + (
         "[Unit]\nDescription=Usage Dashboard collector for Claude Code quota\n\n"
         '[Service]\nExecStart="%s" -I "%s" run\n%sRestart=on-failure\nRestartSec=30\n'
         "NoNewPrivileges=yes\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"
-    ) % (python.replace("%", "%%"), installed_script().replace("%", "%%"), environment)
+    ) % (escape(python), escape(installed_script()), environment)
     if args.print_only:
         print(unit, end="")
         return 0
+    load_config()
+    if os.path.lexists(unit_path()) and not _unit_is_ours():
+        raise CollectorError("%s exists and was not written by this tool. It was left alone." % unit_path())
+    if not _systemd_available():
+        raise CollectorError(
+            "The systemd user session cannot be reached, so no service was installed. "
+            "Keep the run command alive another way, or call send from cron."
+        )
     os.makedirs(os.path.dirname(unit_path()), exist_ok=True)
     write_atomic(unit_path(), unit.encode(), mode=0o644)
-    print("Wrote %s. Start it with:" % unit_path())
-    print("  systemctl --user daemon-reload && systemctl --user enable --now %s" % APP)
+    for step in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
+        code, output = _systemctl(*step)
+        if code:
+            raise CollectorError("systemctl --user %s failed: %s" % (" ".join(step), output))
+    time.sleep(1)
+    if _unit_property("ActiveState") != "active":
+        raise CollectorError("The service did not stay running. See: journalctl --user -u %s" % APP)
+    print("The background service is running and starts with your session.")
     print("To keep it running while you are logged out: loginctl enable-linger")
     return 0
 
@@ -1144,17 +1492,17 @@ def main(argv=None):
     sub.add_argument("--project", default=os.getcwd(), help="project folder to check for overriding settings")
     sub.add_argument("--refresh-interval", type=int, help="also re-run the status line every N seconds (60 or more)")
     sub.add_argument("--replace-refresh-interval", action="store_true", help="allow changing an existing interval")
-    sub = command("service", service, "write a systemd user service for the sender")
-    sub.add_argument("--print-only", action="store_true", help="print the unit instead of writing it")
+    sub = command("service", service, "install and start a systemd user service for the sender")
+    sub.add_argument("--print-only", action="store_true", help="print the unit instead of installing it")
     command("run", lambda args: run(), "run the sender in the foreground")
     command("send", send_command, "deliver once and exit, for example from cron")
     command("status", status, "show local collector state")
     command("disable", disable, "pause collection without touching Claude Code settings")
     command("enable", enable, "resume collection")
-    sub = command("uninstall", uninstall, "restore your previous status line")
+    sub = command("uninstall", uninstall, "restore your previous status line and remove the service")
     sub.add_argument("--yes", action="store_true", help="approve the change without a prompt")
     sub.add_argument("--keep-settings", action="store_true", help="accept a status line you changed since installing")
-    sub.add_argument("--purge", action="store_true", help="also delete the credential, queue and service file")
+    sub.add_argument("--purge", action="store_true", help="also delete the credential and queue")
     sub = command("rollback", rollback, "restore the whole settings file if it is unchanged since install")
     sub.add_argument("--yes", action="store_true", help="approve the change without a prompt")
 
@@ -1166,7 +1514,7 @@ def main(argv=None):
 
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "statusline":
-        sys.exit(statusline(sys.argv[2] if len(sys.argv) > 2 else "/bin/sh"))
+        sys.exit(statusline(*(sys.argv[2:4] or ["/bin/sh"])))
     try:
         sys.exit(main())
     except CollectorError as exc:

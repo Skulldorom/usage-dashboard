@@ -246,6 +246,12 @@ def _window_expired(spec: dict | None, latest: Observation | None, now: datetime
     return latest.reset_at is not None and _as_aware(latest.reset_at) <= now
 
 
+def _window_stale(spec: dict | None, latest: Observation | None, now: datetime) -> bool:
+    """Whether a push-fed reading is open but has not moved for a long time."""
+    hours = (spec or {}).get("stale_after_hours")
+    return bool(hours and latest is not None and now - _as_aware(latest.observed_at) > timedelta(hours=hours))
+
+
 def _utilization_series_for_metric(observations: list[Observation], metric_name: str, spec: dict) -> list[Observation]:
     point_obs = [obs for obs in observations if obs.metric == metric_name]
     capacity_obs = (
@@ -574,6 +580,7 @@ async def provider_capacity(
         capacity_remaining_pct=remaining_pct,
         overage_pct=overage_pct,
         reset_at=reset_at,
+        is_stale=_window_stale(util_spec, latest, now),
         window_start=window_start,
         window_end=window_end,
         source=source,
@@ -1473,19 +1480,27 @@ async def overview(
             capacity_reset = capacity_latest.reset_at or _latest_reset_at(
                 [obs for obs in observations if obs.metric == capacity_metric_name]
             )
-            if not _window_expired(capacity_spec, capacity_latest, now):
-                quota_windows.append(
-                    {
-                        "metric": capacity_metric_name,
-                        "label": window_label,
-                        "used_pct": capacity_used,
-                        "remaining_pct": round(max(0.0, 100.0 - capacity_used), 4),
-                        "overage_pct": round(max(0.0, capacity_used - 100.0), 4),
-                        "reset_at": capacity_reset.isoformat() if capacity_reset else None,
-                        "source": capacity_latest.source,
-                        "observed_at": capacity_latest.observed_at.isoformat(),
-                    }
-                )
+            window_row = {
+                "metric": capacity_metric_name,
+                "label": window_label,
+                "used_pct": capacity_used,
+                "remaining_pct": round(max(0.0, 100.0 - capacity_used), 4),
+                "overage_pct": round(max(0.0, capacity_used - 100.0), 4),
+                "reset_at": capacity_reset.isoformat() if capacity_reset else None,
+                "source": capacity_latest.source,
+                "observed_at": capacity_latest.observed_at.isoformat(),
+            }
+            if _window_expired(capacity_spec, capacity_latest, now):
+                window_row |= {
+                    "used_pct": None,
+                    "remaining_pct": None,
+                    "overage_pct": None,
+                    "reset_at": None,
+                    "is_expired": True,
+                }
+            elif _window_stale(capacity_spec, capacity_latest, now):
+                window_row["is_stale"] = True
+            quota_windows.append(window_row)
             display_label = _provider_display_name(config.provider)
             if provider_config_counts.get(config.provider, 0) > 1 and config.label and config.label != "main":
                 display_label = f"{display_label} - {config.label}"

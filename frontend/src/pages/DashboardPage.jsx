@@ -21,6 +21,7 @@ import ProviderIcon from "../components/ProviderIcon.jsx";
 import { providerNameWithLabel } from "../lib/analyticsFormat.js";
 import {
   CLAUDE_CODE_LIMIT_METRIC_LABELS,
+  claudeCodeChip,
   claudeCodeLimitSections,
   claudeCodeStatusLines,
   subscriptionCommitment,
@@ -457,6 +458,11 @@ export function UsageCard({ item, icon, disambiguate }) {
   const isMiniMax = config.provider === "minimax";
   const isClaudeCode = config.provider === "claude_code";
   const collector = isClaudeCode ? display?.raw?.collector : null;
+  const chip = (isClaudeCode && claudeCodeChip(collector)) || {
+    color: healthState.severity,
+    label: healthState.label,
+    status: healthState.status,
+  };
   const commitment = isClaudeCode ? subscriptionCommitment(config) : null;
   const codexSections = isCodex
     ? codexLimitSections(metrics)
@@ -513,9 +519,9 @@ export function UsageCard({ item, icon, disambiguate }) {
               </a>
             )}
             <Chip
-              className={`provider-status health-${healthState.status}`}
-              color={healthState.severity}
-              label={healthState.label}
+              className={`provider-status health-${chip.status}`}
+              color={chip.color}
+              label={chip.label}
               size="small"
             />
           </div>
@@ -527,12 +533,12 @@ export function UsageCard({ item, icon, disambiguate }) {
           sx={{ alignItems: "center" }}
         >
           <span
-            className={`health-dot health-dot-${healthState.status}`}
+            className={`health-dot health-dot-${chip.status}`}
             aria-hidden="true"
           />
           <Typography variant="caption" color="text.secondary">
             {isClaudeCode
-              ? collector?.message || "Receiving quota from Claude Code"
+              ? collector?.message || "Quota changed recently"
               : healthText(health)}
           </Typography>
         </Stack>
@@ -615,6 +621,15 @@ export function UsageCard({ item, icon, disambiguate }) {
                       sx={{ display: "block", mt: 0.75 }}
                     >
                       {section.note}
+                    </Typography>
+                  )}
+                  {section.conflict && (
+                    <Typography
+                      variant="caption"
+                      color="warning.main"
+                      sx={{ display: "block", mt: 0.75 }}
+                    >
+                      {section.conflict}
                     </Typography>
                   )}
                 </Box>

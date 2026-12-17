@@ -19,7 +19,7 @@ Claude Code ──status-line JSON──▶ callback ──▶ your existing sta
   local queue, then replaces itself with the status-line command you already had.
   It has no network access code path and never reads the collector credential.
 - The **sender** is a separate process. It delivers the queue plus a heartbeat
-  every five minutes to your dashboard only.
+  every minute to your dashboard only.
 
 Neither part reads Claude credentials, contacts Anthropic, or sends a prompt.
 The only Claude Code command ever run is `claude --version`.
@@ -33,6 +33,7 @@ The only Claude Code command ever run is `claude --version`.
   "sent_at": 1893456000,
   "last_payload_at": 1893455990,
   "invalid": false,
+  "epoch": "5f0c2d6e8b1a4c7d9e3f5a7b9c1d3e5f",
   "snapshots": [
     {
       "captured_at": 1893455990,
@@ -47,6 +48,17 @@ Everything else in the status-line input is discarded in memory: prompts,
 responses, directories, project and repository names, transcript paths, session
 IDs, account data, model and context data, and environment variables. The
 dashboard rejects payloads that contain any other field.
+
+`epoch` is a random number issued by the dashboard. It changes with **Forget
+current quota**, and readings that carry an older one are refused. It says nothing
+about your account.
+
+To recognize sessions opened before such a reset, the callback reads the name and
+start time of its parent processes from `/proc`. Both stay on the machine.
+
+Claude Code can repeat a cached percentage, and the collector can only note when
+it received it. An unchanged reading is sent again every 15 minutes, so a
+delivery time is never proof that the percentage is new.
 
 ## Install
 
@@ -66,7 +78,9 @@ dashboard's collector screen shows the same commands with your address filled in
    Certificate checks cannot be turned off. Plain `http://` is accepted for
    `localhost` only.
 
-2. Preview the settings change, then apply it. `install` asks before writing.
+2. Preview the settings change, then apply it. `install` asks before writing. The
+   preview never prints your settings or your existing status-line command, since
+   either can hold credentials.
 
    ```bash
    python3 claude_code_collector.py install --dry-run
@@ -77,9 +91,11 @@ dashboard's collector screen shows the same commands with your address filled in
 
    ```bash
    python3 claude_code_collector.py service
-   systemctl --user daemon-reload
-   systemctl --user enable --now usage-dashboard-claude-collector
    ```
+
+   This writes, enables, and starts `usage-dashboard-claude-collector.service`,
+   then checks that it keeps running. `service --print-only` shows the unit
+   instead. A unit of that name that the tool did not write is left alone.
 
    To keep it running while you are logged out, run `loginctl enable-linger`.
    Without systemd, keep `run` alive with your own supervisor, or call `send`
@@ -96,6 +112,10 @@ so the download can be deleted afterwards.
 - Only the `statusLine` entry in `settings.json` is changed, and the rest of the
   file is kept byte for byte. A backup is made first, the write is atomic, and
   the change is abandoned if the file was edited in the meantime.
+- Before the change, the installer runs the new command once with test data and
+  your shell, without running your own command.
+- The new command contains your original one. If Python, the collector, or its
+  install record goes missing or is damaged, your command runs directly.
 - If you had no status line, the collector prints nothing.
 
 Installation stops without changes when:
@@ -103,7 +123,9 @@ Installation stops without changes when:
 - managed settings in `/etc/claude-code` control the status line or hooks, or
   `disableAllHooks` is on;
 - Claude Code is too old or its version cannot be read;
-- the settings file is not plain JSON, or the status line is not a plain command.
+- the settings file is not plain JSON, or the status line is not a plain command;
+- your login shell is not `sh`, `bash`, `dash`, `zsh`, or `ksh`;
+- the test run fails, or an earlier install record is damaged.
 
 Policy that your organization delivers through the Claude admin console cannot be
 detected locally. A project's own `statusLine` overrides yours in that project;
@@ -138,6 +160,10 @@ cp claude_code_collector.py ~/.local/share/usage-dashboard-claude-collector/
 echo '{"manual": true}' > ~/.local/share/usage-dashboard-claude-collector/install.json
 ```
 
+After **Forget current quota**, the callback records again only when it finds a
+newly started process named `claude` above it. If your script runs the callback
+detached from Claude Code, readings stay ignored after a reset.
+
 Undo this by restoring your script and deleting the folder. The `uninstall` and
 `rollback` commands are only for installations made by `install`.
 
@@ -148,11 +174,11 @@ Undo this by restoring your script and deleting the folder. The `uninstall` and
 | `configure` | Store the URL and credential. Run it again after rotating. |
 | `test` | Check address, certificate, and credential |
 | `install` | Add the callback to your status line; safe to repeat |
-| `service` | Write the systemd user service |
+| `service` | Install, enable, and start the systemd user service; safe to repeat |
 | `run`, `send` | Deliver continuously, or once |
 | `status` | Show local state, queue length, and the last problem |
 | `disable`, `enable` | Pause and resume without touching Claude Code settings |
-| `uninstall` | Restore your previous status line |
+| `uninstall` | Restore your previous status line and remove the service |
 | `rollback` | Restore the whole settings file, if nothing else changed it |
 
 ## Credential
@@ -182,16 +208,23 @@ that provider.
 ## Uninstall
 
 ```bash
-systemctl --user disable --now usage-dashboard-claude-collector
 python3 claude_code_collector.py uninstall --purge
 ```
 
-This restores your earlier status line and keeps later edits to other settings.
+This restores your earlier status line, keeps later edits to other settings, and
+stops, disables, and deletes the service. It is safe to repeat. Sessions that are
+still open keep their status line.
+
 If you replaced the status line yourself after installing, it stops and reports a
-conflict; add `--keep-settings` to keep yours. `--purge` also deletes the stored
-credential, queue, and service file. Settings backups stay in
-`~/.local/share/usage-dashboard-claude-collector/` until you delete them. Then
-revoke the credential in the dashboard.
+conflict; add `--keep-settings` to keep yours.
+
+`--purge` also deletes the stored credential, the queue, and the installed copy
+of the collector, but only once the sender has stopped. If it cannot be stopped,
+for example because the systemd user session cannot be reached, the command says
+so and deletes none of them. Settings backups stay in
+`~/.local/share/usage-dashboard-claude-collector/` until you delete them; they are
+copies of your settings file, readable only by you. Then revoke the credential in
+the dashboard.
 
 If you deleted the download, use the installed copy in that folder.
 
@@ -203,6 +236,8 @@ Start with `python3 claude_code_collector.py status`.
 | --- | --- |
 | **Last CLI payload: never** | The status line has not run. Check that the folder is trusted and that no project or managed setting overrides it. |
 | A payload time, but no quota | No response yet in this session, or the account is not on Pro, Max, or Ultra |
+| **session opened before the last quota reset** | Close and reopen Claude Code |
+| **systemd user session cannot be reached** | Run it in a normal login session, not through `sudo` or `su` |
 | **rejected the collector credential** | It was rotated or revoked. Run `configure` again. |
 | **provider is disabled** | Turn **API** on for the provider in Settings |
 | **clock differs too much** | Synchronize the time on both machines |

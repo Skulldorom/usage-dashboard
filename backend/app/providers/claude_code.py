@@ -26,7 +26,7 @@ WINDOWS: dict[str, tuple[str, timedelta, timedelta]] = {
     "weekly": ("weekly", timedelta(days=7), timedelta(days=1)),
 }
 
-# The collector sends a heartbeat every five minutes.
+# The collector sends a heartbeat every minute.
 COLLECTOR_OFFLINE_AFTER = timedelta(minutes=15)
 # Age of the last *change*, not of the last callback.
 RECENT_FOR = timedelta(minutes=30)
@@ -41,17 +41,25 @@ AWAITING_DATA = "awaiting_data"
 CONNECTED = "connected"
 LAST_KNOWN = "last_known"
 STALE = "stale"
+PARTLY_STALE = "partly_stale"
 EXPIRED = "expired"
 COLLECTOR_OFFLINE = "collector_offline"
 DISCONNECTED = "disconnected"
 INVALID_DATA = "invalid_data"
+# Window statuses that are not also states. "Recently changed" is all a reading
+# can show: it is not proof that the value is current at Anthropic.
+RECENTLY_CHANGED = "recently_changed"
+UNAVAILABLE = "unavailable"
 
-# view state -> (snapshot status, health status). Only "error" raises provider
+# view state -> (snapshot status, health status). "healthy" means the collector
+# is online and no window is known to be old, not that Anthropic confirmed the
+# value. Only "error" raises provider
 # failure notifications in clients, and none of these is a polling failure.
 _STATE_STATUS = {
     CONNECTED: ("healthy", "healthy"),
     LAST_KNOWN: ("healthy", "healthy"),
     STALE: ("stale", "stale"),
+    PARTLY_STALE: ("partly stale", "stale"),
     EXPIRED: ("expired", "stale"),
     COLLECTOR_OFFLINE: ("offline", "stale"),
     INVALID_DATA: ("invalid data", "error"),
@@ -64,6 +72,7 @@ _STATE_MESSAGE = {
     CONNECTED: None,
     LAST_KNOWN: "Last known usage",
     STALE: "Stale: no quota change reported recently",
+    PARTLY_STALE: None,  # names the affected window
     EXPIRED: "Quota window reset; waiting for new data from Claude Code",
     COLLECTOR_OFFLINE: "Collector offline",
     INVALID_DATA: "The collector reported quota data that could not be used",
@@ -71,6 +80,9 @@ _STATE_MESSAGE = {
     AWAITING_DATA: "Collector connected; waiting for the first Claude Code quota snapshot",
     AWAITING_COLLECTOR: "Waiting for the collector to connect",
 }
+
+
+_CONFLICT_MESSAGE = "Conflicting readings; showing the highest"
 
 
 def as_utc(value: datetime | None) -> datetime | None:
@@ -108,60 +120,60 @@ def validate_window(name: str, window: dict[str, Any], captured_at: float) -> tu
 def merge_window(current: dict | None, used: float, resets_at: int, captured_at: float) -> tuple[dict | None, str]:
     """Merge one valid reading, returning ``(state, outcome)``.
 
-    Concurrent CLI sessions each hold their own cached reading, so arrival order
-    proves nothing. The window's own identity does: a later reset is a newer
-    window, and within one window consumption only grows. Anything else may be an
-    old cache and is ignored, which means a downward correction by Anthropic is
-    not shown until the next window.
+    Concurrent CLI sessions each hold their own cached reading, so neither
+    arrival nor capture order proves which value is right. A later reset is
+    treated as a newer window; within one window the highest reading is kept.
+    A lower or older reading captured *after* the kept one is either such a
+    cache or a downward correction. That cannot be told apart, so it is stored
+    as a conflict and shown as uncertainty instead of being accepted or hidden.
     """
     if current is not None:
         shift = resets_at - current["resets_at"]
-        if shift < -SAME_WINDOW_SECONDS:
-            return current, "older"
-        if shift <= SAME_WINDOW_SECONDS:
-            if used < current["used"]:
+        same_window = abs(shift) <= SAME_WINDOW_SECONDS
+        if same_window and used == current["used"]:
+            return current, "unchanged"
+        if shift < -SAME_WINDOW_SECONDS or (same_window and used < current["used"]):
+            if captured_at <= current["changed_at"]:
                 return current, "older"
-            if used == current["used"]:
-                return current, "unchanged"
-            changed_at = max(captured_at, current["changed_at"])
-            return {**current, "used": used, "changed_at": changed_at, "confirmed_at": changed_at}, "advanced"
-        captured_at = max(captured_at, current["changed_at"])
+            conflict = {"used": used, "resets_at": resets_at, "reported_at": captured_at}
+            return {**current, "conflict": conflict}, "conflict"
+        changed_at = max(captured_at, current["changed_at"])
+        if same_window:
+            return {**current, "used": used, "changed_at": changed_at, "conflict": None}, "advanced"
+        captured_at = changed_at
     return {
         "used": used,
         "resets_at": resets_at,
         "changed_at": captured_at,
-        "confirmed_at": captured_at,
         "recorded": None,
+        "conflict": None,
     }, "new_window"
 
 
 def merge_reading(
     windows: dict[str, dict], reading: dict[str, tuple[float, int]], captured_at: float
 ) -> tuple[dict[str, dict], dict[str, str], list[str]]:
-    """Merge one status-line reading.
+    """Merge one status-line reading, each window strictly on its own.
 
     Returns ``(windows, outcomes, record)`` where ``record`` lists the windows
     whose movement is large enough to become a history point. Windows absent
-    from ``reading`` are left untouched.
+    from ``reading`` are left untouched, and a change in one window says nothing
+    about the age of the other: Claude Code does not document that both are
+    refreshed together.
     """
     merged = dict(windows)
     outcomes: dict[str, str] = {}
     for name, (used, resets_at) in reading.items():
         merged[name], outcomes[name] = merge_window(merged.get(name), used, resets_at, captured_at)
-    changed = [name for name, outcome in outcomes.items() if outcome in {"new_window", "advanced"}]
-    if changed:
-        # One window moving proves a new upstream response, which also confirms
-        # an unchanged sibling reported alongside it.
-        for name, outcome in outcomes.items():
-            if outcome == "unchanged":
-                confirmed = max(captured_at, merged[name]["confirmed_at"])
-                merged[name] = {**merged[name], "confirmed_at": confirmed}
     record = [
         name
-        for name in changed
-        if merged[name]["recorded"] is None
-        or merged[name]["used"] >= 100
-        or merged[name]["used"] - merged[name]["recorded"] >= HISTORY_STEP_PERCENT
+        for name, outcome in outcomes.items()
+        if outcome in {"new_window", "advanced"}
+        and (
+            merged[name]["recorded"] is None
+            or merged[name]["used"] >= 100
+            or merged[name]["used"] - merged[name]["recorded"] >= HISTORY_STEP_PERCENT
+        )
     ]
     for name in record:
         merged[name] = {**merged[name], "recorded": merged[name]["used"]}
@@ -196,22 +208,52 @@ def window_summary(windows: dict[str, dict], at: datetime) -> str:
 
 def _window_view(window: dict | None, now: datetime) -> dict[str, Any]:
     if window is None:
-        return {"status": "unavailable", "resets_at": None, "last_used_percent": None, "last_changed_at": None}
-    age = now.timestamp() - window["confirmed_at"]
+        return {
+            "status": UNAVAILABLE,
+            "resets_at": None,
+            "last_used_percent": None,
+            "last_changed_at": None,
+            "conflict": None,
+        }
+    age = now.timestamp() - window["changed_at"]
+    conflict = window.get("conflict")
     if window["resets_at"] <= now.timestamp():
-        status = EXPIRED
+        status, conflict = EXPIRED, None
     elif age > STALE_AFTER.total_seconds():
         status = STALE
     elif age > RECENT_FOR.total_seconds():
         status = LAST_KNOWN
     else:
-        status = "recent"
+        status = RECENTLY_CHANGED
     return {
         "status": status,
         "resets_at": _iso(_epoch(window["resets_at"])),
         "last_used_percent": window["used"],
         "last_changed_at": _iso(_epoch(window["changed_at"])),
+        "conflict": {"used_percent": conflict["used"], "reported_at": _iso(_epoch(conflict["reported_at"]))}
+        if conflict
+        else None,
     }
+
+
+_WINDOW_PHRASE = {STALE: "has not changed for hours", EXPIRED: "has reset"}
+
+
+def _quota_message(state: str, views: dict[str, dict], reset_at: datetime | None) -> str | None:
+    message = _STATE_MESSAGE[state]
+    if state == PARTLY_STALE:
+        parts = [
+            f"{WINDOWS[name][0]} quota {_WINDOW_PHRASE[view['status']]}"
+            for name, view in views.items()
+            if view["status"] in _WINDOW_PHRASE
+        ]
+        message = "; ".join(parts)
+        message = message[0].upper() + message[1:]
+    elif state == AWAITING_DATA and reset_at is not None:
+        message = "Quota was cleared; start a new Claude Code session to report it again"
+    if any(view["conflict"] for view in views.values()):
+        message = f"{message}. {_CONFLICT_MESSAGE}" if message else _CONFLICT_MESSAGE
+    return message
 
 
 def collector_view(collector: Any | None, now: datetime | None = None) -> dict[str, Any]:
@@ -219,6 +261,7 @@ def collector_view(collector: Any | None, now: datetime | None = None) -> dict[s
     now = now or datetime.now(UTC)
     windows = dict(getattr(collector, "windows", None) or {})
     heartbeat = as_utc(getattr(collector, "last_heartbeat_at", None))
+    reset_at = as_utc(getattr(collector, "quota_reset_at", None))
     has_token = bool(getattr(collector, "token_hash", None))
 
     if not has_token:
@@ -231,16 +274,18 @@ def collector_view(collector: Any | None, now: datetime | None = None) -> dict[s
         connection = "connected"
 
     window_views = {name: _window_view(windows.get(name), now) for name in WINDOWS}
-    known = {view["status"] for view in window_views.values()} - {"unavailable"}
+    known = {view["status"] for view in window_views.values()} - {UNAVAILABLE}
     error = getattr(collector, "last_error", None)
 
     if not known:
         quota = "invalid" if error else "awaiting"
-    elif known == {EXPIRED}:
-        quota = EXPIRED
+    elif len(known) == 1:
+        (quota,) = known
+    elif known & {STALE, EXPIRED}:
+        # One window must not make the other look better or worse than it is.
+        quota = PARTLY_STALE
     else:
-        # The freshest open window decides: both arrive in the same response.
-        quota = next(status for status in ("recent", LAST_KNOWN, STALE) if status in known)
+        quota = LAST_KNOWN
 
     if connection == "revoked":
         state = DISCONNECTED
@@ -248,23 +293,21 @@ def collector_view(collector: Any | None, now: datetime | None = None) -> dict[s
         state = AWAITING_COLLECTOR
     elif connection == "offline":
         state = COLLECTOR_OFFLINE
-    elif quota == "invalid":
-        state = INVALID_DATA
-    elif quota == "awaiting":
-        state = AWAITING_DATA
     else:
-        state = {EXPIRED: EXPIRED, STALE: STALE, LAST_KNOWN: LAST_KNOWN, "recent": CONNECTED}[quota]
+        state = {"invalid": INVALID_DATA, "awaiting": AWAITING_DATA, RECENTLY_CHANGED: CONNECTED}.get(quota, quota)
 
     return {
         "state": state,
-        "message": _STATE_MESSAGE[state],
+        "message": _quota_message(state, window_views, reset_at),
         "connection": connection,
         "quota": quota,
+        "uncertain": any(view["conflict"] for view in window_views.values()),
         "windows": window_views,
         "last_heartbeat_at": _iso(heartbeat),
         "last_delivery_at": _iso(getattr(collector, "last_delivery_at", None)),
         "last_payload_at": _iso(getattr(collector, "last_payload_at", None)),
         "last_changed_at": _iso(getattr(collector, "last_changed_at", None)),
+        "quota_reset_at": _iso(reset_at),
         # Claude Code does not supply when Anthropic measured the value.
         "upstream_observed_at": None,
         "last_error": error,
@@ -331,6 +374,7 @@ class ClaudeCodeAdapter(ProviderAdapter):
                 overview=name == "weekly",
                 deltas=False,
                 expires_at_reset=True,
+                stale_after_hours=STALE_AFTER.total_seconds() / 3600,
             )
             for name, window in (("five_hour", "5h"), ("weekly", "week"))
         },
@@ -351,9 +395,11 @@ class ClaudeCodeAdapter(ProviderAdapter):
         now = now or datetime.now(UTC)
         view = collector_view(collector, now)
         windows = dict(getattr(collector, "windows", None) or {})
+        status = _STATE_STATUS[view["state"]][0]
         summary = " - ".join(part for part in (view["message"], window_summary(windows, now)) if part)
         return ProviderUsage(
-            status=_STATE_STATUS[view["state"]][0],
+            # A conflict never changes the numbers, so it cannot clear an alert.
+            status="uncertain" if view["uncertain"] and status == "healthy" else status,
             summary=summary or "Claude Code quota received",
             metrics=window_metrics(windows, now),
             raw={"collector": view},

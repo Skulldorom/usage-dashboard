@@ -29,8 +29,9 @@ origin and never trusts a URL supplied in the message body.
 The extension needs no extra permission or token scope for
 [Claude Code](/providers/claude-code). It receives the same `/usage` data as any
 provider, including a status such as `stale`, `offline`, or `disconnected`.
-Extension versions without dedicated Claude Code support show the 5-hour
-remaining percentage as the single main metric, or the weekly one when the
+Versions with Claude Code support show both windows, each with its own note when
+it is stale, uncertain, reset, or not reported. Versions 1.2.5 and earlier show
+only one metric: the 5-hour remaining percentage, or the weekly one when the
 5-hour window is unavailable. The collector credential is never part of this data.
 
 ## Overriding extension IDs (dev/testing)

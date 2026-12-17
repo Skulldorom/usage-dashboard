@@ -59,9 +59,10 @@ The `list` array contains one flat object per enabled provider config:
 - `value` → right side (prefers remaining credits/usage, then percent-used, then
   summary fallback)
 
-Claude Code rows read like `Session/5h 76.5% • Weekly 59%`, with a note such as
-`(stale)`, `(collector offline)`, or `(disconnected)` when the values are not
-current. A window that is missing or has reset is left out. When neither is
+Claude Code rows read like `Session/5h 76.5% • Weekly 59% (stale)`. Each window
+has its own note: `(last known)`, `(stale)`, or `(uncertain)`. A window that is
+over reads `reset`, and a missing one is left out. `(collector offline)` or
+`(disconnected)` at the end applies to the whole row. When neither window is
 available, the row shows the status text instead of a percentage.
 
 The existing scalar fields (`summary`, `configured_providers`,

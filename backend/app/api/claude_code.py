@@ -14,7 +14,7 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import asdict
 from datetime import UTC, datetime
-from secrets import token_urlsafe
+from secrets import token_hex, token_urlsafe
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -81,6 +81,8 @@ class _Payload(_Strict):
     protocol: Literal[1]
     collector_version: str = Field(pattern=r"^[0-9]{1,4}(\.[0-9]{1,4}){1,3}$")
     sent_at: Epoch
+    # Quota epoch all snapshots were captured under; null before first contact.
+    epoch: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     last_payload_at: Epoch | None = None
     # True while the newest CLI payload carried quota fields the collector
     # could not validate, so schema drift is visible without sending raw input.
@@ -94,6 +96,12 @@ class IngestResult(BaseModel):
     unchanged: int = 0
     ignored: int = 0
     rejected: int = 0
+    conflicting: int = 0
+    discarded: int = 0
+    # The collector labels new readings with ``epoch``. The age, not a time,
+    # tells it when the last reset was, so the two clocks are never compared.
+    epoch: str
+    reset_age_seconds: float | None = None
 
 
 class CollectorRead(BaseModel):
@@ -187,6 +195,10 @@ async def _locked_collector(session: AsyncSession, token_hash: str) -> tuple[Pro
     return config, collector
 
 
+def _start_epoch(collector: ClaudeCodeCollector) -> None:
+    collector.quota_epoch = token_hex(16)
+
+
 def _latest(current: datetime | None, candidate: float | None) -> datetime | None:
     current = as_utc(current)
     if candidate is None:
@@ -196,15 +208,17 @@ def _latest(current: datetime | None, candidate: float | None) -> datetime | Non
 
 
 def _record_history(session: AsyncSession, config: ProviderConfig, windows: dict[str, dict], record: list[str]) -> None:
-    observed = datetime.fromtimestamp(max(windows[name]["changed_at"] for name in record), UTC)
-    metrics = [asdict(metric) for metric in window_metrics(windows, observed)]
+    # Only windows that moved: adding the other would date it as freshly seen.
+    moved = {name: windows[name] for name in record}
+    observed = datetime.fromtimestamp(max(window["changed_at"] for window in moved.values()), UTC)
+    metrics = [asdict(metric) for metric in window_metrics(moved, observed)]
     session.add(
         UsageSnapshot(
             provider_config_id=config.id,
             provider=config.provider,
             config_revision=config.usage_revision,
             status="healthy",
-            summary=window_summary(windows, observed),
+            summary=window_summary(moved, observed),
             metrics=metrics,
             raw={},
             checked_at=observed,
@@ -217,12 +231,12 @@ def _record_history(session: AsyncSession, config: ProviderConfig, windows: dict
                 provider=config.provider,
                 config_revision=config.usage_revision,
                 metric=f"{name}_used_percent",
-                value=windows[name]["used"],
+                value=moved[name]["used"],
                 unit="%",
                 kind="point",
                 source="snapshot",
-                observed_at=observed,
-                reset_at=datetime.fromtimestamp(windows[name]["resets_at"], UTC),
+                observed_at=datetime.fromtimestamp(moved[name]["changed_at"], UTC),
+                reset_at=datetime.fromtimestamp(moved[name]["resets_at"], UTC),
             )
         )
 
@@ -256,7 +270,22 @@ async def ingest_claude_code(
         await session.commit()
         raise HTTPException(status_code=422, detail=problem)
 
-    result = IngestResult()
+    if collector.quota_epoch is None:
+        _start_epoch(collector)
+    reset_at = as_utc(collector.quota_reset_at)
+    result = IngestResult(
+        epoch=collector.quota_epoch,
+        reset_age_seconds=max((now - reset_at).total_seconds(), 0.0) if reset_at else None,
+    )
+    collector.collector_version = payload.collector_version
+    collector.last_heartbeat_at = now
+    if payload.epoch != collector.quota_epoch:
+        # Captured before the last reset, or by a collector that has not heard of
+        # it yet. Nothing in this request describes the current quota.
+        result.discarded = len(payload.snapshots)
+        await session.commit()
+        return result
+
     windows = dict(collector.windows or {})
     invalid = False
     usable = False
@@ -286,14 +315,14 @@ async def ingest_claude_code(
                 collector.last_changed_at = _latest(collector.last_changed_at, captured)
             elif outcome == "unchanged":
                 result.unchanged += 1
+            elif outcome == "conflict":
+                result.conflicting += 1
             else:
                 result.ignored += 1
         if record:
             _record_history(session, config, windows, record)
 
     collector.windows = windows
-    collector.collector_version = payload.collector_version
-    collector.last_heartbeat_at = now
     if payload.last_payload_at is not None:
         collector.last_payload_at = _latest(collector.last_payload_at, min(payload.last_payload_at, now.timestamp()))
     if usable:
@@ -342,6 +371,7 @@ async def issue_collector_token(config_id: int, response: Response, session: Asy
     _, collector = await _claude_config(session, config_id)
     if collector is None:
         collector = ClaudeCodeCollector(provider_config_id=config_id, windows={})
+        _start_epoch(collector)
         session.add(collector)
     token = f"{TOKEN_PREFIX}{token_urlsafe(32)}"
     collector.token_hash = _hash(token)
@@ -377,10 +407,14 @@ async def revoke_collector_token(config_id: int, session: AsyncSession = Depends
 async def reset_collector_state(config_id: int, session: AsyncSession = Depends(get_session)):
     """Forget the merged quota, for example after switching Claude account or plan.
 
-    Earlier history is kept under its own usage revision.
+    The config row lock orders this against deliveries: one that commits first
+    is cleared here and stays in the old revision; one that comes later carries
+    the old epoch and is discarded. Earlier history keeps its usage revision.
     """
     config, collector = await _claude_config(session, config_id)
     if collector is not None:
+        _start_epoch(collector)
+        collector.quota_reset_at = datetime.now(UTC)
         collector.windows = {}
         collector.last_changed_at = collector.last_delivery_at = None
         collector.last_error = collector.last_error_at = None

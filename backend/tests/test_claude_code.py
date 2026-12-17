@@ -105,7 +105,16 @@ def payload(*snapshots, **fields):
     }
 
 
+async def current_epoch(token):
+    async for session in app.dependency_overrides[get_session]():
+        query = select(ClaudeCodeCollector.quota_epoch).where(ClaudeCodeCollector.token_hash == ingest_api._hash(token))
+        return await session.scalar(query)
+
+
 async def send(client, token, body):
+    """Deliver like a collector that knows the current epoch, unless one is given."""
+    if isinstance(body, dict) and "epoch" not in body:
+        body = {**body, "epoch": await current_epoch(token)}
     content = body if isinstance(body, (bytes, str)) else json.dumps(body)
     return await client.post(INGEST, content=content, headers={"Authorization": f"Bearer {token}"})
 
@@ -187,7 +196,17 @@ async def test_valid_delivery_reaches_every_surface(client, db):
     body = payload(snapshot(window(23.5), window(41, 3 * 24 * HOUR)), last_payload_at=int(time.time()))
     response = await send(client, token, body)
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "changed": 2, "unchanged": 0, "ignored": 0, "rejected": 0}
+    assert response.json() == {
+        "status": "ok",
+        "changed": 2,
+        "unchanged": 0,
+        "ignored": 0,
+        "rejected": 0,
+        "conflicting": 0,
+        "discarded": 0,
+        "epoch": await current_epoch(token),
+        "reset_age_seconds": None,
+    }
 
     row = await usage(client, config_id)
     values = metrics_of(row)
@@ -308,7 +327,7 @@ async def test_duplicates_and_out_of_order_never_roll_back(client, db):
     rows = await count(db, UsageObservation), await count(db, UsageSnapshot)
     again = await send(client, token, payload(snapshot(newer)))
     assert again.json()["unchanged"] == 1
-    late = await send(client, token, payload(snapshot(older)))
+    late = await send(client, token, payload(snapshot(older, age=5)))
     assert late.json()["ignored"] == 1
     previous_window = await send(client, token, payload(snapshot(window(99, 2 * HOUR - 5 * HOUR), age=4 * HOUR)))
     assert previous_window.json()["ignored"] == 1
@@ -512,8 +531,10 @@ async def test_expired_window_is_withdrawn_everywhere_not_shown_as_full(client, 
     assert row["alert_state"] == "normal"
     overview = (await client.get("/api/v1/analytics/overview")).json()
     entry = next(item for item in overview["providers"] if item["config_id"] == config_id)
-    text = json.dumps(entry)
-    assert '"five_hour_used_percent"' not in json.dumps(entry.get("quota_windows", [])), text
+    expired = next(item for item in entry["quota_windows"] if item["metric"] == "five_hour_used_percent")
+    assert expired["is_expired"] is True
+    assert (expired["used_pct"], expired["remaining_pct"], expired["reset_at"]) == (None, None, None)
+    assert "Session/5h reset • Weekly 80%" in (await client.get("/api/v1/homepage")).text
 
 
 @pytest.mark.asyncio
@@ -584,24 +605,186 @@ async def test_percentages_never_become_money(client):
 # --- pure merge rules ---------------------------------------------------------------
 
 
-def test_merge_confirms_an_unchanged_sibling_only_with_real_movement():
-    windows, _, _ = claude_code.merge_reading({}, {"five_hour": (10, 5000), "weekly": (20, 90000)}, 1000)
-    repeated, _, record = claude_code.merge_reading(windows, {"five_hour": (10, 5000), "weekly": (20, 90000)}, 1500)
+def test_windows_never_vouch_for_each_other():
+    both = {"five_hour": (10, 5000), "weekly": (20, 90000)}
+    windows, _, _ = claude_code.merge_reading({}, both, 1000)
+    repeated, _, record = claude_code.merge_reading(windows, both, 1500)
     assert repeated == windows and record == []
-    moved, outcomes, _ = claude_code.merge_reading(windows, {"five_hour": (11, 5000), "weekly": (20, 90000)}, 1600)
-    assert outcomes == {"five_hour": "advanced", "weekly": "unchanged"}
-    assert moved["weekly"]["changed_at"] == 1000 and moved["weekly"]["confirmed_at"] == 1600
+    for moving, still, change in (("five_hour", "weekly", (11, 5000)), ("weekly", "five_hour", (21, 90000))):
+        moved, outcomes, record = claude_code.merge_reading(windows, {**both, moving: change}, 1600)
+        assert outcomes == {moving: "advanced", still: "unchanged"}
+        assert record == [moving]
+        assert moved[moving]["changed_at"] == 1600
+        assert moved[still] == windows[still]
+
+
+def test_lower_and_older_readings_are_conflicts_only_when_captured_later():
+    start, _ = claude_code.merge_window(None, 40, 90000, 1000)
+    for used, resets_at in ((30, 90000), (99, 80000)):
+        for captured in (999, 1000):  # same second: order unknown, nothing is claimed
+            assert claude_code.merge_window(start, used, resets_at, captured) == (start, "older")
+        state, outcome = claude_code.merge_window(start, used, resets_at, 1001)
+        assert outcome == "conflict"
+        assert (state["used"], state["changed_at"], state["conflict"]["used"]) == (40, 1000, used)
+    same, outcome = claude_code.merge_window(state, 40, 90000, 1100)
+    assert outcome == "unchanged" and same["conflict"]  # repeating the maximum settles nothing
+    assert claude_code.merge_window(state, 41, 90000, 1200)[0]["conflict"] is None
+    assert claude_code.merge_window(state, 1, 190000, 1200)[0]["conflict"] is None
+
+
+def view_of(now, **windows):
+    """Windows given as ``name=(hours since change, hours until reset)``."""
+    state = {
+        name: {
+            "used": 5,
+            "resets_at": now.timestamp() + resets_in * HOUR,
+            "changed_at": (now - timedelta(hours=age)).timestamp(),
+        }
+        for name, (age, resets_in) in windows.items()
+    }
+    return claude_code.collector_view(SimpleNamespace(token_hash="x", last_heartbeat_at=now, windows=state), now)
 
 
 def test_freshness_states_by_age():
     now = datetime(2030, 1, 1, tzinfo=UTC)
+    states = [view_of(now, weekly=value)["state"] for value in ((0.1, 1), (1, 1), (7, 1), (7, -1))]
+    assert states == ["connected", "last_known", "stale", "expired"]
 
-    def state(age_hours, resets_in=1):
-        changed = (now - timedelta(hours=age_hours)).timestamp()
-        reading = {"used": 5, "resets_at": now.timestamp() + resets_in * HOUR, "changed_at": changed}
-        collector = SimpleNamespace(
-            token_hash="x", last_heartbeat_at=now, windows={"weekly": {**reading, "confirmed_at": changed}}
-        )
-        return claude_code.collector_view(collector, now)["state"]
 
-    assert [state(0.1), state(1), state(7), state(7, -1)] == ["connected", "last_known", "stale", "expired"]
+def test_a_fresh_window_does_not_hide_an_old_one():
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+    view = view_of(now, five_hour=(0.1, 3), weekly=(8, 90))
+    assert view["state"] == "partly_stale"
+    assert view["message"] == "Weekly quota has not changed for hours"
+    assert [window["status"] for window in view["windows"].values()] == ["recently_changed", "stale"]
+    assert claude_code.health_for_view(view, now)["status"] == "stale"
+
+    view = view_of(now, five_hour=(5, -1), weekly=(0.1, 90))
+    assert (view["state"], view["message"]) == ("partly_stale", "5-hour quota has reset")
+    assert view_of(now, five_hour=(0.1, 3), weekly=(1, 90))["state"] == "last_known"
+
+
+# --- audit: quota epoch, independent windows, conflicts -----------------------------
+
+
+@pytest.mark.asyncio
+async def test_queued_pre_reset_readings_never_enter_the_new_revision(client, db):
+    config_id, token = await connect(client)
+    old_epoch = await current_epoch(token)
+    await send(client, token, payload(snapshot(window(90))))
+    assert (await client.post(f"/api/v1/configs/{config_id}/collector/reset")).status_code == 200
+
+    # Delayed, same-second, and "future" captures: no clock can make them pass.
+    for age in (3600, 0, -1):
+        response = await send(client, token, {**payload(snapshot(window(91), age=age)), "epoch": old_epoch})
+        result = response.json()
+        assert (response.status_code, result["discarded"], result["changed"]) == (200, 1, 0)
+        assert result["epoch"] != old_epoch and result["reset_age_seconds"] >= 0
+    unaware = await send(client, token, {**payload(snapshot(window(91))), "epoch": None})
+    assert unaware.json()["discarded"] == 1
+
+    row = await usage(client, config_id)
+    assert metrics_of(row) == {}
+    assert "start a new Claude Code session" in row["latest"]["summary"]
+    async with db() as session:
+        points = (await session.execute(select(UsageObservation))).scalars().all()
+    assert [(point.value, point.config_revision) for point in points] == [(90, 1)]
+
+
+@pytest.mark.asyncio
+async def test_epoch_is_persistent_and_changes_only_on_reset(client, db):
+    config_id, token = await connect(client)
+    first = await current_epoch(token)
+    token = await issue(client, config_id)  # rotation keeps the same account's queue valid
+    await client.delete(f"/api/v1/configs/{config_id}/collector/token")
+    token = await issue(client, config_id)
+    assert await current_epoch(token) == first
+    await client.post(f"/api/v1/configs/{config_id}/collector/reset")
+    second = await current_epoch(token)
+    await client.post(f"/api/v1/configs/{config_id}/collector/reset")
+    assert len({first, second, await current_epoch(token)}) == 3
+    async with db() as session:  # a fresh session stands for a restarted backend
+        assert (await session.get(ClaudeCodeCollector, config_id)).quota_reset_at is not None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_reset_and_ingestion_keep_revisions_apart(client, db):
+    config_id, token = await connect(client)
+    old_epoch = await current_epoch(token)
+    resets = window(0)["resets_at"]
+
+    async def deliver(used):
+        reading = snapshot({"used_percentage": used, "resets_at": resets})
+        return await send(client, token, {**payload(reading), "epoch": old_epoch})
+
+    async def reset():
+        return await client.post(f"/api/v1/configs/{config_id}/collector/reset")
+
+    results = await asyncio.gather(
+        *(deliver(used) for used in range(1, 8)), reset(), *(deliver(u) for u in range(8, 15))
+    )
+    assert {response.status_code for response in results} == {200}
+    # Whatever the order was, nothing from the old epoch survived the reset.
+    assert metrics_of(await usage(client, config_id)) == {}
+    async with db() as session:
+        revisions = set((await session.execute(select(UsageObservation.config_revision))).scalars())
+        assert (await session.get(ProviderConfig, config_id)).usage_revision == 2
+    assert revisions <= {1}
+
+
+@pytest.mark.asyncio
+async def test_stale_weekly_quota_is_visible_on_every_surface(client, db):
+    rules = [{"metric": "weekly_used_percent", "warning": 75}]
+    config_id, token = await connect(client, alert_thresholds=rules)
+    weekly = window(80, 90 * HOUR)
+    await send(client, token, payload(snapshot(week=weekly, age=8 * HOUR)))
+    await send(client, token, payload(snapshot(window(12), weekly)))
+
+    row = await usage(client, config_id)
+    assert row["latest"]["status"] == "partly stale"
+    assert row["health"]["status"] == "stale"
+    assert "Weekly quota has not changed for hours" in row["latest"]["summary"]
+    assert row["alert_state"] == "warning"  # old but still open: neither cleared nor hidden
+    (entry,) = (await client.get("/api/v1/homepage")).json()["list"]
+    assert entry["value"] == "Session/5h 88% • Weekly 20% (stale)"
+
+    overview = (await client.get("/api/v1/analytics/overview")).json()
+    windows = {item["metric"]: item for item in overview["providers"][0]["quota_windows"]}
+    assert windows["weekly_used_percent"]["is_stale"] is True
+    assert "is_stale" not in windows["five_hour_used_percent"]
+    async with db() as session:
+        history = (await session.execute(select(UsageSnapshot).order_by(UsageSnapshot.id))).scalars().all()
+    # Each history row holds only the window that moved at that time.
+    assert [{metric["label"].rsplit("_", 2)[0] for metric in item.metrics} for item in history] == [
+        {"weekly"},
+        {"five_hour"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_downward_correction_is_shown_as_uncertain(client, db):
+    rules = [{"metric": "five_hour_used_percent", "warning": 75}]
+    config_id, token = await connect(client, alert_thresholds=rules)
+    high = window(80)
+    low = {**high, "used_percentage": 10}
+    await send(client, token, payload(snapshot(high, age=60)))
+    history = await count(db, UsageObservation)
+    for _ in range(2):
+        assert (await send(client, token, payload(snapshot(low)))).json()["conflicting"] == 1
+
+    row = await usage(client, config_id)
+    view = row["latest"]["raw"]["collector"]
+    assert metrics_of(row)["five_hour_used_percent"] == 80
+    assert (row["latest"]["status"], view["uncertain"]) == ("uncertain", True)
+    assert view["windows"]["five_hour"]["conflict"]["used_percent"] == 10
+    assert "Conflicting readings" in row["latest"]["summary"]
+    assert row["alert_state"] == "warning"  # no false recovery, and no new history to alert on
+    assert await count(db, UsageObservation) == history
+    assert "(uncertain)" in (await client.get("/api/v1/homepage")).text
+
+    # Manual resynchronization accepts the lower value from a new session.
+    await client.post(f"/api/v1/configs/{config_id}/collector/reset")
+    await send(client, token, payload(snapshot(low)))
+    row = await usage(client, config_id)
+    assert metrics_of(row)["five_hour_used_percent"] == 10
+    assert (row["latest"]["status"], row["alert_state"]) == ("healthy", "normal")

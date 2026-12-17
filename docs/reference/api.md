@@ -40,14 +40,22 @@ OAuth, and API-token management require an admin session.
 
 The [payload](/configuration/claude-code-collector#exactly-what-is-sent) is
 strict: unknown fields are rejected. The response counts `changed`, `unchanged`,
-`ignored` (older than what is stored), and `rejected` (invalid) windows. Errors
+`ignored` (older than what is stored), `conflicting` (lower than what is stored,
+but captured later), `discarded` (from before the last reset), and `rejected`
+(invalid) windows. It also returns the current `epoch` and `reset_age_seconds`.
+Readings without the current `epoch` are discarded; the heartbeat still counts.
+Send an empty `snapshots` list first to learn it. Errors
 are `401`, `403` (provider disabled), `413`, `422` (`invalid_payload` or
 `clock_skew`), and `429`.
 
 For `claude_code`, `GET /usage` returns a snapshot derived at read time: its `id`
-is `0`, its `status` is one of `healthy`, `stale`, `expired`, `offline`,
-`disconnected`, `waiting`, or `invalid data`, and `raw.collector` holds the
-per-window state. A window that is missing or has reset has no metrics.
+is `0`, its `status` is one of `healthy`, `uncertain`, `partly stale`, `stale`,
+`expired`, `offline`, `disconnected`, `waiting`, or `invalid data`, and
+`raw.collector.windows` holds each window's own `status` (`recently_changed`,
+`last_known`, `stale`, `expired`, or `unavailable`), `last_changed_at`, and
+`conflict`. `healthy` means that the collector is online and no window is known to
+be old, not that Anthropic confirmed the value. A window that is missing or has
+reset has no metrics.
 `POST /configs/{id}/poll` returns the same snapshot without contacting Anthropic.
 
 ## Analytics

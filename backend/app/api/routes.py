@@ -367,10 +367,6 @@ def _homepage_usage_text(metrics: list[dict], summary: str | None, provider: str
             ("Session/5h", "five_hour_remaining_percent"),
             ("Weekly", "weekly_remaining_percent"),
         ),
-        "claude_code": (
-            ("Session/5h", "five_hour_remaining_percent"),
-            ("Weekly", "weekly_remaining_percent"),
-        ),
     }.get(provider, ())
     window_parts = [
         f"{title} {_format_homepage_number(labeled_metrics[metric_name].get('value'))}%"
@@ -453,19 +449,37 @@ def _homepage_provider_rows(rows: list[dict]) -> list[HomepageProviderRow]:
 
 
 _CLAUDE_CODE_HOMEPAGE_NOTES = {
-    claude_code.LAST_KNOWN: "last known",
-    claude_code.STALE: "stale",
     claude_code.COLLECTOR_OFFLINE: "collector offline",
     claude_code.DISCONNECTED: "disconnected",
+}
+_CLAUDE_CODE_HOMEPAGE_WINDOWS = {"five_hour": "Session/5h", "weekly": "Weekly"}
+_CLAUDE_CODE_HOMEPAGE_WINDOW_NOTES = {
+    claude_code.LAST_KNOWN: "last known",
+    claude_code.STALE: "stale",
+    claude_code.EXPIRED: "reset",
 }
 
 
 def _claude_code_homepage_text(snapshot: UsageSnapshot) -> str:
-    """Quota text that never passes off old or missing data as current."""
+    """Quota text that qualifies each window on its own."""
     if not snapshot.metrics:
         return snapshot.summary
-    note = _CLAUDE_CODE_HOMEPAGE_NOTES.get(snapshot.raw["collector"]["state"])
-    text = _homepage_usage_text(snapshot.metrics, snapshot.summary, claude_code.PROVIDER_ID)
+    view = snapshot.raw["collector"]
+    values = {metric["label"]: metric["value"] for metric in snapshot.metrics}
+    parts = []
+    for name, title in _CLAUDE_CODE_HOMEPAGE_WINDOWS.items():
+        window = view["windows"][name]
+        remaining = values.get(f"{name}_remaining_percent")
+        window_note = _CLAUDE_CODE_HOMEPAGE_WINDOW_NOTES.get(window["status"])
+        if remaining is None:
+            if window_note:
+                parts.append(f"{title} {window_note}")
+            continue
+        notes = [item for item in (window_note, "uncertain" if window["conflict"] else None) if item]
+        suffix = f" ({', '.join(notes)})" if notes else ""
+        parts.append(f"{title} {_format_homepage_number(remaining)}%{suffix}")
+    text = " • ".join(parts)
+    note = _CLAUDE_CODE_HOMEPAGE_NOTES.get(view["state"])
     return f"{text} ({note})" if note else text
 
 
