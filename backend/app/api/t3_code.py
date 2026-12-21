@@ -517,6 +517,16 @@ async def bind_account(connection_id: int, payload: BindingCreate, session: Asyn
                 "different_account",
                 "This provider has a direct login for another workspace. Import the account as a new provider.",
             )
+        existing = await session.get(T3Binding, config.id, populate_existing=True)
+        if (
+            existing is not None
+            and existing.account_key != account.account_key
+            and not payload.confirm_separate_account
+        ):
+            raise _conflict(
+                "confirm_account_switch",
+                "Confirm the account change for this provider. Earlier usage history will remain separate.",
+            )
         # The direct credential stays encrypted and unused, for switching back.
         config.source = SOURCE
         config.usage_revision = (config.usage_revision or 1) + 1

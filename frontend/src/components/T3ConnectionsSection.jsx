@@ -155,7 +155,7 @@ export function ImportDialog({ connection, account, configs, measured = new Set(
   const [named, setNamed] = useState([])
   const candidates = importTargets(configs, account, connection, measured, named)
   const [target, setTarget] = useState(account.config_id || connection.bindings.find((binding) => binding.instance_id === account.instance_id)?.config_id || '')
-  const [duplicate, setDuplicate] = useState(false)
+  const [confirmation, setConfirmation] = useState(null)
   const [separate, setSeparate] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -172,7 +172,7 @@ export function ImportDialog({ connection, account, configs, measured = new Set(
       })
       await onImported()
     } catch (err) {
-      setDuplicate(err.code === 'possible_duplicate')
+      setConfirmation(['possible_duplicate', 'confirm_account_switch'].includes(err.code) ? err.code : null)
       setNamed(err.detail?.config_ids || [])
       setError(err.message)
       setBusy(false)
@@ -184,7 +184,7 @@ export function ImportDialog({ connection, account, configs, measured = new Set(
       <DialogTitle>Import {accountTitle(account)}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
-          <TextField select label="Import as" value={target} onChange={(event) => { setTarget(event.target.value); setDuplicate(false); setSeparate(false); setError('') }}>
+          <TextField select label="Import as" value={target} onChange={(event) => { setTarget(event.target.value); setConfirmation(null); setSeparate(false); setError('') }}>
             <MenuItem value="">New {providerDisplayName(account.provider)} provider</MenuItem>
             {candidates.map((config) => (
               <MenuItem key={config.id} value={config.id}>Switch “{config.label}” to T3 Code</MenuItem>
@@ -196,18 +196,18 @@ export function ImportDialog({ connection, account, configs, measured = new Set(
               credential stays encrypted but unused so you can switch back.
             </Alert>
           )}
-          {error && <Alert severity={duplicate ? 'warning' : 'error'}>{error}</Alert>}
-          {duplicate && (
+          {error && <Alert severity={confirmation ? 'warning' : 'error'}>{error}</Alert>}
+          {confirmation && (
             <FormControlLabel
               control={<Checkbox checked={separate} onChange={(event) => setSeparate(event.target.checked)} />}
-              label="This is a separate account"
+              label={confirmation === 'confirm_account_switch' ? 'Switch this provider to the selected account' : 'This is a separate account'}
             />
           )}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 3 }}>
         <Button color="inherit" onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button variant="contained" onClick={submit} disabled={busy || (duplicate && !separate)}>{busy ? 'Importing…' : 'Import'}</Button>
+        <Button variant="contained" onClick={submit} disabled={busy || (confirmation && !separate)}>{busy ? 'Importing…' : 'Import'}</Button>
       </DialogActions>
     </Dialog>
   )

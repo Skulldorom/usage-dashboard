@@ -521,13 +521,17 @@ async def test_failure_of_one_account_does_not_stop_the_other(api, t3, monkeypat
 
 @pytest.mark.asyncio
 async def test_account_switch_stops_the_import_until_confirmed(api, t3, db):
+    t3.providers = [codex(workspace=None)]
     connection = await connect(api, t3)
     config = await bind(api, connection)
-    connection = await push(api, t3, connection, [codex(session=99, email="other@example.com")])
+    connection = await push(api, t3, connection, [codex(session=99, email="other@example.com", workspace=None)])
     row = await usage(api, config["id"])
     assert row["health"]["status"] == "error" and "another account" in row["latest"]["summary"]
     assert metrics(row)["session_remaining_percent"] == 60
-    rebound = await bind(api, connection, 0, config_id=config["id"])
+    refused = await bind(api, connection, 0, 409, config_id=config["id"])
+    assert refused["detail"]["code"] == "confirm_account_switch"
+    assert [item.config_revision for item in await rows(db, UsageSnapshot)] == [1]
+    rebound = await bind(api, connection, 0, config_id=config["id"], confirm_separate_account=True)
     assert rebound["id"] == config["id"]
     assert metrics(await usage(api, config["id"]))["session_remaining_percent"] == 1
     assert [item.config_revision for item in await rows(db, UsageSnapshot)] == [1, 2]
@@ -922,7 +926,7 @@ async def test_workspace_appearing_later_needs_confirmation_but_is_no_switch(api
     row = await usage(api, config["id"])
     assert "reports a workspace" in row["latest"]["summary"] and "another account" not in row["latest"]["summary"]
     assert metrics(row)["session_remaining_percent"] == 60
-    await bind(api, connection, 0, config_id=config["id"])
+    await bind(api, connection, 0, config_id=config["id"], confirm_separate_account=True)
     assert metrics(await usage(api, config["id"]))["session_remaining_percent"] == 30
 
 
@@ -1317,7 +1321,7 @@ async def test_rotated_credential_pauses_until_confirmed(api, t3, db):
     assert "another account" not in row["latest"]["summary"]
     assert metrics(row)["five_hour_remaining_percent"] == 60
     assert connection["bindings"][0]["state"] == "unconfirmed"
-    await bind(api, connection, 0, config_id=config["id"])
+    await bind(api, connection, 0, config_id=config["id"], confirm_separate_account=True)
     assert metrics(await usage(api, config["id"]))["five_hour_remaining_percent"] == 10
     assert [item.config_revision for item in await rows(db, UsageSnapshot)] == [1, 2]
 
