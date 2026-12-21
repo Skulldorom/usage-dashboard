@@ -94,7 +94,15 @@ function trimPercent(value) {
 export function claudeCodeLimitSections(snapshot, now = Date.now()) {
   const byLabel = new Map((snapshot?.metrics || []).map((metric) => [metric.label, metric.value]))
   const views = snapshot?.raw?.collector?.windows || {}
-  return CLAUDE_CODE_WINDOWS.map(({ prefix, title, includeDate }) => {
+  const modelWindows = Object.keys(snapshot?.raw?.t3_code?.windows || {})
+    .filter((key) => key.startsWith('seven_day_'))
+    .map((prefix) => ({
+      prefix,
+      title: `Weekly usage limit · ${prefix.slice('seven_day_'.length).split('_').filter(Boolean)
+        .map((word) => word[0].toUpperCase() + word.slice(1)).join(' ')}`,
+      includeDate: true,
+    }))
+  return [...CLAUDE_CODE_WINDOWS, ...modelWindows].map(({ prefix, title, includeDate }) => {
     const view = views[prefix] || {}
     const used = byLabel.get(`${prefix}_used_percent`)
     const resetAt = byLabel.get(`${prefix}_reset_at`) || view.resets_at || null

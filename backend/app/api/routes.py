@@ -1265,6 +1265,8 @@ async def _ingest_observations(
 ) -> None:
     """Derive and persist normalized observations for a freshly polled snapshot."""
     capabilities = get_adapter_class(config.provider).analytics or {}
+    if config.source == t3_importer.SOURCE and config.provider == claude_code.PROVIDER_ID:
+        capabilities = t3_importer.capabilities(capabilities, (metric["label"] for metric in snapshot.metrics or []))
     if snapshot.status != "error" and snapshot.metrics:
         recent = (
             (

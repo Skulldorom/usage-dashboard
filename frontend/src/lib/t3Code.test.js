@@ -133,6 +133,31 @@ describe('provider card', () => {
     expect(output).toContain('Imported')
   })
 
+  it('renders standard and model-specific Claude quota without collector status', () => {
+    const claude = item({
+      five_hour: window('stale'),
+      weekly: window('expired', PAST),
+      seven_day_opus: window('current'),
+    }, [
+      { label: 'five_hour_used_percent', value: 25 },
+      { label: 'five_hour_reset_at', value: FUTURE },
+      { label: 'weekly_used_percent', value: 42 },
+      { label: 'seven_day_opus_used_percent', value: 30 },
+      { label: 'seven_day_opus_reset_at', value: FUTURE },
+    ])
+    Object.assign(claude.config, { provider: 'claude_code', pricing_model: 'subscription', subscription_amount: 100, billing_cadence: 'monthly' })
+    const output = text(render(UsageCard, { item: claude }))
+    expect(output).toContain('Claude Code')
+    expect(output).toContain('25% used / 75% remaining')
+    expect(output).toContain('Stale: last known value.')
+    expect(output).toContain('This window has reset.')
+    expect(output).toContain('Weekly usage limit · Opus')
+    expect(output).toContain('30% used / 70% remaining')
+    expect(output).toContain('Subscription commitment: 100.00 USD / month')
+    expect(output).not.toContain('42%')
+    expect(output).not.toContain('Waiting for the collector')
+  })
+
   it('leaves direct providers unlabelled', () => {
     const direct = item({}, metrics)
     direct.config.source = 'direct'

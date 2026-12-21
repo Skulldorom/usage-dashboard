@@ -479,9 +479,10 @@ export function UsageCard({ item, icon, disambiguate }) {
   const isMiniMax = config.provider === "minimax";
   const isT3 = isT3Source(config);
   const t3View = isT3 ? display?.raw?.t3_code : null;
-  const isClaudeCode = config.provider === "claude_code" && !isT3;
-  const collector = isClaudeCode ? display?.raw?.collector : null;
-  const chip = (isClaudeCode && claudeCodeChip(collector)) || {
+  const isClaudeCode = config.provider === "claude_code";
+  const isCollector = isClaudeCode && !isT3;
+  const collector = isCollector ? display?.raw?.collector : null;
+  const chip = (isCollector && claudeCodeChip(collector)) || {
     color: healthState.severity,
     label: healthState.label,
     status: healthState.status,
@@ -489,7 +490,7 @@ export function UsageCard({ item, icon, disambiguate }) {
   const healthError = health?.latest_error_details?.message || health?.latest_error || latest?.error;
   const showHealthWarning = chip.status !== "healthy" || healthState.status !== "healthy" ||
     health?.is_stale || Boolean(latest?.error);
-  const healthMessage = isClaudeCode
+  const healthMessage = isCollector
     ? collector?.message || (showHealthWarning ? healthText(health) : "Quota changed recently")
     : t3View?.message || healthText(health);
   const healthSeverity = [chip.color, healthState.severity].includes("error") ||
@@ -501,10 +502,10 @@ export function UsageCard({ item, icon, disambiguate }) {
   const separateError = healthError && warningKey(healthError) !== warningKey(healthMessage) &&
     !includesWarningDetail(healthMessage, healthError) && !detailedWarning;
   const commitment = isClaudeCode ? subscriptionCommitment(config) : null;
-  const codexSections = isCodex
+  const sessionLimitSections = isCodex
     ? withT3Windows(codexLimitSections(metrics), t3View)
     : isClaudeCode
-      ? claudeCodeLimitSections(display)
+      ? withT3Windows(claudeCodeLimitSections(display), t3View)
       : [];
   const opencodeGoSections = isOpenCodeGo
     ? withT3Windows(opencodeGoLimitSections(metrics), t3View)
@@ -512,7 +513,8 @@ export function UsageCard({ item, icon, disambiguate }) {
   const minimaxSections = isMiniMax ? minimaxLimitSections(metrics) : [];
   const sectionLabels = new Set(
     isClaudeCode
-      ? CLAUDE_CODE_LIMIT_METRIC_LABELS
+      ? [...CLAUDE_CODE_LIMIT_METRIC_LABELS, ...sessionLimitSections.filter(({ key }) => key.startsWith("seven_day_"))
+        .flatMap(({ key }) => ["used_percent", "remaining_percent", "reset_at"].map((suffix) => `${key}_${suffix}`))]
       : isMiniMax
       ? MINIMAX_LIMIT_METRIC_LABELS
       : isOpenCodeGo ? OPENCODEGO_LIMIT_METRIC_LABELS : CODEX_LIMIT_METRIC_LABELS,
@@ -628,7 +630,7 @@ export function UsageCard({ item, icon, disambiguate }) {
             </Box>
           ) : (
             <>
-              {codexSections.map((section) => (
+              {sessionLimitSections.map((section) => (
                 <Box className="metric-row codex-limit-section" key={section.key}>
                   <Stack
                     className="metric-header"
@@ -698,7 +700,7 @@ export function UsageCard({ item, icon, disambiguate }) {
               )}
               {isClaudeCode && (
                 <Box className="metric-row">
-                  {claudeCodeStatusLines(collector).map((line) => (
+                  {isCollector && claudeCodeStatusLines(collector).map((line) => (
                     <Typography
                       key={line.label}
                       variant="caption"

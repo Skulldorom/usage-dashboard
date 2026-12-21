@@ -341,8 +341,8 @@ class ClaudeCodeAdapter(ProviderAdapter):
     id = PROVIDER_ID
     name = "Claude Code"
     description = (
-        "Claude Pro, Max, or Ultra 5-hour and weekly allowance reported by your own Claude Code status line. "
-        "Uses a standalone collector; no Claude login or Anthropic credential is needed here."
+        "Claude subscription quota reported by the Claude Code status line or imported from T3 Code. "
+        "Usage Dashboard needs no Claude login or Anthropic credential."
     )
     default_base_url = ""
     metric_names = [

@@ -202,6 +202,15 @@ def _start_epoch(collector: ClaudeCodeCollector) -> None:
     collector.quota_epoch = token_hex(16)
 
 
+def clear_collector_quota(collector: ClaudeCodeCollector) -> None:
+    """Discard quota and invalidate queued readings under the provider lock."""
+    _start_epoch(collector)
+    collector.quota_reset_at = datetime.now(UTC)
+    collector.windows = {}
+    collector.last_changed_at = collector.last_delivery_at = None
+    collector.last_error = collector.last_error_at = None
+
+
 def _latest(current: datetime | None, candidate: float | None) -> datetime | None:
     current = as_utc(current)
     if candidate is None:
@@ -416,11 +425,7 @@ async def reset_collector_state(config_id: int, session: AsyncSession = Depends(
     """
     config, collector = await _claude_config(session, config_id)
     if collector is not None:
-        _start_epoch(collector)
-        collector.quota_reset_at = datetime.now(UTC)
-        collector.windows = {}
-        collector.last_changed_at = collector.last_delivery_at = None
-        collector.last_error = collector.last_error_at = None
+        clear_collector_quota(collector)
     config.usage_revision = (config.usage_revision or 1) + 1
     await session.commit()
     return _read(config_id, collector)

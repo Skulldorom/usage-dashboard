@@ -9,6 +9,8 @@ make it newer.
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -18,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ProviderConfig, T3Binding, T3Connection, UsageSnapshot
 from app.providers.base import Metric
-from app.t3code.client import CREDENTIAL_LOGIN, ERROR_MESSAGES, T3Account, T3Window
+from app.t3code.client import CREDENTIAL_LOGIN, ERROR_MESSAGES, MAX_WINDOWS, T3Account, T3Window
 
 SOURCE = "t3_code"
 DIRECT = "direct"
@@ -64,16 +66,10 @@ SUPPORTED_DRIVERS: dict[str, DriverSupport] = {
     "claudeAgent": DriverSupport("claude_code", {"five_hour": "5-hour", "weekly": "weekly"}, used_metric=True),
 }
 
-# Accounts that are technically readable but must not be imported. T3 obtains
-# Claude quota partly by running the Claude CLI unattended to ask for it, which
-# issue #287 found no written permission for, and its snapshots do not say which
-# values came from that. Remove the entry only once Anthropic permits it.
-POLICY_BLOCKED: dict[str, str] = {
-    "claudeAgent": (
-        "Not importable: T3 Code collects part of this by polling Claude unattended, "
-        "and no written permission from Anthropic covers that. Use the Claude Code collector instead."
-    ),
-}
+# Provider-specific restrictions may apply to otherwise supported accounts.
+POLICY_BLOCKED: dict[str, str] = {}
+
+_CLAUDE_MODEL_WINDOW = re.compile(r"seven_day_[a-z0-9_]*[a-z0-9][a-z0-9_]*")
 
 _FIXED_WINDOWS = {
     "opencode": {"go_rolling": "five_hour", "go_weekly": "weekly", "go_monthly": "monthly"},
@@ -84,7 +80,10 @@ _FIXED_WINDOWS = {
 def _has_damaged_window(account: T3Account) -> bool:
     """Whether a window the dashboard shows was sent with unusable values."""
     known = {"primary", "secondary", "individual"} if account.driver == "codex" else _FIXED_WINDOWS[account.driver]
-    return any(window_id in known for window_id in account.damaged)
+    return any(
+        window_id in known or (account.driver == "claudeAgent" and _CLAUDE_MODEL_WINDOW.fullmatch(window_id))
+        for window_id in account.damaged
+    )
 
 
 def map_window(driver: str, window: T3Window) -> str | None:
@@ -96,7 +95,21 @@ def map_window(driver: str, window: T3Window) -> str | None:
         if window.id in {"primary", "secondary"} and window.kind in {"session", "weekly", "monthly"}:
             return window.kind
         return None
+    if driver == "claudeAgent" and window.kind == "weekly" and _CLAUDE_MODEL_WINDOW.fullmatch(window.id):
+        return window.id
     return _FIXED_WINDOWS.get(driver, {}).get(window.id)
+
+
+def _claude_model_title(name: str) -> str:
+    model = name.removeprefix("seven_day_").replace("_", " ").strip().title()
+    return f"weekly ({model})"
+
+
+def _window_titles(driver: str, windows: dict[str, dict]) -> dict[str, str]:
+    titles = SUPPORTED_DRIVERS[driver].titles
+    if driver != "claudeAgent":
+        return titles
+    return titles | {name: _claude_model_title(name) for name in windows if _CLAUDE_MODEL_WINDOW.fullmatch(name)}
 
 
 def account_support(account: T3Account) -> str | None:
@@ -184,6 +197,14 @@ def merge_windows(current: dict[str, dict], account: T3Account) -> dict[str, dic
             "changed_at": account.observed_at if moved else old["changed_at"],
             "recorded": old["recorded"] if old else None,
         }
+    if account.driver == "claudeAgent":
+        # Bound retained model buckets as well as each incoming snapshot.
+        newest = sorted(
+            merged,
+            key=lambda name: (name in SUPPORTED_DRIVERS[account.driver].titles, merged[name]["observed_at"]),
+            reverse=True,
+        )
+        return {name: merged[name] for name in newest[:MAX_WINDOWS]}
     return merged
 
 
@@ -213,7 +234,7 @@ def window_metrics(driver: str, windows: dict[str, dict], at: float) -> list[Met
     """Metrics for windows still open at ``at``. A window that reset yields none."""
     support = SUPPORTED_DRIVERS[driver]
     metrics: list[Metric] = []
-    for name in support.titles:
+    for name in _window_titles(driver, windows):
         window = windows.get(name)
         if window is None or (window["resets_at"] is not None and window["resets_at"] <= at):
             continue
@@ -228,7 +249,7 @@ def window_metrics(driver: str, windows: dict[str, dict], at: float) -> list[Met
 def window_summary(driver: str, windows: dict[str, dict], at: float) -> str:
     return ", ".join(
         f"{round(100 - windows[name]['used'], 1):g}% of {title} allowance left"
-        for name, title in SUPPORTED_DRIVERS[driver].titles.items()
+        for name, title in _window_titles(driver, windows).items()
         if name in windows and (windows[name]["resets_at"] is None or windows[name]["resets_at"] > at)
     )
 
@@ -464,7 +485,7 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
     now = now or datetime.now(UTC)
     stale_after = timedelta(minutes=connection.stale_after_minutes if connection else 15)
     stored = dict(binding.windows or {}) if binding else {}
-    titles = SUPPORTED_DRIVERS[binding.driver].titles if binding else {}
+    titles = _window_titles(binding.driver, stored) if binding else {}
     observed_at = as_utc(binding.observed_at) if binding else None
     windows = {}
     for name in titles:
@@ -610,7 +631,7 @@ async def current_usage(
     return snapshot, health_for_view(view, connection, now)
 
 
-def capabilities(base: dict) -> dict:
+def capabilities(base: dict, labels: Iterable[str] = ()) -> dict:
     """A provider's analytics contract, adjusted for readings nobody re-polls.
 
     A window that reset must not be presented as the present value. Whether an
@@ -620,6 +641,17 @@ def capabilities(base: dict) -> dict:
         name: {**spec, "expires_at_reset": True} if spec.get("utilization") else spec
         for name, spec in (base.get("metrics") or {}).items()
     }
+    weekly = metrics.get("weekly_used_percent")
+    if weekly is not None:
+        for label in sorted(set(labels)):
+            name = label.removesuffix("_used_percent")
+            if label != name and _CLAUDE_MODEL_WINDOW.fullmatch(name):
+                metrics[label] = {
+                    **weekly,
+                    "overview": False,
+                    "window": _claude_model_title(name),
+                    "reset_metric": f"{name}_reset_at",
+                }
     return {**base, "metrics": metrics}
 
 
@@ -646,7 +678,9 @@ def homepage_text(snapshot: UsageSnapshot) -> str:
     view = snapshot.raw["t3_code"]
     parts = []
     for name, window in view["windows"].items():
-        title = _HOMEPAGE_TITLES[name]
+        title = _HOMEPAGE_TITLES.get(name)
+        if title is None:
+            continue
         if window["status"] == EXPIRED:
             parts.append(f"{title} reset")
             continue

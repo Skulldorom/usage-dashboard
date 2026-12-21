@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import socket
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,15 @@ from app.core.config import settings
 from app.core.crypto import CryptoService
 from app.database import get_session
 from app.main import app
-from app.models import AdminCredential, ProviderConfig, T3Binding, T3Connection, UsageObservation, UsageSnapshot
+from app.models import (
+    AdminCredential,
+    ClaudeCodeCollector,
+    ProviderConfig,
+    T3Binding,
+    T3Connection,
+    UsageObservation,
+    UsageSnapshot,
+)
 from app.t3code import importer, manager as manager_module
 from app.t3code.client import parse_accounts
 from app.t3code.manager import BACKOFF_MAX_SECONDS, BACKOFF_MIN_SECONDS, T3ConnectionManager, backoff_seconds
@@ -152,7 +161,10 @@ async def direct_codex(db, account_id="ws-other", label="main"):
 
 
 @pytest.mark.asyncio
-async def test_repeated_sync_sends_nothing_to_t3(api, t3):
+@pytest.mark.parametrize("driver", ["codex", "claudeAgent"])
+async def test_repeated_sync_sends_nothing_to_t3(api, t3, driver):
+    if driver == "claudeAgent":
+        t3.providers = [provider("claude", driver, windows=CLAUDE)]
     connection = await connect(api, t3)
     config = await bind(api, connection)
     http, rpcs = list(t3.http), list(t3.rpcs)
@@ -186,15 +198,38 @@ async def test_periodic_sync_reuses_the_open_subscription(api, t3, db):
 
 
 @pytest.mark.asyncio
-async def test_no_process_is_started(api, t3, monkeypatch):
+async def test_claude_sync_only_connects_to_t3_and_starts_no_process(api, t3, monkeypatch):
     def refuse(*_, **__):
         raise AssertionError("a sync must not start a process")
 
+    connect_socket = socket.socket.connect
+    resolve = socket.getaddrinfo
+    attempted = []
+
+    def only_t3_socket(sock, destination):
+        if isinstance(destination, tuple) and destination != ("127.0.0.1", t3.port):
+            attempted.append(destination)
+            raise AssertionError("unexpected network destination")
+        return connect_socket(sock, destination)
+
+    def only_t3_host(host, *args, **kwargs):
+        if host != "127.0.0.1":
+            attempted.append(host)
+            raise AssertionError("unexpected DNS lookup")
+        return resolve(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", only_t3_socket)
+    monkeypatch.setattr(socket, "getaddrinfo", only_t3_host)
     monkeypatch.setattr("subprocess.Popen.__init__", refuse)
     monkeypatch.setattr("os.posix_spawn", refuse)
+    t3.providers = [provider("claude", "claudeAgent", windows=CLAUDE)]
     connection = await connect(api, t3)
-    await bind(api, connection)
-    await sync(api, connection)
+    config = await bind(api, connection)
+    assert (await sync(api, connection))["outcome"] == "complete"
+    assert (await api.post("/api/v1/poll")).status_code == 200
+    assert (await api.post(f"/api/v1/configs/{config['id']}/poll")).status_code == 200
+    assert [name for name, _ in t3.rpcs] == ["subscribeServerConfig"]
+    assert t3.upstream_requests == 0 and attempted == []
 
 
 @pytest.mark.asyncio
@@ -335,25 +370,17 @@ CLAUDE = [window("five_hour", "session", 25), window("seven_day", "weekly", 50, 
 
 
 @pytest.mark.asyncio
-async def test_claude_is_listed_but_not_importable(api, t3, db):
-    t3.providers = [provider("claude", "claudeAgent", windows=CLAUDE), codex(), provider("cursor", "cursor")]
+async def test_unsupported_driver_cannot_be_imported(api, t3):
+    t3.providers = [provider("cursor", "cursor")]
     connection = await connect(api, t3)
-    claude, _, cursor = connection["accounts"]
-    assert "Anthropic" in claude["unsupported_reason"] and cursor["unsupported_reason"]
-    requests = (list(t3.http), list(t3.rpcs))
+    assert connection["accounts"][0]["unsupported_reason"]
     assert (await bind(api, connection, 0, 422))["detail"]["code"] == "unsupported_account"
-    assert (t3.http, t3.rpcs) == requests
-    assert t3.upstream_requests == 0
-    await bind(api, connection, 1)  # the block does not affect other providers
-    assert [item.provider for item in await rows(db, ProviderConfig)] == ["codex"]
 
 
 @pytest.mark.asyncio
 async def test_policy_block_also_stops_an_existing_binding(api, t3, monkeypatch):
-    """The Claude path is complete, and closing the gate later stops it again."""
     t3.providers = [provider("claude", "claudeAgent", windows=CLAUDE)]
-    blocked = dict(importer.POLICY_BLOCKED)
-    monkeypatch.setattr(importer, "POLICY_BLOCKED", {})
+    blocked = {"claudeAgent": "Test restriction"}
     connection = await connect(api, t3)
     config = await bind(api, connection)
     row = await usage(api, config["id"])
@@ -361,9 +388,124 @@ async def test_policy_block_also_stops_an_existing_binding(api, t3, monkeypatch)
     assert metrics(row)["five_hour_remaining_percent"] == 75
     assert (await api.get("/api/v1/homepage")).json()["list"][0]["value"] == "Session/5h 75% • Weekly 50%"
     monkeypatch.setattr(importer, "POLICY_BLOCKED", blocked)
-    t3.providers[0]["usageLimits"]["windows"][0]["usedPercent"] = 90
+    assert (await bind(api, connection, 0, 422))["detail"]["code"] == "unsupported_account"
+    t3.providers[0]["usageLimits"]["windows"] = [window("five_hour", "session", 90)]
     await push(api, t3, connection, t3.providers)
     assert metrics(await usage(api, config["id"]))["five_hour_remaining_percent"] == 75
+
+
+@pytest.mark.parametrize("plan", ["Pro", "Max"])
+@pytest.mark.asyncio
+async def test_claude_import_and_partial_reset(api, t3, db, plan):
+    checked = now()
+    scoped_window = window("seven_day_opus", "weekly", 30, at=checked)
+    account = provider("claude", "claudeAgent", windows=[*CLAUDE, scoped_window], checked=checked)
+    account["auth"].update(type=plan.lower(), label=plan)
+    t3.providers = [account]
+    connection = await connect(api, t3)
+    assert connection["accounts"][0]["unsupported_reason"] is None
+    config = await bind(api, connection)
+    assert (await bind(api, connection, 0, 409))["detail"]["code"] == "already_imported"
+    row = await usage(api, config["id"])
+    values = metrics(row)
+    assert values["five_hour_used_percent"] == 25
+    assert values["weekly_used_percent"] == 50
+    assert values["seven_day_opus_used_percent"] == 30
+    assert datetime.fromisoformat(values["five_hour_reset_at"]) > checked
+    assert datetime.fromisoformat(values["weekly_reset_at"]) > checked
+    assert (await api.get("/api/v1/homepage")).json()["list"][0]["value"] == "Session/5h 75% • Weekly 50%"
+    capacity = await api.get(f"/api/v1/analytics/providers/{config['id']}/capacity")
+    assert capacity.status_code == 200 and capacity.json()["capacity_used_pct"] == 50
+    recorded = next(obs for obs in await rows(db, UsageObservation) if obs.metric == "seven_day_opus_used_percent")
+    assert recorded.value == 30 and recorded.reset_at is not None
+    info = (await api.get(f"/api/v1/analytics/providers/{config['id']}")).json()
+    assert "seven_day_opus_used_percent" in {metric["label"] for metric in info["metrics"]}
+
+    rule = {"metric": "five_hour_remaining_percent", "direction": "decreasing", "warning": 80}
+    assert (await api.patch(f"/api/v1/configs/{config['id']}", json={"alert_thresholds": [rule]})).status_code == 200
+    assert (await usage(api, config["id"]))["alert_state"] == "warning"
+    async with db() as session:
+        _, token = await create_api_token_record("extension", ["usage:read"], None, session)
+    scoped = await api.get("/api/v1/usage", headers={"Authorization": f"Bearer {token}"})
+    assert scoped.status_code == 200
+    assert metrics(scoped.json()[0]) == values
+
+    account["usageLimits"] = {
+        "checkedAt": iso(checked + timedelta(seconds=1)),
+        "windows": [window("seven_day", "weekly", 60)],
+    }
+    await push(api, t3, connection, [account])
+    row = await usage(api, config["id"])
+    assert row["latest"]["raw"]["t3_code"]["windows"]["five_hour"]["status"] == "stale"
+    assert row["alert_state"] == "normal"
+    account["usageLimits"] = {
+        "checkedAt": iso(checked + timedelta(seconds=2)),
+        "windows": [window("five_hour", "session", 0), window("seven_day_opus", "weekly", 30, -timedelta(minutes=1))],
+    }
+    await push(api, t3, connection, [account])
+    values = metrics(await usage(api, config["id"]))
+    assert values["five_hour_used_percent"] == 0
+    assert "seven_day_opus_used_percent" not in values
+
+
+@pytest.mark.asyncio
+async def test_claude_switch_sources_and_accounts(api, t3, db):
+    payload = {
+        "provider": "claude_code",
+        "label": "My subscription",
+        "pricing_model": "subscription",
+        "subscription_amount": 100,
+        "billing_cadence": "monthly",
+    }
+    response = await api.post("/api/v1/configs", json=payload)
+    assert response.status_code == 201, response.text
+    config_id = response.json()["id"]
+    token_result = await api.post(f"/api/v1/configs/{config_id}/collector/token")
+    assert token_result.status_code == 201
+    headers = {"Authorization": f"Bearer {token_result.json()['token']}"}
+    async with db() as session:
+        old_epoch = (await session.get(ClaudeCodeCollector, config_id)).quota_epoch
+    stamp = int(now().timestamp())
+    body = {
+        "protocol": 1,
+        "collector_version": "1.0.0",
+        "sent_at": stamp,
+        "epoch": old_epoch,
+        "snapshots": [
+            {
+                "captured_at": stamp,
+                "five_hour": {"used_percentage": 12, "resets_at": stamp + 3600},
+            }
+        ],
+    }
+    claude_ingest._request_times.clear()
+    ingest = "/api/v1/ingest/claude-code"
+    assert (await api.post(ingest, json=body, headers=headers)).status_code == 200
+    assert metrics(await usage(api, config_id))["five_hour_used_percent"] == 12
+
+    t3.providers = [provider("claude", "claudeAgent", windows=CLAUDE, workspace=None)]
+    connection = await connect(api, t3)
+    assert (await bind(api, connection, 0, 409))["detail"]["code"] == "possible_duplicate"
+    await bind(api, connection, config_id=config_id)
+    changed = provider("claude", "claudeAgent", windows=CLAUDE, email="other@example.com", workspace=None)
+    connection = await push(api, t3, connection, [changed])
+    assert (await usage(api, config_id))["health"]["status"] == "error"
+    assert (await bind(api, connection, 0, 409, config_id=config_id))["detail"]["code"] == "confirm_account_switch"
+    await bind(api, connection, config_id=config_id, confirm_separate_account=True)
+    back = await api.delete(f"{BASE}/bindings/{config_id}")
+    assert back.status_code == 200, back.text
+    assert back.json()["source"] == "direct"
+    assert back.json()["label"] == payload["label"]
+    assert float(back.json()["subscription_amount"]) == 100
+    assert [item.config_revision for item in await rows(db, UsageSnapshot)] == [1, 2, 3]
+    assert metrics(await usage(api, config_id)) == {}
+    queued = await api.post(ingest, json=body, headers=headers)
+    assert queued.status_code == 200 and queued.json()["discarded"] == 1
+    assert queued.json()["epoch"] != old_epoch
+    assert metrics(await usage(api, config_id)) == {}
+    resumed = await api.post(ingest, json=body | {"epoch": queued.json()["epoch"]}, headers=headers)
+    assert resumed.status_code == 200
+    assert metrics(await usage(api, config_id))["five_hour_used_percent"] == 12
 
 
 @pytest.mark.asyncio

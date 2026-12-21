@@ -4,22 +4,13 @@ If you run [T3 Code](https://github.com/pingdotgg/t3code), its server already
 collects the quota of the accounts you use in it. Usage Dashboard can copy those
 readings, so you need no second login or collector.
 
-T3 Code is a **source**, not a provider. An imported account is an ordinary Codex
-or OpenCode Go provider with the same card, history, alerts, analytics, Homepage
+T3 Code is a **source**, not a provider. An imported account is an ordinary Codex,
+OpenCode Go, or Claude Code provider with the same card, history, alerts, analytics, Homepage
 row and browser extension entry, marked **Via T3 Code**. Each provider has exactly
 one source, so usage is never counted twice.
 
 Everything runs in the existing backend. There is no extra container, and nothing
 is contacted until you add and enable a connection.
-
-::: warning Claude cannot be imported
-T3 Code collects Claude quota partly by running the Claude CLI unattended to ask
-for it, and its readings do not say which values came from that. No written
-permission from Anthropic is known to cover this, so the dashboard lists Claude
-accounts but refuses to import them. Use the
-[Claude Code collector](/configuration/claude-code-collector) instead; it works
-next to a T3 Code connection.
-:::
 
 ### Claude quota provenance
 
@@ -29,17 +20,27 @@ T3 Code's `ClaudeProvider` starts a Claude SDK query to obtain quota through
 the experimental usage control request ([0.1.16 source](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/apps/server/src/provider/ClaudeProvider.ts#L641),
 [0.1.17 source](https://github.com/pingdotgg/t3code/blob/7d83e0cad934e53da313b1e4e410695d9706669d/apps/server/src/provider/ClaudeProvider.ts#L645)). The live Claude adapter also learns
 quota from `rate_limit_event` messages during normal runs. The exported
-windows do not identify which path produced them.
+windows do not identify which path produced them. T3 Code publishes one
+`checkedAt` for the whole snapshot. When T3 Code carries an unchanged window
+forward alongside an update, the older window can share the newer timestamp.
+If T3 Code omits a window, Usage Dashboard keeps its last observation time
+and marks a retained value stale.
 
 Anthropic's [Consumer Terms](https://www.anthropic.com/legal/consumer-terms)
-restrict automated access except where explicitly permitted. The
-[Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)
-also requires prior approval for third-party products offering Claude
-subscription rate limits. Those sources do not explicitly address a
-dashboard receiving cached readings from T3 Code. With mixed provenance
-and no written provider permission for this integration, the project's
-[policy gate](https://github.com/Skulldorom/usage-dashboard/issues/298)
-keeps Claude imports disabled.
+restrict automated access to its services outside API-key access or explicit
+permission. The [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)
+requires prior approval for offering Claude login or rate limits in a third-party
+product. Usage Dashboard displays observations of an existing allowance and
+provides no Claude login, access to inference, or subscription capacity. The
+published guidance does not expressly address cached quota reporting or establish
+that T3 Code's upstream collection is authorized. The permission decision for
+[unattended polling (#287)](https://github.com/Skulldorom/usage-dashboard/issues/287)
+remains separate and blocked. The [standalone collector](/configuration/claude-code-collector)
+is an alternative based on the documented status line.
+
+The integration reuses the existing provider identity. Anthropic publishes
+separate approval requirements for use of its marks in its
+[Trademark Guidelines](https://www.anthropic.com/legal/trademark-guidelines).
 
 ## What can be imported
 
@@ -47,12 +48,14 @@ keeps Claude imports disabled.
 | --- | --- | --- |
 | Codex | [OpenAI Codex](/providers/codex) | Session, weekly, monthly, monthly credit limit |
 | OpenCode | [OpenCode Go](/providers/opencode-go) | 5-hour, weekly, monthly |
-| Claude | [Claude Code](/providers/claude-code) | Not importable, see above |
+| Claude | [Claude Code](/providers/claude-code) | 5-hour, weekly, and model-specific weekly windows when reported |
 | Others, and accounts of linked T3 Hub servers | — | Not importable |
 
 Only windows that T3 Code reports appear. Each has a used percentage and usually a
-reset time. The Codex plan, reset credits, code review windows, and OpenCode
-dollar amounts are not imported; use the direct integration if you need them.
+reset time. Claude model windows are separate allowances and do not contribute
+to the general weekly total. Homepage shows the two standard Claude windows.
+Claude extra usage spend, Codex plan and code review allowances, and OpenCode
+dollar amounts are outside the import.
 
 ## Set up
 
@@ -268,11 +271,15 @@ switched to the account. Import the account as a new provider instead.
 - **To T3 Code**: import the account and choose the existing provider. Its own
   credential stays encrypted but unused.
 - **Back**: select **Use direct source** on the connection card. A provider that
-  was created by an import needs a credential first; add it with the key button.
+  was created by an import may need a direct credential first; add it with the key
+  button. For Claude Code, open the collector setup after switching back.
+  An existing collector credential still works, and new quota comes from the
+  next status-line report captured after the switch.
 
-Labels, billing, thresholds and history stay. Readings from the two sources are
-kept in separate generations and never mixed in one trend. Subscription costs do
-not change.
+Switching preserves labels, billing settings, thresholds, and history. Each
+source has a separate usage revision. For a newly imported Claude provider,
+set your subscription amount and cadence in Settings to include the commitment
+in billing analytics.
 
 History gets a point when usage moves by at least one percentage point, when a new
 window starts, and at least hourly while T3 Code keeps updating.

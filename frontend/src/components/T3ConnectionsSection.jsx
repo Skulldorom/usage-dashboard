@@ -244,8 +244,10 @@ export function ImportDialog({ connection, account, configs, measured = new Set(
           </TextField>
           {target && (
             <Alert severity="info">
-              This provider will use T3 Code instead of its current source. Earlier history is kept separately, and a stored direct
-              credential stays encrypted but unused so you can switch back.
+              This provider will use T3 Code and keep earlier history separate.
+              {account.provider === 'claude_code'
+                ? ' You can switch back to the standalone collector. It will need a new quota report.'
+                : ' A stored direct credential stays encrypted so you can switch back.'}
             </Alert>
           )}
           {error && <Alert severity={confirmation ? 'warning' : 'error'}>{error}</Alert>}

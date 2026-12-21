@@ -16,12 +16,13 @@ from sqlalchemy import asc, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.claude_code import clear_collector_quota
 from app.api.routes import _config_read, _lock_config_for_update, _unique_label, use_direct_source
 from app.core.auth import require_admin_auth
 from app.core.config import settings
 from app.core.crypto import CryptoError, CryptoService
 from app.database import get_session
-from app.models import ProviderConfig, T3Binding, T3Connection
+from app.models import ClaudeCodeCollector, ProviderConfig, T3Binding, T3Connection
 from app.providers.codex import CodexCredentials
 from app.schemas import ProviderConfigRead
 from app.t3code.client import (
@@ -579,6 +580,10 @@ async def switch_to_direct(config_id: int, session: AsyncSession = Depends(get_s
             "no_direct_credential",
             "This provider has no direct credential. Connect one to switch, or delete the provider.",
         )
+    if config.provider == "claude_code":
+        collector = await session.get(ClaudeCodeCollector, config.id, populate_existing=True)
+        if collector is not None:
+            clear_collector_quota(collector)
     await use_direct_source(session, config)
     await session.commit()
     await session.refresh(config)
