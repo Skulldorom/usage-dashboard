@@ -80,10 +80,11 @@ _FIXED_WINDOWS = {
 def _has_damaged_window(account: T3Account) -> bool:
     """Whether a window the dashboard shows was sent with unusable values."""
     known = {"primary", "secondary", "individual"} if account.driver == "codex" else _FIXED_WINDOWS[account.driver]
-    return any(
-        window_id in known or (account.driver == "claudeAgent" and _CLAUDE_MODEL_WINDOW.fullmatch(window_id))
-        for window_id in account.damaged
-    )
+    damaged = set(account.damaged)
+    if account.driver == "claudeAgent":
+        damaged.update(window.id for window in account.windows if map_window(account.driver, window) is None)
+        return any(window_id in known or _CLAUDE_MODEL_WINDOW.fullmatch(window_id) for window_id in damaged)
+    return any(window_id in known for window_id in damaged)
 
 
 def map_window(driver: str, window: T3Window) -> str | None:
@@ -95,8 +96,11 @@ def map_window(driver: str, window: T3Window) -> str | None:
         if window.id in {"primary", "secondary"} and window.kind in {"session", "weekly", "monthly"}:
             return window.kind
         return None
-    if driver == "claudeAgent" and window.kind == "weekly" and _CLAUDE_MODEL_WINDOW.fullmatch(window.id):
-        return window.id
+    if driver == "claudeAgent":
+        if window.kind == "weekly" and _CLAUDE_MODEL_WINDOW.fullmatch(window.id):
+            return window.id
+        if window.kind != {"five_hour": "session", "seven_day": "weekly"}.get(window.id):
+            return None
     return _FIXED_WINDOWS.get(driver, {}).get(window.id)
 
 
@@ -222,6 +226,14 @@ def needs_history(windows: dict[str, dict], observed: float, recorded_at: dateti
     current = [window for window in windows.values() if window["observed_at"] == observed]
     if recorded_at is None or observed - as_utc(recorded_at).timestamp() >= HISTORY_INTERVAL.total_seconds():
         return bool(current)
+    # Newly named model buckets join the next standard or hourly snapshot.
+    # Identifier churn alone cannot trigger a fresh snapshot every sync.
+    current = [
+        window
+        for name, window in windows.items()
+        if window["observed_at"] == observed
+        and (window["recorded"] is not None or not _CLAUDE_MODEL_WINDOW.fullmatch(name))
+    ]
     return any(
         _new_window(window["recorded"], window)
         or abs(window["used"] - window["recorded"][0]) >= HISTORY_STEP_PERCENT
@@ -279,7 +291,7 @@ def apply_reading(binding: T3Binding, account: T3Account | None, now: datetime) 
         binding.problem = "clock_skew"
         return False
     if not any(map_window(account.driver, window) for window in account.windows):
-        binding.problem = "no_data"
+        binding.problem = "invalid_data" if _has_damaged_window(account) else "no_data"
         return False
     # The intact windows are still used; the damaged one keeps its last value.
     binding.problem = "invalid_data" if _has_damaged_window(account) else None

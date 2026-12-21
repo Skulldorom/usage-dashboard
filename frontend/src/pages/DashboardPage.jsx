@@ -20,7 +20,6 @@ import { HermesDataSourcesCards } from "../components/HermesPanels.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
 import { providerNameWithLabel } from "../lib/analyticsFormat.js";
 import {
-  CLAUDE_CODE_LIMIT_METRIC_LABELS,
   claudeCodeChip,
   claudeCodeLimitSections,
   claudeCodeStatusLines,
@@ -505,7 +504,7 @@ export function UsageCard({ item, icon, disambiguate }) {
   const sessionLimitSections = isCodex
     ? withT3Windows(codexLimitSections(metrics), t3View)
     : isClaudeCode
-      ? withT3Windows(claudeCodeLimitSections(display), t3View)
+      ? claudeCodeLimitSections(display)
       : [];
   const opencodeGoSections = isOpenCodeGo
     ? withT3Windows(opencodeGoLimitSections(metrics), t3View)
@@ -513,8 +512,8 @@ export function UsageCard({ item, icon, disambiguate }) {
   const minimaxSections = isMiniMax ? minimaxLimitSections(metrics) : [];
   const sectionLabels = new Set(
     isClaudeCode
-      ? [...CLAUDE_CODE_LIMIT_METRIC_LABELS, ...sessionLimitSections.filter(({ key }) => key.startsWith("seven_day_"))
-        .flatMap(({ key }) => ["used_percent", "remaining_percent", "reset_at"].map((suffix) => `${key}_${suffix}`))]
+      ? [...sessionLimitSections.flatMap(({ key }) =>
+        ["used_percent", "remaining_percent", "reset_at"].map((suffix) => `${key}_${suffix}`))]
       : isMiniMax
       ? MINIMAX_LIMIT_METRIC_LABELS
       : isOpenCodeGo ? OPENCODEGO_LIMIT_METRIC_LABELS : CODEX_LIMIT_METRIC_LABELS,

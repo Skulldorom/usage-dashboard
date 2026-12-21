@@ -73,6 +73,7 @@ from app.models import (
     OpenRouterAnalyticsState,
     OpenRouterAnalyticsWindow,
     ProviderConfig,
+    T3Binding,
     UsageObservation,
 )
 from app.providers import claude_code
@@ -108,6 +109,17 @@ def _capabilities_for(config: ProviderConfig, labels=()) -> dict:
     if config.source != t3_importer.SOURCE:
         return capabilities
     return t3_importer.capabilities(capabilities, labels if config.provider == claude_code.PROVIDER_ID else ())
+
+
+async def _retained_quota_labels(session: AsyncSession, config: ProviderConfig) -> set[str] | None:
+    if config.source != t3_importer.SOURCE or config.provider != claude_code.PROVIDER_ID:
+        return None
+    binding = await session.get(T3Binding, config.id)
+    return {
+        f"{window}_{suffix}"
+        for window in (binding.windows or {} if binding else {})
+        for suffix in ("used_percent", "remaining_percent")
+    }
 
 
 def _config_read(config: ProviderConfig) -> ProviderConfigRead:
@@ -334,6 +346,9 @@ async def _observed_metrics(session: AsyncSession, config_id: int) -> set[str]:
 async def provider_analytics(config_id: int, session: AsyncSession = Depends(get_session)):
     config = await _get_config(session, config_id)
     observed = await _observed_metrics(session, config_id)
+    retained = await _retained_quota_labels(session, config)
+    if retained is not None:
+        observed = {label for label in observed if label in retained or not label.startswith("seven_day_")}
     capabilities = _capabilities_for(config, observed)
     metrics_spec = capabilities.get("metrics") or {}
 
@@ -1273,7 +1288,8 @@ async def overview(
 
     for config in configs:
         observations = await _load_observations(session, config.id)
-        capabilities = _capabilities_for(config, (obs.metric for obs in observations))
+        retained = await _retained_quota_labels(session, config)
+        capabilities = _capabilities_for(config, retained or ())
         activity_labels = activity_metric_labels(activity_dimensions(capabilities))
         if activity_labels:
             activity_rows.append((config, observations, activity_labels))

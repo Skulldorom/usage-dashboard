@@ -38,8 +38,8 @@ that T3 Code's upstream collection is authorized. The permission decision for
 remains separate and blocked. The [standalone collector](/configuration/claude-code-collector)
 is an alternative based on the documented status line.
 
-The integration reuses the existing provider identity. Anthropic publishes
-separate approval requirements for use of its marks in its
+The dashboard identifies the provider by name and uses a generic quota icon.
+Anthropic publishes separate approval requirements for logos in its
 [Trademark Guidelines](https://www.anthropic.com/legal/trademark-guidelines).
 
 ## What can be imported
@@ -54,6 +54,10 @@ separate approval requirements for use of its marks in its
 Only windows that T3 Code reports appear. Each has a used percentage and usually a
 reset time. Claude model windows are separate allowances and do not contribute
 to the general weekly total. Homepage shows the two standard Claude windows.
+Retained model windows can appear as stale when omitted from a newer snapshot.
+The dashboard bounds retained model windows and hides discarded names from
+current analytics selectors. Their historical observations follow the ordinary
+analytics retention period.
 Claude extra usage spend, Codex plan and code review allowances, and OpenCode
 dollar amounts are outside the import.
 
@@ -151,10 +155,39 @@ or change settings.
 
 The dashboard uses none of this. Its client can send one method,
 `subscribeServerConfig`, plus two requests that check the server and the token.
-The token is encrypted in the database, never returned by the API or logged, and
-never sent to another host: redirects are refused, and changing the address
-requires entering the token again. The remaining risk is someone who obtains both
-your database and `ENCRYPTION_KEY`, or who controls the backend.
+The token is encrypted in the database and never returned by the API or logged.
+The backend refuses redirects and pins requests for each session to a validated
+DNS answer. A permitted destination can read the token, including a reverse
+proxy that terminates TLS. Someone who controls the backend or obtains both the
+database and `ENCRYPTION_KEY` can also recover it.
+
+### Move a connection
+
+In **Edit**, change the server address. Leave **Token** blank to use the stored
+token, then select **Send the stored token to this address**. Use **Test** to
+check the candidate while the existing connection keeps running. **Save** checks
+the candidate again before committing the change. You can also test the
+unchanged saved address with a blank token.
+
+A stored token can move only to an HTTPS address with a trusted certificate for
+that hostname or IP. For private HTTPS, also enable **Trusted private network**.
+The public descriptor must report the connection's established environment ID.
+The ID is a consistency check and can be copied. Only authorize a destination
+and TLS proxy you control. A failed check leaves the saved address, token, and
+subscription intact. An HTTPS connection cannot be changed to HTTP. Moving
+between plaintext private addresses requires a newly issued token and an
+explicitly trusted private network.
+
+If the saved connection has never established its environment ID, test the
+unchanged saved connection first, or use a newly issued token. For a different
+environment, enter a token issued there and explicitly allow the environment
+change in **Test**. The test checks all existing bindings and shows a reference
+for the candidate. **Save** confirms that specific environment and rechecks the
+descriptor before sending the replacement token.
+If any bound account differs or is absent, add a separate connection and review
+its accounts before switching providers. An accepted environment change starts
+new usage revisions. Moving the same environment preserves current bindings
+and usage revisions.
 
 ### Rotate or revoke
 

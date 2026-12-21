@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import socket
+import ssl
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -31,11 +32,12 @@ from app.models import (
     UsageObservation,
     UsageSnapshot,
 )
-from app.t3code import importer, manager as manager_module
+from app.t3code import client as t3_client, importer, manager as manager_module
 from app.t3code.client import parse_accounts
 from app.t3code.manager import BACKOFF_MAX_SECONDS, BACKOFF_MIN_SECONDS, T3ConnectionManager, backoff_seconds
 from db_fixtures import fixture_engine
 from fake_t3 import EMAIL, SENTINELS, TOKEN, FakeT3, codex, eventually, iso, now, provider, window
+from fake_t3 import test_certificate as certificate_for
 
 ADMIN = {"Authorization": "Bearer test-admin-session-token-123"}
 BASE = "/api/v1/t3-connections"
@@ -198,22 +200,26 @@ async def test_periodic_sync_reuses_the_open_subscription(api, t3, db):
 
 
 @pytest.mark.asyncio
-async def test_claude_sync_only_connects_to_t3_and_starts_no_process(api, t3, monkeypatch):
+async def test_claude_sync_only_connects_to_t3_and_starts_no_process(api, t3, db, monkeypatch):
     def refuse(*_, **__):
         raise AssertionError("a sync must not start a process")
 
     connect_socket = socket.socket.connect
     resolve = socket.getaddrinfo
     attempted = []
+    destinations = {("127.0.0.1", t3.port)}
+    database_url = db.kw["bind"].url
+    if database_url.drivername == "postgresql+asyncpg":
+        destinations.add((database_url.host, database_url.port or 5432))
 
     def only_t3_socket(sock, destination):
-        if isinstance(destination, tuple) and destination != ("127.0.0.1", t3.port):
+        if isinstance(destination, tuple) and destination not in destinations:
             attempted.append(destination)
             raise AssertionError("unexpected network destination")
         return connect_socket(sock, destination)
 
     def only_t3_host(host, *args, **kwargs):
-        if host != "127.0.0.1":
+        if host not in {address for address, _ in destinations}:
             attempted.append(host)
             raise AssertionError("unexpected DNS lookup")
         return resolve(host, *args, **kwargs)
@@ -229,6 +235,8 @@ async def test_claude_sync_only_connects_to_t3_and_starts_no_process(api, t3, mo
     assert (await api.post("/api/v1/poll")).status_code == 200
     assert (await api.post(f"/api/v1/configs/{config['id']}/poll")).status_code == 200
     assert [name for name, _ in t3.rpcs] == ["subscribeServerConfig"]
+    assert (await api.post(f"{BASE}/{connection['id']}/test")).status_code == 200
+    assert [name for name, _ in t3.rpcs] == ["subscribeServerConfig", "subscribeServerConfig"]
     assert t3.upstream_requests == 0 and attempted == []
 
 
@@ -446,6 +454,80 @@ async def test_claude_import_and_partial_reset(api, t3, db, plan):
     values = metrics(await usage(api, config["id"]))
     assert values["five_hour_used_percent"] == 0
     assert "seven_day_opus_used_percent" not in values
+
+
+@pytest.mark.asyncio
+async def test_claude_retained_model_quota_is_stale_then_leaves_current_analytics(api, t3, db):
+    checked = now()
+    standard = window("five_hour", "session", 25, at=checked)
+    model = window("seven_day_opus", "weekly", 85, at=checked)
+    t3.providers = [provider("claude", "claudeAgent", windows=[standard, model], checked=checked)]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    config_id = config["id"]
+    rule = {"metric": "seven_day_opus_used_percent", "direction": "increasing", "warning": 80}
+    assert (await api.patch(f"/api/v1/configs/{config_id}", json={"alert_thresholds": [rule]})).status_code == 200
+    assert (await usage(api, config_id))["alert_state"] == "warning"
+
+    await push(
+        api,
+        t3,
+        connection,
+        [provider("claude", "claudeAgent", windows=[standard], checked=checked + timedelta(seconds=1))],
+    )
+    row = await usage(api, config_id)
+    assert row["latest"]["raw"]["t3_code"]["windows"]["seven_day_opus"]["status"] == "stale"
+    assert row["alert_state"] == "normal"
+    assert row["historical_alerts"][0]["metric"] == "seven_day_opus_used_percent"
+
+    damaged = model | {"resetsAt": "invalid"}
+    await push(
+        api,
+        t3,
+        connection,
+        [provider("claude", "claudeAgent", windows=[standard, damaged], checked=checked + timedelta(seconds=2))],
+    )
+    row = await usage(api, config_id)
+    assert row["health"]["status"] != "healthy"
+    assert metrics(row)["seven_day_opus_used_percent"] == 85
+    assert row["alert_state"] == "normal"
+
+    models = [
+        window(f"seven_day_model_{index}", "weekly", 10, at=checked) for index in range(t3_client.MAX_WINDOWS - 1)
+    ]
+    await push(
+        api,
+        t3,
+        connection,
+        [provider("claude", "claudeAgent", windows=[standard, *models], checked=checked + timedelta(seconds=3))],
+    )
+    row = await usage(api, config_id)
+    latest = row["latest"]["raw"]["t3_code"]["windows"]
+    assert len(latest) == t3_client.MAX_WINDOWS and "seven_day_opus" not in latest
+    assert len(await rows(db, UsageSnapshot)) == 1
+    catalog = (await api.get(f"/api/v1/analytics/providers/{config_id}")).json()["metrics"]
+    assert "seven_day_opus_used_percent" not in {metric["label"] for metric in catalog}
+    result = await api.get(f"/api/v1/analytics/providers/{config_id}/timeseries?metric=seven_day_opus_used_percent")
+    assert result.status_code == 200
+    obs = [row for row in await rows(db, UsageObservation) if row.metric == "seven_day_opus_used_percent"]
+    assert len(obs) == 1 and obs[0].reset_at is not None
+
+
+@pytest.mark.parametrize("bad_kind", [None, "session", "unrecognized"])
+@pytest.mark.asyncio
+async def test_claude_rejects_ambiguous_or_malformed_model_windows(api, t3, bad_kind):
+    standard = window("five_hour", "session", 25)
+    model = window("seven_day_opus", "weekly", 20)
+    t3.providers = [provider("claude", "claudeAgent", windows=[standard, model])]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    corrupt = model | {"usedPercent": 95}
+    windows = [standard, model, corrupt] if bad_kind is None else [standard, corrupt | {"kind": bad_kind}]
+    latest = provider("claude", "claudeAgent", windows=windows, checked=now() + timedelta(seconds=1))
+    await push(api, t3, connection, [latest])
+    row = await usage(api, config["id"])
+    assert row["health"]["status"] != "healthy"
+    assert metrics(row)["seven_day_opus_used_percent"] == 20
 
 
 @pytest.mark.asyncio
@@ -921,19 +1003,164 @@ async def test_revoked_token_is_reported_and_rotation_repairs_it(api, t3, monkey
     assert (await sync(api, connection))["error"] is None
 
 
+@pytest_asyncio.fixture
+async def secure_t3(tmp_path, monkeypatch):
+    cert, key = certificate_for("t3.test", "127.0.0.1")
+    (tmp_path / "cert").write_bytes(cert)
+    (tmp_path / "key").write_bytes(key)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(tmp_path / "cert", tmp_path / "key")
+    real_context, resolve = t3_client._ssl_context, socket.getaddrinfo
+
+    def trust_test_ca():
+        context = real_context()
+        context.load_verify_locations(cadata=cert.decode())
+        return context
+
+    def resolve_test_names(host, *args, **kwargs):
+        if host in {"t3.test", "wrong.test"}:
+            host = "127.0.0.1"
+        return resolve(host, *args, **kwargs)
+
+    monkeypatch.setattr(t3_client, "_ssl_context", trust_test_ca)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve_test_names)
+    async with FakeT3(ssl=tls) as server:
+        yield server
+
+
+@pytest.mark.asyncio
+async def test_saved_probe_pins_identity_and_migration_preserves_binding(api, t3, secure_t3, db):
+    connection = await connect(api, t3, is_enabled=False)
+    path = f"{BASE}/{connection['id']}"
+    candidate = f"https://t3.test:{secure_t3.port}"
+    moved = {"base_url": candidate, "revision": connection["revision"], "confirm_token_reuse": True}
+    assert (await api.patch(path, json=moved)).json()["detail"]["code"] == "environment_unverified"
+    tested = await api.post(f"{path}/test")
+    assert tested.status_code == 200 and TOKEN not in tested.text
+    assert [name for name, _ in t3.rpcs] == ["subscribeServerConfig"]
+    connection = (await api.patch(path, json={"is_enabled": True})).json()
+    await eventually(lambda: t3_code.manager.accounts(connection["id"]))
+    connection = (await api.get(BASE)).json()[0]
+    config = await bind(api, connection)
+    assert len(await rows(db, UsageSnapshot)) == 1
+    (original,) = await rows(db, T3Connection)
+    secure_t3.providers = t3.providers
+
+    moved["revision"] = connection["revision"]
+    assert (await api.post(f"{path}/test", json=moved)).status_code == 200
+    assert (await rows(db, T3Connection))[0].base_url == t3.url
+    assert (await api.patch(path, json=moved | {"confirm_token_reuse": False})).json()["detail"][
+        "code"
+    ] == "confirm_token_reuse"
+    changed = await api.patch(path, json=moved)
+    assert changed.status_code == 200 and TOKEN not in changed.text
+    assert changed.json()["base_url"] == candidate
+    assert (await rows(db, T3Connection))[0].encrypted_token == original.encrypted_token
+    await eventually(lambda: len(secure_t3.sockets) == 1 and not t3.sockets)
+    assert [snapshot.config_revision for snapshot in await rows(db, UsageSnapshot)] == [1]
+    async with db() as session:
+        assert (await session.get(T3Binding, config["id"])).connection_id == connection["id"]
+    assert secure_t3.upstream_requests == t3.upstream_requests == 0
+    assert {name for name, _ in secure_t3.rpcs} == {"subscribeServerConfig"}
+
+    moved.update(base_url=secure_t3.url, revision=changed.json()["revision"])
+    assert (await api.patch(path, json=moved)).status_code == 200
+    assert (await api.patch(path, json={"base_url": t3.url, "token": "new-private-token-123456789"})).json()["detail"][
+        "code"
+    ] == "https_downgrade"
+
+
+@pytest.mark.asyncio
+async def test_stored_token_candidate_failures_leave_the_working_origin(api, t3, secure_t3, db, monkeypatch):
+    connection = await connect(api, t3)
+    path = f"{BASE}/{connection['id']}"
+    moved = {"base_url": secure_t3.url, "revision": connection["revision"], "confirm_token_reuse": True}
+    secure_t3.environment_id = "different-env"
+    for method, url in [(api.patch, path), (api.post, f"{path}/test")]:
+        response = await method(url, json=moved)
+        assert response.json()["detail"]["code"] == "server_identity_changed"
+    assert all(token is None for _, token in secure_t3.http)
+
+    # A copied descriptor cannot make a certificate for a different hostname valid.
+    secure_t3.environment_id = t3.environment_id
+    secure_t3.http.clear()
+    refused = await api.patch(path, json=moved | {"base_url": f"https://wrong.test:{secure_t3.port}"})
+    assert refused.json()["detail"]["code"] == "tls_failed"
+    assert secure_t3.http == []
+
+    # A second lookup would point at a blocked address. The probe must finish
+    # against the one TLS endpoint selected for the descriptor.
+    answers = []
+    resolve = socket.getaddrinfo
+
+    def attempt_rebind(host, port, *args, **kwargs):
+        if host == "t3.test":
+            answers.append(host)
+            host = "127.0.0.1" if len(answers) == 1 else "169.254.169.254"
+        return resolve(host, port, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(socket, "getaddrinfo", attempt_rebind)
+        candidate = moved | {"base_url": f"https://t3.test:{secure_t3.port}"}
+        assert (await api.post(f"{path}/test", json=candidate)).status_code == 200
+    assert answers == ["t3.test"]
+    secure_t3.http.clear()
+    refused = await api.patch(path, json=moved | {"trusted_private": False})
+    assert refused.json()["detail"]["code"] == "address_blocked"
+    secure_t3.redirect = "/.well-known/t3/environment"
+    assert (await api.patch(path, json=moved)).json()["detail"]["code"] == "redirect_refused"
+    assert all(token is None for _, token in secure_t3.http)
+    secure_t3.redirect = None
+    secure_t3.session_status = 401
+    assert (await api.patch(path, json=moved)).json()["detail"]["code"] == "auth_failed"
+    (saved,) = await rows(db, T3Connection)
+    assert (saved.base_url, saved.revision, saved.environment_id) == (t3.url, connection["revision"], t3.environment_id)
+    assert (await api.get(BASE)).json()[0]["status"] == "connected"
+
+
+@pytest.mark.asyncio
+async def test_new_address_and_token_require_environment_and_account_confirmation(api, t3, secure_t3, db, monkeypatch):
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    path = f"{BASE}/{connection['id']}"
+    secure_t3.environment_id = "different-env"
+    replacement = "replacement-t3-token-123456789"
+    monkeypatch.setattr("fake_t3.TOKEN", replacement)
+    payload = {"base_url": secure_t3.url, "revision": connection["revision"], "token": replacement}
+    assert (await api.patch(path, json=payload)).json()["detail"]["code"] == "server_identity_changed"
+    assert all(token is None for _, token in secure_t3.http)
+    payload["confirm_environment_change"] = True
+    secure_t3.providers = [codex(email="different@example.com")]
+    assert (await api.post(f"{path}/test", json=payload)).json()["detail"]["code"] == "environment_accounts_changed"
+    secure_t3.providers = [codex()]
+    tested = await api.post(f"{path}/test", json=payload)
+    assert tested.status_code == 200 and tested.json()["environment_changed"]
+    payload["environment_ref"] = tested.json()["environment_ref"]
+    secure_t3.environment_id = "another-candidate"
+    secure_t3.http.clear()
+    assert (await api.patch(path, json=payload)).json()["detail"]["code"] == "server_identity_changed"
+    assert all(token is None for _, token in secure_t3.http)
+    secure_t3.environment_id = "different-env"
+    changed = await api.patch(path, json=payload)
+    assert changed.status_code == 200, changed.text
+    assert (await usage(api, config["id"]))["config"]["source"] == "t3_code"
+    assert (await rows(db, ProviderConfig))[0].usage_revision == 2
+    assert (await rows(db, T3Connection))[0].environment_id == "different-env"
+
+
 @pytest.mark.asyncio
 async def test_token_never_follows_an_edited_address(api, t3, db):
     connection = await connect(api, t3)
     async with FakeT3() as thief:
         refused = await api.patch(f"{BASE}/{connection['id']}", json={"base_url": thief.url})
-        assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "token_required")
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "reuse_requires_https")
         assert thief.http == []
     (stored,) = await rows(db, T3Connection)
     assert stored.base_url == t3.url
 
 
 @pytest.mark.asyncio
-async def test_replaced_server_is_refused_until_a_token_is_entered(api, t3):
+async def test_replaced_server_is_refused_until_a_token_is_entered(api, t3, monkeypatch):
     connection = await connect(api, t3)
     await sync(api, connection)
     t3.environment_id = "env-2"
@@ -945,7 +1172,19 @@ async def test_replaced_server_is_refused_until_a_token_is_entered(api, t3):
 
     await eventually(refused)
     assert not [token for _, token in t3.http if token]
-    await api.patch(f"{BASE}/{connection['id']}", json={"token": TOKEN, "base_url": t3.url})
+    replacement = "new-environment-token-123456789"
+    monkeypatch.setattr("fake_t3.TOKEN", replacement)
+    path = f"{BASE}/{connection['id']}"
+    proposal = {
+        "token": replacement,
+        "base_url": t3.url,
+        "revision": connection["revision"],
+        "confirm_environment_change": True,
+    }
+    tested = await api.post(f"{path}/test", json=proposal)
+    assert tested.status_code == 200, tested.text
+    updated = await api.patch(path, json=proposal | {"environment_ref": tested.json()["environment_ref"]})
+    assert updated.status_code == 200, updated.text
     await eventually(lambda: t3_code.manager.accounts(connection["id"]))
 
 
@@ -1308,37 +1547,53 @@ async def _still_waiting(task):
     return not done
 
 
+@pytest.mark.parametrize("competing", ["rotation", "address", "delete"])
 @pytest.mark.asyncio
-async def test_concurrent_token_rotation_and_address_change_never_mix(api, t3, db):
-    """A token entered for one server must not end up stored next to another address."""
-    connection = await connect(api, t3, is_enabled=False)
-    crypto = CryptoService(settings.encryption_key)
+async def test_candidate_cannot_overwrite_a_concurrent_change(api, t3, secure_t3, db, monkeypatch, competing):
+    connection = await connect(api, t3)
     path = f"{BASE}/{connection['id']}"
-    async with FakeT3() as other:
-        async with db() as session:
-            row = await importer.lock_connection(session, connection["id"])
-            rotation = asyncio.create_task(
-                api.patch(path, json={"token": "meant-for-the-first-server", "base_url": t3.url, "is_enabled": True})
-            )
-            assert await _still_waiting(rotation)
-            row.base_url, row.encrypted_token = other.url, crypto.encrypt("meant-for-the-other-server")
-            row.revision += 1
-            await session.commit()
-        assert (await rotation).status_code == 200
-        await eventually(lambda: t3.http)
-        (stored,) = await rows(db, T3Connection)
-        assert (stored.base_url, crypto.decrypt(stored.encrypted_token)) == (t3.url, "meant-for-the-first-server")
-        assert other.http == []
+    original = t3_code._probe
+    entered, resume = asyncio.Event(), asyncio.Event()
+    hostname = f"https://t3.test:{secure_t3.port}"
 
-        # Without a token, the address that is stored by then decides.
-        async with db() as session:
-            row = await importer.lock_connection(session, connection["id"])
-            edit = asyncio.create_task(api.patch(path, json={"base_url": t3.url, "name": "renamed"}))
-            assert await _still_waiting(edit)
-            row.base_url, row.encrypted_token = other.url, crypto.encrypt("meant-for-the-other-server")
-            row.revision += 1
-            await session.commit()
-        assert (await edit).json()["detail"]["code"] == "token_required"
+    async def blocked_probe(session, target):
+        reply = await original(session, target)
+        if target.base_url == hostname:
+            entered.set()
+            await resume.wait()
+        return reply
+
+    monkeypatch.setattr(t3_code, "_probe", blocked_probe)
+    proposed = {"base_url": hostname, "confirm_token_reuse": True, "revision": connection["revision"]}
+    migration = asyncio.create_task(api.patch(path, json=proposed))
+    await asyncio.wait_for(entered.wait(), 5)
+    try:
+        if competing == "delete":
+            assert (await api.delete(path)).status_code == 204
+        elif competing == "address":
+            assert (await api.patch(path, json=proposed | {"base_url": secure_t3.url})).status_code == 200
+        else:
+            replacement = "replacement-t3-token-123456789"
+            monkeypatch.setattr("fake_t3.TOKEN", replacement)
+            assert (await api.patch(path, json={"base_url": t3.url, "token": replacement})).status_code == 200
+    finally:
+        resume.set()
+    result = await migration
+    assert result.status_code == (404 if competing == "delete" else 409), result.text
+    stored = await rows(db, T3Connection)
+    assert not stored or stored[0].base_url == (secure_t3.url if competing == "address" else t3.url)
+    if competing == "rotation":
+        assert CryptoService(settings.encryption_key).decrypt(stored[0].encrypted_token) == replacement
+
+
+@pytest.mark.asyncio
+async def test_connection_can_be_disabled_if_stored_token_cannot_be_decrypted(api, t3, db):
+    connection = await connect(api, t3)
+    async with db() as session:
+        await session.execute(update(T3Connection).values(encrypted_token="unusable"))
+        await session.commit()
+    result = await api.patch(f"{BASE}/{connection['id']}", json={"is_enabled": False, "base_url": t3.url})
+    assert result.status_code == 200 and result.json()["is_enabled"] is False
 
 
 @pytest.mark.asyncio
