@@ -1,7 +1,10 @@
 import asyncio
+import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -142,11 +145,24 @@ async def test_providers_include_icons():
     assert by_id["firecrawl"]["icon"]["viewBox"] == "0 0 50 72"
     assert by_id["opencode-go"]["icon"]["viewBox"] == "0 0 240 300"
     assert by_id["opencode-go"]["icon"]["path"] == "M180 60H60V120H180V60ZM240 300H0V0H240V300Z"
-    assert by_id["claude_code"]["icon"]["path"] != by_id["anthropic"]["icon"]["path"]
-    assert by_id["claude_code"]["icon"]["viewBox"] == "0 0 24 24"
-    assert by_id["claude_code"]["icon"]["color"] is None
+    assert [name for name, item in by_id.items() if item["icon"] and item["icon"]["color"]] == ["claude_code"]
     assert by_id["minimax"]["icon"] is None
     assert by_id["custom_http"]["icon"] is None
+
+
+@pytest.mark.asyncio
+async def test_claude_code_serves_the_official_spark():
+    svg = (Path(__file__).parents[2] / "docs/public/icons/claude-spark.svg").read_bytes()
+    # Git blob ID of the press kit file, so neither copy can be redrawn or replaced.
+    assert hashlib.sha1(b"blob %d\0" % len(svg) + svg).hexdigest() == "64fe70ca8f5df8a42f00ea080c8102540840aae7"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/providers")
+    icon = next(provider["icon"] for provider in response.json() if provider["id"] == "claude_code")
+    assert icon == {
+        "viewBox": "0 0 94 94",
+        "path": re.search(r'<path d="([^"]+)"', svg.decode())[1],
+        "color": "#D97757",
+    }
 
 
 @pytest.mark.asyncio

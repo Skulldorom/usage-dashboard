@@ -38,8 +38,10 @@ that T3 Code's upstream collection is authorized. The permission decision for
 remains separate and blocked. The [standalone collector](/configuration/claude-code-collector)
 is an alternative based on the documented status line.
 
-The dashboard identifies the provider by name and uses a generic quota icon.
-Anthropic publishes separate approval requirements for logos in its
+The dashboard shows the Claude spark from Anthropic's press kit next to the
+provider name, whether the quota comes from T3 Code or the collector. The logo
+only identifies the provider and implies no endorsement. Anthropic publishes
+separate approval requirements for logos in its
 [Trademark Guidelines](https://www.anthropic.com/legal/trademark-guidelines).
 
 ## What can be imported
