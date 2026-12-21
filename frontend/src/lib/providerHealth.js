@@ -40,8 +40,8 @@ const CLAUDE_CODE_ACTIVE_MS = 30 * 60_000
 
 const SECTION_BUILDERS = {
   codex: { build: codexLimitSections, bar: 'remaining', labels: CODEX_LIMIT_METRIC_LABELS },
-  'opencode-go': { build: opencodeGoLimitSections, bar: 'percent', labels: OPENCODEGO_LIMIT_METRIC_LABELS },
-  minimax: { build: minimaxLimitSections, bar: 'percent', labels: MINIMAX_LIMIT_METRIC_LABELS },
+  'opencode-go': { build: opencodeGoLimitSections, bar: 'remainingPercent', labels: OPENCODEGO_LIMIT_METRIC_LABELS },
+  minimax: { build: minimaxLimitSections, bar: 'remainingPercent', labels: MINIMAX_LIMIT_METRIC_LABELS },
 }
 
 const isCollector = (config) => config?.provider === 'claude_code' && !isT3Source(config)

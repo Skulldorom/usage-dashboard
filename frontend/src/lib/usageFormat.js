@@ -95,6 +95,20 @@ export function metricPercent(metric, provider) {
     : null
 }
 
+const USED_LABEL = /(^|_)(used|usage)(_|$)/
+
+// How much of a progress bar to fill for a metric: the share of the allowance
+// that is left, so a full bar always means plenty remaining. Text keeps the
+// provider's own figure; only the bar is oriented. A ratio whose meaning is not
+// known stays as it is.
+export function metricBarPercent(metric, provider) {
+  if (isCodexPercentMetric(provider, metric)) return codexRemainingValue(metric)
+  const share = metricPercent(metric, provider) ??
+    (metric.unit === '%' && typeof metric.value === 'number' ? Math.min(100, Math.max(0, metric.value)) : null)
+  if (share === null) return null
+  return USED_LABEL.test(metric.label) ? 100 - share : share
+}
+
 export function formatPercent(value) { return `${Math.round(value)}%` }
 
 export function formatMetricLabel(label, provider) {
@@ -214,6 +228,8 @@ export function opencodeGoLimitSections(metrics) {
       remainingLabel: usageLabel,
       usageLabel,
       percent: usedValue ?? fallbackPercent,
+      // The bar shows what is left, whichever figure the provider reports.
+      remainingPercent: percentRemainingValue ?? fallbackPercent,
       resetAt: resetValue,
       resetLabel: resetValue ? formatResetTime(resetValue, { includeDate }) : null,
       relativeLabel: resetValue ? formatRelativeReset(resetValue) : null,
@@ -246,6 +262,7 @@ export function minimaxLimitSections(metrics) {
       remainingLabel: usageLabel,
       usageLabel,
       percent: usedValue,
+      remainingPercent: remainingValue,
       resetAt: resetValue,
       resetLabel: resetValue ? formatResetTime(resetValue, { includeDate }) : null,
       relativeLabel: resetValue ? formatRelativeReset(resetValue) : null,
@@ -334,6 +351,7 @@ export function overallUsageGroups(items, now = Date.now()) {
         const label = windowStatus === 'stale' ? `${metricLabel} (last known)` : metricLabel
         const percent = metricPercent(metric, provider)
         const value = formatMetricValue(metric, provider, percent)
+        const bar = metricBarPercent(metric, provider)
         const entry = {
           id: `${item.config.id}:${metric.label}`,
           provider,
@@ -342,12 +360,12 @@ export function overallUsageGroups(items, now = Date.now()) {
           value,
           numericValue: metric.value,
           unit: metric.unit || 'units',
-          percent,
+          percent: bar,
           tooltip: metricTooltip({ providerLabel, metricLabel: label, value }),
         }
 
         if (isPercentBasedMetric(metric)) {
-          percentMetrics.push({ ...entry, percent: percent ?? Math.min(100, Math.max(0, metric.value)) })
+          percentMetrics.push({ ...entry, percent: bar ?? Math.min(100, Math.max(0, metric.value)) })
         } else {
           unitMetrics.push(entry)
         }
@@ -394,10 +412,12 @@ export function firecrawlSummary(metrics) {
   const creditsRemaining = metrics.find((metric) => metric.label === 'credits_remaining' && metric.value !== null && metric.value !== undefined)
   if (!usagePercent || !creditsRemaining) return null
 
+  const used = Math.min(100, Math.max(0, usagePercent.value))
   return {
     label: 'Firecrawl credits',
-    value: `${usagePercent.value}% • ${creditsRemaining.value} credits left`,
-    percent: Math.min(100, Math.max(0, usagePercent.value)),
+    value: `${usagePercent.value}% used • ${creditsRemaining.value} credits left`,
+    // The bar shows the share of credits left.
+    percent: 100 - used,
   }
 }
 

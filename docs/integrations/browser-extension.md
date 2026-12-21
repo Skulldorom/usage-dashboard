@@ -34,6 +34,24 @@ it is stale, uncertain, reset, or not reported. Versions 1.2.5 and earlier show
 only one metric: the 5-hour remaining percentage, or the weekly one when the
 5-hour window is unavailable. The collector credential is never part of this data.
 
+## What the popup shows
+
+Versions after 1.2.6 interpret `/usage` the same way the dashboard does:
+
+- Every quota bar shows remaining capacity, as on the dashboard. Windows that
+  have reset, are missing, or were not reported show no bar; stale values are
+  marked as last known.
+- Each provider has the dashboard's health dot (pulsing green live, steady green
+  idle, yellow degraded, red unavailable) with the same status details, and a
+  **Via T3 Code** badge for imported quota.
+- Alerts follow the dashboard's current alerts: a window that resets or stops
+  being current while the popup is open retires its alert, without a new request.
+- Claude Code model allowances imported from T3 Code (`seven_day_*`) appear as
+  separate windows.
+
+The extension needs no new permissions for this and still reads only
+`/usage`, `/poll/status`, and `/providers` with its existing token.
+
 ## Overriding extension IDs (dev/testing)
 
 The frontend resolves browser extension IDs at runtime through

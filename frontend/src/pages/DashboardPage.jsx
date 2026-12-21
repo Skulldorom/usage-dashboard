@@ -29,6 +29,7 @@ import {
   alertMessage,
   alertSeverity,
   firecrawlSummary,
+  metricBarPercent,
   formatDateTime,
   formatMetricLabel,
   formatMetricValue,
@@ -630,6 +631,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
                 const reset = inResetWindow(metric.label, resetPrefixes);
                 const percent = reset ? null : metricPercent(metric, config.provider);
                 const value = reset ? "Unavailable" : formatMetricValue(metric, config.provider, percent);
+                const bar = reset ? null : metricBarPercent(metric, config.provider);
                 return (
                   <Box className="metric-row" key={metric.label}>
                     <Stack
@@ -645,9 +647,9 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
                         {value}
                       </Typography>
                     </Stack>
-                    {percent !== null && (
+                    {bar !== null && (
                       <GraphProgress
-                        value={percent}
+                        value={bar}
                         title={`${displayName} · ${formatMetricLabel(metric.label, config.provider)}: ${value}`}
                         sx={{ mt: 1 }}
                       />

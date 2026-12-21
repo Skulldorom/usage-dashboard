@@ -1,7 +1,7 @@
 import React from 'react'
 import { renderToString } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import { ProviderCard } from './UsageDashboardPage.jsx'
+import { ProviderCard, QuotaWindow } from './UsageDashboardPage.jsx'
 
 const row = {
   displayName: 'OpenAI Codex', billing: 'Subscription', quality: 'stale', cost: { value: null }, tokens: null, requests: null, pricingModel: 'subscription',
@@ -20,4 +20,16 @@ it('keeps connection health, range quality and quota apart', () => {
 
 it('claims nothing about a connection it knows nothing about', () => {
   expect(render({ health: undefined })).not.toContain('health-dot')
+})
+
+it('fills quota bars by the share left', () => {
+  const bar = (window) => {
+    const html = renderToString(React.createElement(QuotaWindow, { window: { label: 'weekly', ...window } }))
+    return /aria-valuenow="([^"]*)"/.exec(html)?.[1] ?? null
+  }
+  expect(bar({ used_pct: 22 })).toBe('78')
+  expect(bar({ used_pct: 53, remaining_pct: 47 })).toBe('47')
+  expect(bar({ used_pct: 100 })).toBe('0')
+  expect(bar({ used_pct: 0 })).toBe('100')
+  expect(bar({ used_pct: null })).toBeNull()
 })
