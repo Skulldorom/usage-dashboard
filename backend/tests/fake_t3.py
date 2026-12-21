@@ -79,7 +79,8 @@ def codex(session=40, weekly=20, **kwargs):
 
 
 class FakeT3:
-    def __init__(self, providers=None):
+    def __init__(self, providers=None, *, ssl=None):
+        self.ssl = ssl
         self.providers = providers if providers is not None else [codex()]
         self.version = "0.1.17"
         self.protocol = 2
@@ -103,7 +104,8 @@ class FakeT3:
 
     @property
     def url(self):
-        return f"http://127.0.0.1:{self.port}"
+        scheme = "https" if self.ssl else "http"
+        return f"{scheme}://127.0.0.1:{self.port}"
 
     def config(self):
         return {
@@ -186,7 +188,7 @@ class FakeT3:
             await socket.close()
 
     async def __aenter__(self):
-        self._server = await serve(self._handle, "127.0.0.1", 0, process_request=self._http)
+        self._server = await serve(self._handle, "127.0.0.1", 0, process_request=self._http, ssl=self.ssl)
         self.port = self._server.sockets[0].getsockname()[1]
         return self
 
@@ -205,3 +207,36 @@ async def eventually(check, timeout=5.0):
             if result:
                 return result
             await asyncio.sleep(0.02)
+
+
+def test_certificate(name, ip=None):
+    from ipaddress import ip_address
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.now(UTC)
+    names = [x509.DNSName(name)]
+    if ip:
+        names.append(x509.IPAddress(ip_address(ip)))
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    pem = serialization.Encoding.PEM
+    return certificate.public_bytes(pem), key.private_bytes(
+        pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )

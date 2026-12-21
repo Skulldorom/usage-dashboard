@@ -75,9 +75,6 @@ const CLAUDE_CODE_WINDOWS = [
   { prefix: 'weekly', name: 'Weekly', title: 'Weekly usage limit', includeDate: true },
 ]
 
-export const CLAUDE_CODE_LIMIT_METRIC_LABELS = CLAUDE_CODE_WINDOWS.flatMap(({ prefix }) =>
-  ['remaining_percent', 'used_percent', 'reset_at'].map((suffix) => `${prefix}_${suffix}`))
-
 const WINDOW_NOTES = {
   unavailable: 'Not reported by Claude Code yet.',
   expired: 'This window has reset. Waiting for new data from Claude Code.',
@@ -93,8 +90,22 @@ function trimPercent(value) {
 // unavailable instead of disappearing or looking like a full allowance.
 export function claudeCodeLimitSections(snapshot, now = Date.now()) {
   const byLabel = new Map((snapshot?.metrics || []).map((metric) => [metric.label, metric.value]))
-  const views = snapshot?.raw?.collector?.windows || {}
-  return CLAUDE_CODE_WINDOWS.map(({ prefix, title, includeDate }) => {
+  const t3 = snapshot?.raw?.t3_code
+  const views = t3?.windows || snapshot?.raw?.collector?.windows || {}
+  const notes = t3 ? {
+    unavailable: 'T3 Code has no quota reading for this window yet.',
+    expired: 'This window has reset. Waiting for a new reading from T3 Code.',
+    stale: 'Stale: last known value.',
+  } : WINDOW_NOTES
+  const modelWindows = Object.keys(t3?.windows || {})
+    .filter((key) => key.startsWith('seven_day_'))
+    .map((prefix) => ({
+      prefix,
+      title: `Weekly usage limit · ${prefix.slice('seven_day_'.length).split('_').filter(Boolean)
+        .map((word) => word[0].toUpperCase() + word.slice(1)).join(' ')}`,
+      includeDate: true,
+    }))
+  return [...CLAUDE_CODE_WINDOWS, ...modelWindows].map(({ prefix, title, includeDate }) => {
     const view = views[prefix] || {}
     const used = byLabel.get(`${prefix}_used_percent`)
     const resetAt = byLabel.get(`${prefix}_reset_at`) || view.resets_at || null
@@ -110,7 +121,7 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
       remainingLabel: open ? `${trimPercent(used)} used / ${trimPercent(100 - used)} remaining` : 'Unavailable',
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,
       relativeLabel: open ? formatRelativeReset(resetAt, now) : null,
-      note: WINDOW_NOTES[status] || null,
+      note: notes[status] || null,
       conflict: open && view.conflict
         ? `Uncertain: another report says ${trimPercent(view.conflict.used_percent)} used. The highest value is shown.`
         : null,

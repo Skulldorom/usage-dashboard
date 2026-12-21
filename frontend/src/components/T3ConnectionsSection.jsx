@@ -33,6 +33,8 @@ import {
   t3SessionCommands,
   accountTitle,
   bindingState,
+  candidatePayload,
+  connectionMoved,
   connectionPayload,
   connectionProblem,
   connectionStatus,
@@ -113,6 +115,7 @@ function TokenSetup({ rotating }) {
 export function ConnectionForm({ form, saved, onChange }) {
   const set = (name) => (event) => onChange({ ...form, [name]: event.target.value })
   const check = (name) => (event) => onChange({ ...form, [name]: event.target.checked })
+  const moved = connectionMoved(form, saved)
   return (
     <Stack spacing={2} sx={{ mt: 1 }}>
       <Typography variant="body2" color="text.secondary">
@@ -120,7 +123,7 @@ export function ConnectionForm({ form, saved, onChange }) {
       </Typography>
       <Alert severity="warning">
         A T3 Code read token is not limited to usage. Whoever holds it can also read your threads, projects and settings, and can ask
-        T3 Code to refresh its providers. It is stored encrypted and only ever sent to this server.{' '}
+        T3 Code to refresh its providers. It is stored encrypted and sent only to the authorized address.{' '}
         <a href={T3_DOCS_URL} target="_blank" rel="noreferrer">What the token can do</a>
       </Alert>
       <TokenSetup rotating={Boolean(saved)} />
@@ -133,8 +136,24 @@ export function ConnectionForm({ form, saved, onChange }) {
         value={form.token}
         onChange={set('token')}
         required={!saved}
-        helperText={saved ? 'Leave blank to keep the stored token.' : 'Tokens with more than orchestration:read are refused.'}
+        helperText={saved ? 'Leave blank to reuse the stored token for Test and Save.' : 'Tokens with more than orchestration:read are refused.'}
       />
+      {moved && !form.token.trim() && (
+        <Alert severity="warning">
+          The HTTPS certificate verifies the destination hostname or IP. T3 Code’s public environment ID is only a consistency check.
+          Confirm you control this destination, including any proxy that handles the token.
+          <FormControlLabel
+            control={<Checkbox checked={Boolean(form.confirm_token_reuse)} onChange={check('confirm_token_reuse')} />}
+            label="Send the stored token to this address"
+          />
+        </Alert>
+      )}
+      {saved && form.token.trim() && (
+        <FormControlLabel
+          control={<Checkbox checked={Boolean(form.confirm_environment_change)} onChange={check('confirm_environment_change')} />}
+          label="Test a different environment with the replacement token"
+        />
+      )}
       <FormControlLabel control={<Checkbox checked={form.trusted_private} onChange={check('trusted_private')} />} label="Trusted private network" />
       <Typography variant="caption" color="text.secondary" sx={{ mt: '-8px !important' }}>
         Allows private addresses and plain http. Over http, others on that network can read the token.
@@ -153,10 +172,14 @@ function ConnectionDialog({ connection, onClose, onSaved }) {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [result, setResult] = useState(null)
+  const [revision, setRevision] = useState(connection?.revision)
+  const saved = connection && { ...connection, revision }
   const problem = connectionProblem(form, connection)
 
   function change(next) {
-    setForm(next)
+    setForm(next.base_url !== form.base_url || next.token !== form.token || next.trusted_private !== form.trusted_private
+      ? { ...next, confirm_token_reuse: false, confirm_environment_change: false }
+      : next)
     setResult(null)
     setError('')
   }
@@ -175,12 +198,17 @@ function ConnectionDialog({ connection, onClose, onSaved }) {
   }
 
   const test = () => run('test', async () => {
-    const { base_url, token, trusted_private } = connectionPayload(form)
-    setResult(await api.testT3Connection({ base_url, token, trusted_private }))
+    const candidate = candidatePayload(form, saved)
+    const tested = saved
+      ? await api.testSavedT3Connection(saved.id, candidate)
+      : await api.testT3Connection(candidate)
+    if (tested.revision != null) setRevision(tested.revision)
+    setResult(tested)
   })
 
   const save = () => run('save', async () => {
-    const payload = connectionPayload(form)
+    const payload = connectionPayload(form, saved)
+    if (result?.environment_changed) payload.environment_ref = result.environment_ref
     await (connection ? api.updateT3Connection(connection.id, payload) : api.createT3Connection(payload))
     await onSaved()
   })
@@ -191,13 +219,21 @@ function ConnectionDialog({ connection, onClose, onSaved }) {
       <DialogContent>
         <ConnectionForm form={form} saved={connection} onChange={change} />
         {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
-        {result && <Box sx={{ mt: 2 }}><TestResult result={result} /></Box>}
+        {result && <Box sx={{ mt: 2 }}>
+          <TestResult result={result} />
+          {result.environment_changed && (
+            <Alert severity="warning">
+              The test verified all bound accounts on environment {result.environment_ref.slice(0, 12)}.
+              Save to confirm this environment and start separate usage history.
+            </Alert>
+          )}
+        </Box>}
         {problem && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>{problem}</Typography>}
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 3 }}>
         <Button color="inherit" onClick={onClose} disabled={Boolean(busy)}>Cancel</Button>
-        <Button onClick={test} disabled={Boolean(busy || problem) || !form.token.trim()}>{busy === 'test' ? 'Testing…' : 'Test'}</Button>
-        <Button variant="contained" onClick={save} disabled={Boolean(busy || problem)}>{busy === 'save' ? 'Saving…' : 'Save'}</Button>
+        <Button onClick={test} disabled={Boolean(busy || problem)}>{busy === 'test' ? 'Testing…' : 'Test'}</Button>
+        <Button variant="contained" onClick={save} disabled={Boolean(busy || problem || (form.confirm_environment_change && form.token.trim() && !result))}>{busy === 'save' ? 'Saving…' : 'Save'}</Button>
       </DialogActions>
     </Dialog>
   )
@@ -244,8 +280,10 @@ export function ImportDialog({ connection, account, configs, measured = new Set(
           </TextField>
           {target && (
             <Alert severity="info">
-              This provider will use T3 Code instead of its current source. Earlier history is kept separately, and a stored direct
-              credential stays encrypted but unused so you can switch back.
+              This provider will use T3 Code and keep earlier history separate.
+              {account.provider === 'claude_code'
+                ? ' You can switch back to the standalone collector. It will need a new quota report.'
+                : ' A stored direct credential stays encrypted so you can switch back.'}
             </Alert>
           )}
           {error && <Alert severity={confirmation ? 'warning' : 'error'}>{error}</Alert>}

@@ -51,7 +51,7 @@ See the complete [Docker Compose guide](https://skulldorom.github.io/usage-dashb
 - 📊 Current quota, balance, usage history, forecasts, and provider health for eight provider types.
 - 💵 PAYG and subscription cost accounting with explicit provenance and pricing coverage.
 - 🧭 Hermes workload attribution by provider, model, profile, request, and session.
-- 🔌 Optional [T3 Code](https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html) source: reuse the Codex and OpenCode Go quota your T3 Code server already collects.
+- 🔌 Optional [T3 Code](https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html) source: reuse the Codex, OpenCode Go, and Claude Code quota your T3 Code server already collects.
 - 🏠 Homepage Dashboard widget with dynamic per-provider rows.
 - 🧩 Chrome/Brave browser extension with one-click setup.
 - 🔔 Alert thresholds and automatic background polling.

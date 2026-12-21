@@ -43,16 +43,30 @@ export const connectionToForm = (connection) => ({
 })
 
 // A blank token means "keep the stored one", so it is left out, never sent.
-export function connectionPayload(form) {
-  const { token, ...rest } = form
-  const payload = {
-    ...rest,
+export function candidatePayload(form, saved) {
+  const token = form.token.trim()
+  const payload = { base_url: form.base_url.trim(), trusted_private: form.trusted_private }
+  if (token) payload.token = token
+  if (saved) {
+    payload.revision = saved.revision
+    if (form.confirm_token_reuse && connectionMoved(form, saved)) payload.confirm_token_reuse = true
+    if (form.confirm_environment_change && token) payload.confirm_environment_change = true
+  }
+  return payload
+}
+
+export function connectionPayload(form, saved) {
+  return {
+    ...candidatePayload(form, saved),
     name: form.name.trim(),
-    base_url: form.base_url.trim(),
+    is_enabled: form.is_enabled,
     sync_interval_seconds: Number(form.sync_interval_seconds),
     stale_after_minutes: Number(form.stale_after_minutes),
   }
-  return token.trim() ? { ...payload, token: token.trim() } : payload
+}
+
+export function connectionMoved(form, saved) {
+  return Boolean(saved && form.base_url.trim().replace(/\/$/, '') !== saved.base_url)
 }
 
 export function connectionProblem(form, saved) {
@@ -60,7 +74,12 @@ export function connectionProblem(form, saved) {
   if (!form.name.trim()) return 'Enter a name.'
   if (!form.base_url.trim()) return 'Enter the server address.'
   if (!saved && !form.token.trim()) return 'Enter a token.'
-  if (saved && form.base_url.trim() !== saved.base_url && !form.token.trim()) return 'Enter the token again when changing the server address.'
+  if (connectionMoved(form, saved)) {
+    const https = /^https:/i.test(form.base_url.trim())
+    if (!https && saved.base_url.startsWith('https:')) return 'An existing HTTPS connection cannot move to HTTP.'
+    if (!form.token.trim() && !https) return 'A stored token can only move to a new HTTPS address.'
+    if (!form.token.trim() && !form.confirm_token_reuse) return 'Authorize using the stored token at this address.'
+  }
   if (/^http:/i.test(form.base_url.trim()) && !form.trusted_private) return 'Plain http needs the trusted private network setting.'
   if (!within(form.sync_interval_seconds, 30, 3600)) return 'The sync interval must be 30 to 3600 seconds.'
   if (!within(form.stale_after_minutes, 5, 1440)) return 'The stale threshold must be 5 to 1440 minutes.'

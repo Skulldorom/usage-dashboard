@@ -13,7 +13,7 @@ const FUTURE = '2099-01-01T00:00:00+00:00'
 const PAST = '2020-01-01T00:00:00+00:00'
 
 const connection = (extra = {}) => ({
-  id: 1, name: 'home', base_url: 'https://t3.example.com', trusted_private: false,
+  id: 1, revision: 7, name: 'home', base_url: 'https://t3.example.com', trusted_private: false,
   is_enabled: true, sync_interval_seconds: 60, stale_after_minutes: 15, status: 'connected', error_message: null,
   server_version: '0.1.17', failed_imports: 0, token_expires_at: FUTURE, last_success_at: PAST, accounts: [], bindings: [], ...extra,
 })
@@ -30,10 +30,18 @@ describe('connection form', () => {
     expect(connectionPayload(form)).not.toHaveProperty('status')
   })
 
-  it('asks for the token again when the address changes', () => {
+  it('requires revision-bound consent to reuse the stored token at a new HTTPS origin', () => {
     const saved = connection()
     expect(connectionProblem(connectionToForm(saved), saved)).toBeNull()
-    expect(connectionProblem({ ...connectionToForm(saved), base_url: 'https://other.example.com' }, saved)).toContain('token again')
+    const moved = { ...connectionToForm(saved), base_url: 'https://other.example.com' }
+    expect(connectionProblem(moved, saved)).toContain('Authorize')
+    const confirmed = { ...moved, confirm_token_reuse: true }
+    expect(connectionProblem(confirmed, saved)).toBeNull()
+    expect(connectionPayload(confirmed, saved)).toMatchObject({
+      base_url: moved.base_url, confirm_token_reuse: true, revision: 7,
+    })
+    expect(connectionPayload(confirmed, saved)).not.toHaveProperty('token')
+    expect(connectionProblem({ ...confirmed, base_url: 'http://10.0.0.5', trusted_private: true }, saved)).toContain('cannot move to HTTP')
   })
 
   it('checks transport and limits before sending', () => {
@@ -131,6 +139,41 @@ describe('provider card', () => {
     expect(output).toContain('60% remaining')
     expect(output).toContain('Updated by T3 Code')
     expect(output).toContain('Imported')
+  })
+
+  it('renders standard and model-specific Claude quota without collector status', () => {
+    const claude = item({
+      five_hour: window('stale'),
+      weekly: window('expired', PAST),
+      seven_day_opus: window('current'),
+    }, [
+      { label: 'five_hour_used_percent', value: 25 },
+      { label: 'five_hour_reset_at', value: FUTURE },
+      { label: 'weekly_used_percent', value: 42 },
+      { label: 'seven_day_opus_used_percent', value: 30 },
+      { label: 'seven_day_opus_reset_at', value: FUTURE },
+    ])
+    Object.assign(claude.config, { provider: 'claude_code', pricing_model: 'subscription', subscription_amount: 100, billing_cadence: 'monthly' })
+    const output = text(render(UsageCard, { item: claude }))
+    expect(output).toContain('Claude Code')
+    expect(output).toContain('25% used / 75% remaining')
+    expect(output).toContain('Stale: last known value.')
+    expect(output).toContain('This window has reset.')
+    expect(output).toContain('Weekly usage limit · Opus')
+    expect(output).toContain('30% used / 70% remaining')
+    expect(output).toContain('Subscription commitment: 100.00 USD / month')
+    expect(output).not.toContain('42%')
+    expect(output).not.toContain('Waiting for the collector')
+  })
+
+  it('shows an absent Claude window as unavailable and renders each quota section once', () => {
+    const claude = item({ five_hour: window('current') }, [{ label: 'five_hour_used_percent', value: 25 }])
+    claude.config.provider = 'claude_code'
+    const output = text(render(UsageCard, { item: claude }))
+    expect(output).toContain('Weekly usage limit Unavailable')
+    expect(output).toContain('T3 Code has no quota reading for this window yet.')
+    expect(output.match(/25% used \/ 75% remaining/g)).toHaveLength(1)
+    expect(output).not.toContain('100% remaining')
   })
 
   it('leaves direct providers unlabelled', () => {
