@@ -47,7 +47,6 @@ import {
   opencodeGoLimitSections,
   overallUsageGroups,
   selectHistoryMetric,
-  visibleProviderAttentionCount,
 } from "../lib/usageFormat.js";
 
 function GraphProgress({ value, title, className = "", sx = {} }) {
@@ -445,7 +444,6 @@ export function UsageCard({ item, icon, disambiguate }) {
   const healthState = healthMeta(health);
   const display = last_good || latest;
   const displayName = providerNameWithLabel(config.provider, config.label, { disambiguate });
-  const isStale = health?.is_stale;
   const alertClass =
     alert_state && alert_state !== "normal"
       ? `provider-alert-${alert_state}`
@@ -466,6 +464,20 @@ export function UsageCard({ item, icon, disambiguate }) {
     label: healthState.label,
     status: healthState.status,
   };
+  const healthError = health?.latest_error_details?.message || health?.latest_error || latest?.error;
+  const showHealthWarning = chip.status !== "healthy" || healthState.status !== "healthy" ||
+    health?.is_stale || Boolean(latest?.error);
+  const healthMessage = isClaudeCode
+    ? collector?.message || (showHealthWarning ? healthText(health) : "Quota changed recently")
+    : t3View?.message || healthText(health);
+  const healthSeverity = [chip.color, healthState.severity].includes("error") ||
+    (latest?.error && !health?.is_stale) ? "error" : "warning";
+  let summary = display?.summary;
+  if (showHealthWarning && summary === healthMessage) {
+    summary = "";
+  } else if (showHealthWarning && summary?.startsWith(`${healthMessage} - `)) {
+    summary = summary.slice(healthMessage.length + 3);
+  }
   const commitment = isClaudeCode ? subscriptionCommitment(config) : null;
   const codexSections = isCodex
     ? withT3Windows(codexLimitSections(metrics), t3View)
@@ -532,30 +544,33 @@ export function UsageCard({ item, icon, disambiguate }) {
             />
           </div>
         </Stack>
-        <Stack
-          className="health-line"
-          direction="row"
-          spacing={1}
-          sx={{ alignItems: "center" }}
-        >
-          <span
-            className={`health-dot health-dot-${chip.status}`}
-            aria-hidden="true"
-          />
-          <Typography variant="caption" color="text.secondary">
-            {isClaudeCode
-              ? collector?.message || "Quota changed recently"
-              : t3View?.message || healthText(health)}
-          </Typography>
-        </Stack>
-        <Typography className="provider-summary" variant="body2">
-          {display?.summary ||
-            "No usage snapshot yet. Poll the provider to invite some data in."}
-        </Typography>
-        {isStale && !isClaudeCode && !isT3 && (
-          <Alert severity="warning" sx={{ mt: 1.5 }}>
-            Using last-known data - the latest refresh failed.
+        {showHealthWarning ? (
+          <Alert severity={healthSeverity} sx={{ mt: 1.5 }}>
+            {healthMessage}
+            {healthError && healthError !== healthMessage && (
+              <Typography variant="body2">{healthError}</Typography>
+            )}
           </Alert>
+        ) : (
+          <Stack
+            className="health-line"
+            direction="row"
+            spacing={1}
+            sx={{ alignItems: "center" }}
+          >
+            <span
+              className={`health-dot health-dot-${chip.status}`}
+              aria-hidden="true"
+            />
+            <Typography variant="caption" color="text.secondary">
+              {healthMessage}
+            </Typography>
+          </Stack>
+        )}
+        {(summary || !showHealthWarning) && (
+          <Typography className="provider-summary" variant="body2">
+            {summary || "No usage snapshot yet. Poll the provider to invite some data in."}
+          </Typography>
         )}
         {alertSeverity(alert_state) && (
           <Alert severity={alertSeverity(alert_state)} sx={{ mt: 1.5 }}>
@@ -788,11 +803,6 @@ export function UsageCard({ item, icon, disambiguate }) {
             </>
           )}
         </Stack>
-        {latest?.error && !isStale && (
-          <Alert severity="error" sx={{ mt: 2 }}>
-            {latest.error}
-          </Alert>
-        )}
         <UsageHistory config={config} latest={latest} />
       </CardContent>
     </Card>
@@ -907,7 +917,6 @@ export default function DashboardPage() {
   }, []);
 
   const visibleItems = items.filter((item) => item.config.is_visible);
-  const visibleDegraded = visibleProviderAttentionCount(items);
   const overallGroups = useMemo(() => overallUsageGroups(items), [items]);
   const providerCounts = useMemo(() => {
     const counts = {};
@@ -972,12 +981,6 @@ export default function DashboardPage() {
             </Typography>
           </Stack>
         </Box>
-      )}
-      {visibleDegraded > 0 && (
-        <Alert severity="warning" sx={{ mb: 3 }}>
-          {visibleDegraded} of {visibleItems.length} visible provider
-          {visibleItems.length === 1 ? "" : "s"} need attention.
-        </Alert>
       )}
       {error && (
         <Alert severity="error" sx={{ mb: 3 }}>
