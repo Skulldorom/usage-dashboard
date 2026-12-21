@@ -120,10 +120,14 @@ provider name.
 ### Claude Code tile
 
 Homepage sets one icon per service, so rows in a dynamic list cannot have their
-own. To show Claude quota on a separate tile, add a custom API widget:
+own. For a separate Claude Code tile with the Claude logo, copy
+[claude-spark.svg](https://github.com/Skulldorom/usage-dashboard/blob/main/docs/public/icons/claude-spark.svg)
+into the folder you mount at `/app/public/icons` in the Homepage container and
+restart it. Homepage then serves the logo itself.
 
 ```yaml
 - Claude Code:
+    icon: /icons/claude-spark.svg
     widget:
       type: customapi
       url: http://frontend/api/v1/homepage

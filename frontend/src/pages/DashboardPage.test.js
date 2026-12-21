@@ -236,3 +236,23 @@ describe("while the page stays open", () => {
     expect(container.textContent).toContain("Poll refused");
   });
 });
+
+it("shows the Claude spark for both Claude Code sources and keeps the source badge", async () => {
+  const icon = { viewBox: "0 0 94 94", path: "M18.7657 62.4437Z", color: "#D97757" };
+  api.providers.mockResolvedValue([{ id: "claude_code", name: "Claude Code", icon }]);
+  vi.spyOn(api, "usage").mockResolvedValue([
+    provider(1, "claude_code"),
+    provider(2, "claude_code", { source: "t3_code" }),
+  ]);
+  await render();
+
+  expect(cards()).toHaveLength(2);
+  for (const card of cards()) {
+    const svg = card.querySelector(".provider-logo svg");
+    expect(svg.getAttribute("viewBox")).toBe(icon.viewBox);
+    expect(svg.getAttribute("fill")).toBe(icon.color);
+    expect(svg.querySelector("path").getAttribute("d")).toBe(icon.path);
+    expect(card.querySelectorAll(".health-dot")).toHaveLength(1);
+  }
+  expect(cards().map((card) => card.textContent.includes("Via T3 Code"))).toEqual([false, true]);
+});
