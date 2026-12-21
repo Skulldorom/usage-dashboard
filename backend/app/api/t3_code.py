@@ -496,16 +496,6 @@ async def bind_account(connection_id: int, payload: BindingCreate, session: Asyn
     )
     if owner is not None and owner != payload.config_id:
         raise _conflict("already_imported", "This account is already imported as another provider.", [owner])
-    if not payload.confirm_separate_account:
-        others = await _possible_duplicates(session, provider, account.account_key, payload.config_id)
-        if others:
-            raise _conflict(
-                "possible_duplicate",
-                "This may be the same account as an existing provider. Switch that provider to T3 Code, "
-                "or confirm that this is a separate account.",
-                others,
-            )
-
     if payload.config_id is not None:
         config = await _lock_config_for_update(session, payload.config_id)
         if config is None or config.provider != provider:
@@ -527,6 +517,17 @@ async def bind_account(connection_id: int, payload: BindingCreate, session: Asyn
                 "confirm_account_switch",
                 "Confirm the account change for this provider. Earlier usage history will remain separate.",
             )
+    if not payload.confirm_separate_account:
+        others = await _possible_duplicates(session, provider, account.account_key, payload.config_id)
+        if others:
+            raise _conflict(
+                "possible_duplicate",
+                "This may be the same account as an existing provider. Switch that provider to T3 Code, "
+                "or confirm that this is a separate account.",
+                others,
+            )
+
+    if payload.config_id is not None:
         # The direct credential stays encrypted and unused, for switching back.
         config.source = SOURCE
         config.usage_revision = (config.usage_revision or 1) + 1
