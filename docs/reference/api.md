@@ -58,6 +58,34 @@ be old, not that Anthropic confirmed the value. A window that is missing or has
 reset has no metrics.
 `POST /configs/{id}/poll` returns the same snapshot without contacting Anthropic.
 
+## T3 Code connections
+
+Admin sessions only. See [T3 Code](/integrations/t3-code).
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /t3-connections` | Connections with status, accounts, and imports. Never the token. |
+| `POST /t3-connections` | Create; disabled unless `is_enabled` is set |
+| `PATCH /t3-connections/{id}` | Update. A new `base_url` needs `token` too. |
+| `DELETE /t3-connections/{id}` | Remove the connection and its token; providers stay |
+| `POST /t3-connections/test` | Test unsaved settings |
+| `POST /t3-connections/{id}/test` | Test saved settings |
+| `POST /t3-connections/{id}/sync` | Save what T3 Code holds now |
+| `POST /t3-connections/{id}/bindings` | Import an account, or switch a provider to it |
+| `DELETE /t3-connections/bindings/{config_id}` | Return a provider to its direct source |
+
+Errors that concern the connection or an account carry `detail.code`,
+`detail.message`, and sometimes `detail.config_ids`. `possible_duplicate` (409)
+can be confirmed with `confirm_separate_account`.
+
+Provider configurations report `source`: `direct` or `t3_code`. For `t3_code`,
+`GET /usage` returns a snapshot derived at read time: its `id` is `0`, its `status`
+is one of `healthy`, `partly stale`, `stale`, `expired`, `offline`, `paused`,
+`waiting`, `account changed`, or `disconnected`, and `raw.t3_code` holds
+`observed_at` (from T3 Code), `imported_at`, and each window's own `status`. A
+window that has reset has no metrics. Polling such a provider returns the same
+snapshot. The Claude Code ingest route answers `403` for it.
+
 ## Analytics
 
 All analytics endpoints require `analytics:read`.

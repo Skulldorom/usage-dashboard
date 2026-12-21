@@ -14,6 +14,9 @@ provider connections.
 Credentials are encrypted before storage and are returned only as masked text.
 The replace-credential action overwrites the old secret without displaying it.
 
+A provider can also get its usage [from a T3 Code server](/integrations/t3-code)
+instead of its own credential. Such rows show **Via T3 Code** as their endpoint.
+
 ## Names and duplicate providers
 
 The canonical name identifies the adapter, for example **Anthropic / Claude** or
@@ -32,7 +35,7 @@ them, for example **DeepSeek - work** and **DeepSeek - personal**.
 | Reorder / drag | Changes provider order in Settings and consumers that honor display order. Keyboard-friendly up/down buttons are also available. |
 | API | Enables polling and inclusion in API/Homepage output. Disabling it stops those behaviors. |
 | UI | Shows or hides the connection on the main Dashboard. It does not disable polling. |
-| Key | Replaces or reauthorizes the credential. |
+| Key | Replaces or reauthorizes the credential. For a provider sourced via T3 Code, saving one switches it to its direct integration. |
 | `$` | Opens billing configuration. |
 | Bell | Configures warning, critical, and exhausted thresholds for supported metrics. |
 | Trash | Permanently removes the connection and its associated configuration. |

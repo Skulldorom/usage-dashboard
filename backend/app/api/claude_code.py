@@ -36,6 +36,7 @@ from app.providers.claude_code import (
     window_metrics,
     window_summary,
 )
+from app.t3code.importer import DIRECT
 
 router = APIRouter()
 
@@ -192,6 +193,8 @@ async def _locked_collector(session: AsyncSession, token_hash: str) -> tuple[Pro
         raise _unauthorized()
     if not config.is_enabled:
         raise HTTPException(status_code=403, detail="provider_disabled")
+    if config.source != DIRECT:
+        raise HTTPException(status_code=403, detail="other_source_active")
     return config, collector
 
 

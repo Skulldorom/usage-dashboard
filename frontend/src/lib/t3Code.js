@@ -1,0 +1,114 @@
+// Pure helpers for T3 Code connections and the provider cards fed by them.
+import { formatDateTime, formatRelativeReset } from './usageFormat.js'
+
+export const T3_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html'
+export const T3_TOKEN_COMMAND = 't3 auth session issue --scope orchestration:read --ttl 90d --label usage-dashboard --token-only'
+const EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1000
+
+export const isT3Source = (config) => config?.source === 't3_code'
+
+export const emptyConnectionForm = () => ({
+  name: 'T3 Code',
+  base_url: '',
+  token: '',
+  trusted_private: false,
+  allow_unaudited_version: false,
+  is_enabled: true,
+  sync_interval_seconds: 60,
+  stale_after_minutes: 15,
+})
+
+export const connectionToForm = (connection) => ({
+  ...Object.fromEntries(Object.keys(emptyConnectionForm()).map((key) => [key, connection[key]])),
+  token: '',
+})
+
+// A blank token means "keep the stored one", so it is left out, never sent.
+export function connectionPayload(form) {
+  const { token, ...rest } = form
+  const payload = {
+    ...rest,
+    name: form.name.trim(),
+    base_url: form.base_url.trim(),
+    sync_interval_seconds: Number(form.sync_interval_seconds),
+    stale_after_minutes: Number(form.stale_after_minutes),
+  }
+  return token.trim() ? { ...payload, token: token.trim() } : payload
+}
+
+export function connectionProblem(form, saved) {
+  const within = (value, low, high) => Number.isInteger(Number(value)) && Number(value) >= low && Number(value) <= high
+  if (!form.name.trim()) return 'Enter a name.'
+  if (!form.base_url.trim()) return 'Enter the server address.'
+  if (!saved && !form.token.trim()) return 'Enter a token.'
+  if (saved && form.base_url.trim() !== saved.base_url && !form.token.trim()) return 'Enter the token again when changing the server address.'
+  if (/^http:/i.test(form.base_url.trim()) && !form.trusted_private) return 'Plain http needs the trusted private network setting.'
+  if (!within(form.sync_interval_seconds, 30, 3600)) return 'The sync interval must be 30 to 3600 seconds.'
+  if (!within(form.stale_after_minutes, 5, 1440)) return 'The stale threshold must be 5 to 1440 minutes.'
+  return null
+}
+
+const CONNECTION_STATUS = {
+  connected: { color: 'success', label: 'Connected' },
+  connecting: { color: 'info', label: 'Connecting' },
+  disabled: { color: 'default', label: 'Disabled' },
+  error: { color: 'error', label: 'Not connected' },
+}
+export const connectionStatus = (connection) => CONNECTION_STATUS[connection.status] || CONNECTION_STATUS.error
+
+export function tokenExpiry(connection, now = Date.now()) {
+  if (!connection.token_expires_at) return null
+  const left = new Date(connection.token_expires_at).getTime() - now
+  if (left <= 0) return { warning: true, text: 'The token has expired. Create a new one and edit the connection.' }
+  const text = `Token expires ${formatDateTime(connection.token_expires_at)}`
+  return { warning: left <= EXPIRY_WARNING_MS, text }
+}
+
+const BINDING_STATE = {
+  current: { color: 'success', label: 'Current' },
+  stale: { color: 'warning', label: 'Stale' },
+  partly_stale: { color: 'warning', label: 'Partly out of date' },
+  expired: { color: 'warning', label: 'Window reset' },
+  offline: { color: 'warning', label: 'Offline' },
+  paused: { color: 'default', label: 'Paused' },
+  awaiting: { color: 'info', label: 'Waiting' },
+  account_changed: { color: 'error', label: 'Account changed' },
+  disconnected: { color: 'error', label: 'Disconnected' },
+}
+export const bindingState = (state) => BINDING_STATE[state] || BINDING_STATE.disconnected
+
+// Tells apart when T3 last updated the reading and when it was copied here.
+export function t3StatusLines(view) {
+  if (!view) return []
+  const when = (value) => (value ? formatDateTime(value) : 'Never')
+  return [
+    { label: 'Source', value: view.connection_name ? `T3 Code (${view.connection_name})` : 'T3 Code (connection removed)' },
+    { label: 'Updated by T3 Code', value: when(view.observed_at) },
+    { label: 'Imported', value: when(view.imported_at) },
+  ]
+}
+
+const NOTES = {
+  stale: 'Stale: last known value.',
+  expired: 'This window has reset. Waiting for a new reading from T3 Code.',
+}
+
+// Adds each window's own state to the provider's sections. A window that reset
+// while the page was open loses its value instead of showing an old one.
+export function withT3Windows(sections, view, now = Date.now()) {
+  if (!view) return sections
+  const titles = { session: '5 hour usage limit', five_hour: '5-hour Usage', weekly: 'Weekly usage limit', monthly: 'Monthly usage limit', credit_limit: 'Monthly credit limit' }
+  const byKey = new Map(sections.map((section) => [section.key, section]))
+  return Object.entries(view.windows || {}).map(([key, window]) => {
+    const expired = window.status === 'expired' || (window.resets_at && new Date(window.resets_at).getTime() <= now)
+    const section = byKey.get(key)
+    if (expired || !section) {
+      return { key, title: section?.title || titles[key] || key, remaining: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, note: NOTES.expired }
+    }
+    return { ...section, relativeLabel: formatRelativeReset(window.resets_at, now), note: NOTES[window.status] || null }
+  })
+}
+
+export function accountTitle(account) {
+  return [account.name || account.instance_id, account.plan, account.hint].filter(Boolean).join(' · ')
+}

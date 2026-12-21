@@ -15,6 +15,10 @@ was observed; confidence and coverage tell you how complete it is.
 | Partial | Some relevant workload was observed or priced, but not all. |
 | Unavailable | No safe value can be produced. |
 
+Quota copied [from T3 Code](/integrations/t3-code) counts as provider reported,
+because T3 Code read it from the provider. It keeps the time T3 Code gave it, and
+it replaces the direct integration rather than adding to it.
+
 For reconciled analytics, source priority is provider-native, then
 snapshot-derived, Hermes-observed, and estimated. A lower-priority source is not
 blindly added to a higher-priority description of the same activity.

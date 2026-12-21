@@ -42,6 +42,7 @@ from app.models import (
     OpenRouterAnalyticsState,
     OpenRouterAnalyticsWindow,
     ProviderConfig,
+    T3Binding,
     UsageObservation,
     UsageSnapshot,
 )
@@ -81,6 +82,7 @@ from app.schemas import (
     ProviderUsageRead,
     UsageSnapshotRead,
 )
+from app.t3code import importer as t3_importer
 
 router = APIRouter()
 _auto_poll_lock = asyncio.Lock()
@@ -436,7 +438,9 @@ def _homepage_provider_rows(rows: list[dict]) -> list[HomepageProviderRow]:
                 config_id=cfg.id,
                 label=(provider_name if provider_counts[cfg.provider] == 1 else f"{provider_name} ({cfg.label})"),
                 value=(
-                    _claude_code_homepage_text(display)
+                    t3_importer.homepage_text(display)
+                    if display and cfg.source == t3_importer.SOURCE
+                    else _claude_code_homepage_text(display)
                     if display and cfg.provider == claude_code.PROVIDER_ID
                     else _homepage_usage_text(display.metrics, display.summary, cfg.provider)
                     if display
@@ -507,6 +511,15 @@ async def _lock_config_for_update(session: AsyncSession, config_id: int) -> Prov
     return await session.get(ProviderConfig, config_id, with_for_update=True, populate_existing=True)
 
 
+async def use_direct_source(session: AsyncSession, config: ProviderConfig) -> None:
+    """Stop measuring through T3 Code. Earlier history keeps its own revision."""
+    if config.source == t3_importer.DIRECT:
+        return
+    config.source = t3_importer.DIRECT
+    config.usage_revision = (config.usage_revision or 1) + 1
+    await session.execute(delete(T3Binding).where(T3Binding.provider_config_id == config.id))
+
+
 async def _save_codex_secret(
     session: AsyncSession,
     secret: str,
@@ -523,6 +536,7 @@ async def _save_codex_secret(
         if not config or config.provider != "codex":
             raise HTTPException(status_code=404, detail="Codex provider config not found")
         _check_codex_replacement(_read_old_config_secret(config), credentials)
+        await use_direct_source(session, config)
         config.encrypted_api_key = encrypted
         config.usage_revision += 1
         config.extra = {**codex_public_extra(config.extra or {}), "auth_method": auth_method}
@@ -661,7 +675,7 @@ async def _poll_new_config(config_id: int) -> None:
     async with _auto_poll_lock:
         async with Session() as session:
             config = await session.get(ProviderConfig, config_id)
-            if not config or not config.is_enabled:
+            if not config or not config.is_enabled or _is_stored(config):
                 return
             has_snapshot = await session.scalar(
                 select(UsageSnapshot.id)
@@ -815,7 +829,7 @@ async def test_config(payload: ProviderConfigCreate):
 @router.post("/configs/{config_id}/test", response_model=ProviderUsageRead, dependencies=[Depends(require_admin_auth)])
 async def test_saved_config(config_id: int, session: AsyncSession = Depends(get_session)):
     config = await session.get(ProviderConfig, config_id)
-    if not config or config.provider != "codex":
+    if not config or config.provider != "codex" or config.source != t3_importer.DIRECT:
         raise HTTPException(status_code=404, detail="Codex provider config not found")
     # Release the read transaction before the lifecycle checks out a separate
     # connection, so concurrent validation cannot exhaust the pool with readers.
@@ -1036,6 +1050,9 @@ async def update_config(config_id: int, payload: ProviderConfigUpdate, session: 
         raise HTTPException(status_code=404, detail="Provider config not found")
     if config.provider == claude_code.PROVIDER_ID:
         _reject_claude_code_secrets(payload.api_key, payload.base_url, payload.extra)
+    if payload.api_key is not None:
+        # Supplying a credential is the explicit choice to use it.
+        await use_direct_source(session, config)
     old_key = _read_old_config_secret(config)
     replacement = None
     if config.provider == "codex":
@@ -1095,7 +1112,9 @@ async def update_config(config_id: int, payload: ProviderConfigUpdate, session: 
         or (payload.has_update_for("base_url") and config.base_url != old_base_url)
         or (payload.has_update_for("extra") and (config.extra or {}) != old_extra)
     )
-    if identity_changed:
+    # Imported readings do not depend on these fields; switching source has its
+    # own boundary.
+    if identity_changed and config.source != t3_importer.SOURCE:
         config.usage_revision = (config.usage_revision or 1) + 1
     if replacement is not None:
         # Lock before changing ownership even when re-saving an identical bundle.
@@ -1116,6 +1135,7 @@ async def delete_config(config_id: int, session: AsyncSession = Depends(get_sess
     # SQLite deployments may not enable FK actions. Retire ownership there too.
     await retire_codex_refresh(session, config_id)
     await session.execute(delete(ClaudeCodeCollector).where(ClaudeCodeCollector.provider_config_id == config_id))
+    await session.execute(delete(T3Binding).where(T3Binding.provider_config_id == config_id))
     await session.commit()
 
 
@@ -1436,6 +1456,17 @@ async def _claude_code_current(
     return snapshot, claude_code.health_for_view(view, now)
 
 
+def _is_stored(config: ProviderConfig) -> bool:
+    """Whether usage is delivered to the database rather than fetched by polling."""
+    return config.source == t3_importer.SOURCE or config.provider == claude_code.PROVIDER_ID
+
+
+async def _stored_current(session: AsyncSession, config: ProviderConfig) -> tuple[UsageSnapshot, dict]:
+    if config.source == t3_importer.SOURCE:
+        return await t3_importer.current_usage(session, config)
+    return await _claude_code_current(session, config)
+
+
 async def _poll_enabled_configs(session: AsyncSession) -> list[UsageSnapshot]:
     configs = (
         (
@@ -1446,8 +1477,8 @@ async def _poll_enabled_configs(session: AsyncSession) -> list[UsageSnapshot]:
         .scalars()
         .all()
     )
-    collected = [config for config in configs if config.provider == claude_code.PROVIDER_ID]
-    configs = [config for config in configs if config.provider != claude_code.PROVIDER_ID]
+    collected = [config for config in configs if _is_stored(config)]
+    configs = [config for config in configs if not _is_stored(config)]
     analytics_states = {}
     if configs:
         rows = (
@@ -1523,7 +1554,7 @@ async def _poll_enabled_configs(session: AsyncSession) -> list[UsageSnapshot]:
     if snapshots or collected:
         await _prune_old_snapshots(session)
         await _prune_old_observations(session)
-    return snapshots + [(await _claude_code_current(session, config))[0] for config in collected]
+    return snapshots + [(await _stored_current(session, config))[0] for config in collected]
 
 
 async def _run_auto_poll_once() -> None:
@@ -1581,8 +1612,8 @@ async def poll_config(config_id: int, session: AsyncSession = Depends(get_sessio
             raise HTTPException(status_code=404, detail="Provider config not found")
         if not config.is_enabled:
             raise HTTPException(status_code=409, detail="Provider config is disabled")
-        if config.provider == claude_code.PROVIDER_ID:
-            return (await _claude_code_current(session, config))[0]
+        if _is_stored(config):
+            return (await _stored_current(session, config))[0]
         return await _poll_one(config, session)
 
 
@@ -1634,8 +1665,8 @@ async def _health_for_config(
     failure count are each located with their own query, so a long run of
     failures can never hide an older successful snapshot.
     """
-    if config.provider == claude_code.PROVIDER_ID:
-        current, health = await _claude_code_current(session, config)
+    if _is_stored(config):
+        current, health = await _stored_current(session, config)
         return current, health, None
     latest = (
         await session.execute(
@@ -1774,7 +1805,9 @@ async def homepage(session: AsyncSession = Depends(get_session)):
             continue
         healthy += 1 if latest.status == "healthy" else 0
         degraded += 0 if latest.status == "healthy" else 1
-        latest_check = max(latest_check or latest.checked_at, latest.checked_at)
+        # SQLite returns stored times without a zone; derived snapshots have one.
+        checked_at = t3_importer.as_utc(latest.checked_at)
+        latest_check = max(latest_check or checked_at, checked_at)
         for metric in latest.metrics:
             key = f"{cfg.provider}_{cfg.label}_{metric.get('label')}".lower().replace(" ", "_")
             metrics[key] = metric.get("value")

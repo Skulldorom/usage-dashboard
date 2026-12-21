@@ -24,3 +24,8 @@ state and are not treated as historical PAYG billed spend.
 
 Quota windows overlap and are displayed independently. See
 [Understanding quotas](../using/quotas.md).
+
+## Through T3 Code
+
+The three windows can also come [from a T3 Code server](/integrations/t3-code),
+without dollar amounts and model usage.

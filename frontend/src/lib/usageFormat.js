@@ -5,7 +5,7 @@ import { providerNameWithLabel } from './analyticsFormat.js'
 export const PREFERRED_METRICS = {
   anthropic: ['input_tokens', 'output_tokens', 'num_requests'],
   claude_code: ['five_hour_remaining_percent', 'weekly_remaining_percent'],
-  codex: ['session_remaining_percent', 'weekly_remaining_percent', 'review_session_remaining_percent', 'review_weekly_remaining_percent', 'reset_credits_available'],
+  codex: ['session_remaining_percent', 'weekly_remaining_percent', 'monthly_remaining_percent', 'credit_limit_remaining_percent', 'review_session_remaining_percent', 'review_weekly_remaining_percent', 'reset_credits_available'],
   deepseek: ['total_balance', 'granted_balance', 'topped_up_balance'],
   firecrawl: ['credits_remaining', 'credits_used', 'usage_percent', 'plan_credits'],
   openai: ['cost_30d'],
@@ -49,6 +49,10 @@ export const CODEX_LIMIT_METRIC_LABELS = [
   'session_reset_at',
   'weekly_remaining_percent',
   'weekly_reset_at',
+  'monthly_remaining_percent',
+  'monthly_reset_at',
+  'credit_limit_remaining_percent',
+  'credit_limit_reset_at',
 ]
 
 const OPENCODEGO_LIMIT_WINDOWS = [
@@ -60,6 +64,8 @@ const OPENCODEGO_LIMIT_WINDOWS = [
 const CODEX_LIMIT_WINDOWS = [
   { prefix: 'session', title: '5 hour usage limit', includeDate: false },
   { prefix: 'weekly', title: 'Weekly usage limit', includeDate: true },
+  { prefix: 'monthly', title: 'Monthly usage limit', includeDate: true },
+  { prefix: 'credit_limit', title: 'Monthly credit limit', includeDate: true },
 ]
 
 export const PROVIDER_USAGE_URLS = {

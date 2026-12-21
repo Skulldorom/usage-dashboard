@@ -20,6 +20,15 @@ export function clearAdminToken() {
   localStorage.removeItem(TOKEN_STORAGE_KEY)
 }
 
+// Some endpoints answer with ``{ code, message, … }`` so callers can react to the
+// code. Keep that next to the readable message.
+function toError(detail) {
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string') {
+    return Object.assign(new Error(detail.message), { code: detail.code, detail })
+  }
+  return new Error(detail)
+}
+
 async function parseErrorResponse(res) {
   const text = await res.text()
   const contentType = res.headers.get('content-type') || ''
@@ -71,7 +80,7 @@ async function request(path, options = {}) {
     clearAdminToken()
     window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
   }
-  if (!res.ok) throw new Error(await parseErrorResponse(res))
+  if (!res.ok) throw toError(await parseErrorResponse(res))
   if (res.status === 204) return null
   return parseJsonResponse(res, path)
 }
@@ -123,6 +132,15 @@ export const api = {
   analyticsCapacity: (id, params = {}) => request(`/analytics/providers/${id}/capacity?${new URLSearchParams(params)}`),
   analyticsAttribution: (id, params = {}) => request(`/analytics/providers/${id}/attribution?${new URLSearchParams(params)}`),
   hermesBreakdown: (params = {}) => request(`/analytics/hermes?${new URLSearchParams(params)}`),
+  t3Connections: () => request('/t3-connections'),
+  createT3Connection: (payload) => request('/t3-connections', { method: 'POST', body: JSON.stringify(payload) }),
+  updateT3Connection: (id, payload) => request(`/t3-connections/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteT3Connection: (id) => request(`/t3-connections/${id}`, { method: 'DELETE' }),
+  testT3Connection: (payload) => request('/t3-connections/test', { method: 'POST', body: JSON.stringify(payload) }),
+  testSavedT3Connection: (id) => request(`/t3-connections/${id}/test`, { method: 'POST' }),
+  syncT3Connection: (id) => request(`/t3-connections/${id}/sync`, { method: 'POST' }),
+  importT3Account: (id, payload) => request(`/t3-connections/${id}/bindings`, { method: 'POST', body: JSON.stringify(payload) }),
+  switchToDirectSource: (configId) => request(`/t3-connections/bindings/${configId}`, { method: 'DELETE' }),
   dataSourceCatalog: () => request('/datasources'),
   dataSourceConfigs: () => request('/datasources/configs'),
   createDataSourceConfig: (payload) => request('/datasources/configs', { method: 'POST', body: JSON.stringify(payload) }),
