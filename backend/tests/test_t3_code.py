@@ -3,13 +3,15 @@
 import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api import claude_code as claude_ingest
@@ -24,7 +26,7 @@ from app.t3code import importer, manager as manager_module
 from app.t3code.client import parse_accounts
 from app.t3code.manager import BACKOFF_MAX_SECONDS, BACKOFF_MIN_SECONDS, T3ConnectionManager, backoff_seconds
 from db_fixtures import fixture_engine
-from fake_t3 import EMAIL, SENTINELS, TOKEN, FakeT3, codex, eventually, now, provider, window
+from fake_t3 import EMAIL, SENTINELS, TOKEN, FakeT3, codex, eventually, iso, now, provider, window
 
 ADMIN = {"Authorization": "Bearer test-admin-session-token-123"}
 BASE = "/api/v1/t3-connections"
@@ -395,7 +397,7 @@ async def test_future_reading_is_refused(api, t3):
 
 
 def _binding(**changes):
-    return T3Binding(**{"driver": "codex", "account_key": "a:b", "instance_id": "codex", "windows": {}} | changes)
+    return T3Binding(**{"driver": "codex", "account_key": "e.a:b", "instance_id": "codex", "windows": {}} | changes)
 
 
 def _account(**kwargs):
@@ -717,7 +719,9 @@ async def test_revoked_token_is_reported_and_rotation_repairs_it(api, t3, monkey
     await eventually(failed)
     result = await sync(api, connection)
     assert (result["status"], result["error"]) == ("error", "auth_failed")
-    updated = await api.patch(f"{BASE}/{connection['id']}", json={"token": "rotated-t3-token-0123456789"})
+    updated = await api.patch(
+        f"{BASE}/{connection['id']}", json={"token": "rotated-t3-token-0123456789", "base_url": t3.url}
+    )
     assert updated.status_code == 200
     await eventually(lambda: t3_code.manager.accounts(connection["id"]))
     assert (await sync(api, connection))["error"] is None
@@ -747,7 +751,7 @@ async def test_replaced_server_is_refused_until_a_token_is_entered(api, t3):
 
     await eventually(refused)
     assert not [token for _, token in t3.http if token]
-    await api.patch(f"{BASE}/{connection['id']}", json={"token": TOKEN})
+    await api.patch(f"{BASE}/{connection['id']}", json={"token": TOKEN, "base_url": t3.url})
     await eventually(lambda: t3_code.manager.accounts(connection["id"]))
 
 
@@ -760,7 +764,8 @@ async def test_result_of_an_outdated_sync_is_discarded(api, t3, db):
         revision = (await session.get(T3Connection, connection["id"])).revision
     await api.patch(f"{BASE}/{connection['id']}", json={"stale_after_minutes": 30})
     async with db() as session:
-        assert await importer.import_accounts(session, connection["id"], revision, accounts) is False
+        with pytest.raises(importer.Superseded):
+            await importer.import_accounts(session, connection["id"], revision, accounts)
     assert metrics(await usage(api, config["id"]))["session_remaining_percent"] == 60
 
 
@@ -1015,3 +1020,606 @@ async def test_settings_changed_without_apply_are_picked_up(api, t3, db):
     await manager.stop()
     await manager.apply(connection["id"])
     assert not manager._runtimes
+
+
+# --- Second audit: health, races, identity and sync results --------------------------------------
+
+
+def go(instance_id="opencode", fingerprint="key-1", used=40, **kwargs):
+    """An OpenCode account, which T3 identifies only by its API key."""
+    item = provider(
+        instance_id, "opencode", email=None, workspace=None, windows=[window("go_rolling", "session", used)], **kwargs
+    )
+    item["usageLimits"]["credentialFingerprint"] = fingerprint
+    return item
+
+
+def _unusable(name):
+    limits = {"checkedAt": iso(now())}
+    return {
+        "instance_missing": [],
+        "identity_unavailable": [codex(email=None)],
+        "needs_usage_access": [provider(usageLimits=limits | {"needsUsageAccess": True, "windows": []})],
+        "unsupported": [provider(usageLimits=limits | {"unavailable": {"reason": "unsupported"}, "windows": []})],
+        "no_data": [provider()],
+        "invalid_data": [codex(session=140, weekly=-1)],
+        "clock_skew": [codex(checked=now() + timedelta(hours=1))],
+    }[name]
+
+
+@pytest.mark.parametrize(
+    ("problem", "state"),
+    [
+        ("instance_missing", "unavailable"),
+        ("identity_unavailable", "unavailable"),
+        ("needs_usage_access", "unavailable"),
+        ("unsupported", "unavailable"),
+        ("no_data", "unavailable"),
+        ("invalid_data", "failed"),
+        ("clock_skew", "failed"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_problem_is_never_reported_as_healthy(api, t3, db, problem, state):
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    capacity = f"/api/v1/analytics/providers/{config['id']}/capacity"
+    assert (await usage(api, config["id"]))["health"]["status"] == "healthy"
+    assert (await api.get(capacity)).json()["is_stale"] is False
+
+    result = await push(api, t3, connection, _unusable(problem))
+    row = await usage(api, config["id"])
+    view = row["latest"]["raw"]["t3_code"]
+    # The reading itself is seconds old: only the problem makes the difference.
+    assert view["windows"]["session"]["status"] == "stale"
+    assert (view["problem"], view["state"]) == (problem, state)
+    assert row["latest"]["status"] != "healthy" and metrics(row)["session_remaining_percent"] == 60
+    assert (row["health"]["status"], row["health"]["is_stale"]) == ("stale", True)
+    assert row["health"]["latest_error"] == view["message"]
+
+    page = (await api.get("/api/v1/homepage")).json()
+    assert (page["healthy_providers"], page["degraded_providers"], page["list"][0]["status"]) == (0, 1, "stale")
+    assert "Session 60%" in page["list"][0]["value"] and page["list"][0]["value"].endswith(")")
+    assert (await api.get(capacity)).json()["is_stale"] is True
+    overview = (await api.get("/api/v1/analytics/overview")).json()
+    windows = [item for item in overview["providers"][0]["quota_windows"]]
+    assert windows and all(item["is_stale"] for item in windows)
+
+    # T3 itself is fine; whether the import is, is said separately.
+    assert (result["status"], result["bindings"][0]["state"]) == ("connected", state)
+    assert result["outcome"] == ("partial" if state == "failed" else "complete")
+
+    # Once no window is left, nothing remains to fall back on.
+    async with db() as session:
+        binding = await session.get(T3Binding, config["id"])
+        binding.windows = {name: item | {"resets_at": 1.0} for name, item in binding.windows.items()}
+        await session.commit()
+    row = await usage(api, config["id"])
+    assert row["health"]["status"] == "error" and row["latest"]["metrics"] == []
+
+    await push(api, t3, connection, [codex(session=50, checked=now() + timedelta(seconds=1))])
+    assert (await usage(api, config["id"]))["health"]["status"] == "healthy"
+
+
+@pytest.mark.asyncio
+async def test_analytics_follows_the_reading_not_the_sparse_history(api, t3, db):
+    config = await bind(api, await connect(api, t3))
+    await backdate(db, config["id"], minutes=20)
+    capacity = (await api.get(f"/api/v1/analytics/providers/{config['id']}/capacity")).json()
+    assert capacity["is_stale"] is True and capacity["capacity_used_pct"] == 20
+
+
+async def _still_waiting(task):
+    done, _ = await asyncio.wait({task}, timeout=0.3)
+    return not done
+
+
+@pytest.mark.asyncio
+async def test_concurrent_token_rotation_and_address_change_never_mix(api, t3, db):
+    """A token entered for one server must not end up stored next to another address."""
+    connection = await connect(api, t3, is_enabled=False)
+    crypto = CryptoService(settings.encryption_key)
+    path = f"{BASE}/{connection['id']}"
+    async with FakeT3() as other:
+        async with db() as session:
+            row = await importer.lock_connection(session, connection["id"])
+            rotation = asyncio.create_task(
+                api.patch(path, json={"token": "meant-for-the-first-server", "base_url": t3.url, "is_enabled": True})
+            )
+            assert await _still_waiting(rotation)
+            row.base_url, row.encrypted_token = other.url, crypto.encrypt("meant-for-the-other-server")
+            row.revision += 1
+            await session.commit()
+        assert (await rotation).status_code == 200
+        await eventually(lambda: t3.http)
+        (stored,) = await rows(db, T3Connection)
+        assert (stored.base_url, crypto.decrypt(stored.encrypted_token)) == (t3.url, "meant-for-the-first-server")
+        assert other.http == []
+
+        # Without a token, the address that is stored by then decides.
+        async with db() as session:
+            row = await importer.lock_connection(session, connection["id"])
+            edit = asyncio.create_task(api.patch(path, json={"base_url": t3.url, "name": "renamed"}))
+            assert await _still_waiting(edit)
+            row.base_url, row.encrypted_token = other.url, crypto.encrypt("meant-for-the-other-server")
+            row.revision += 1
+            await session.commit()
+        assert (await edit).json()["detail"]["code"] == "token_required"
+
+
+@pytest.mark.asyncio
+async def test_token_must_come_with_its_address(api, t3, db):
+    connection = await connect(api, t3)
+    refused = await api.patch(f"{BASE}/{connection['id']}", json={"token": "a-token-for-some-server"})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "address_required")
+    (stored,) = await rows(db, T3Connection)
+    assert CryptoService(settings.encryption_key).decrypt(stored.encrypted_token) == TOKEN
+
+
+@pytest.mark.asyncio
+async def test_edit_waiting_for_a_deletion_finds_nothing(api, t3, db):
+    connection = await connect(api, t3, is_enabled=False)
+    async with db() as session:
+        await importer.lock_connection(session, connection["id"])
+        edit = asyncio.create_task(api.patch(f"{BASE}/{connection['id']}", json={"is_enabled": True}))
+        assert await _still_waiting(edit)
+        await session.execute(delete(T3Connection))
+        await session.commit()
+    assert (await edit).status_code == 404
+    assert t3.http == [] and t3_code.manager.accounts(connection["id"]) is None
+
+
+@pytest.mark.parametrize("change", ["edit", "disable", "delete"])
+@pytest.mark.asyncio
+async def test_a_change_waits_for_an_import_and_then_ends_it(api, t3, db, monkeypatch, change):
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    async with db() as session:
+        revision = (await session.get(T3Connection, connection["id"])).revision
+    ingest, entered, release = routes._ingest_observations, asyncio.Event(), asyncio.Event()
+
+    async def paused(*args):
+        entered.set()
+        await release.wait()
+        await ingest(*args)
+
+    monkeypatch.setattr(routes, "_ingest_observations", paused)
+    path = f"{BASE}/{connection['id']}"
+    account_hash = CryptoService(settings.encryption_key).t3_account_hash
+
+    def reading(used, seconds):
+        return parse_accounts([codex(session=used, checked=now() + timedelta(seconds=seconds))], account_hash)
+
+    async with db() as session:
+        running = asyncio.create_task(importer.import_accounts(session, connection["id"], revision, reading(70, 1)))
+        await entered.wait()
+        changing = asyncio.create_task(
+            api.delete(path)
+            if change == "delete"
+            else api.patch(path, json={"is_enabled": False} if change == "disable" else {"stale_after_minutes": 30})
+        )
+        # The settings cannot change between the revision check and the write.
+        assert await _still_waiting(changing)
+        release.set()
+        assert await running == 0
+        assert (await changing).status_code in {200, 204}
+        with pytest.raises(importer.Superseded):
+            await importer.import_accounts(session, connection["id"], revision, reading(90, 2))
+            # A removed connection has no bindings left to visit.
+            assert change == "delete"
+            raise importer.Superseded
+    assert metrics(await usage(api, config["id"]))["session_remaining_percent"] == 30
+
+
+@pytest.mark.asyncio
+async def test_failed_import_does_not_mark_the_binding_that_replaced_it(api, t3, db, monkeypatch):
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    async with db() as session:
+        revision = (await session.get(T3Connection, connection["id"])).revision
+
+    async def fail(*_):
+        raise ValueError
+
+    mark = importer._mark_failed
+
+    async def replaced_first(session, key):
+        async with db() as other:
+            row = await other.get(ProviderConfig, config["id"])
+            row.usage_revision += 1
+            old = await other.get(T3Binding, config["id"])
+            values = {name: getattr(old, name) for name in ("connection_id", "instance_id", "driver", "account_key")}
+            await other.delete(old)
+            await other.flush()
+            other.add(T3Binding(provider_config_id=config["id"], windows={}, **values))
+            await other.commit()
+        return await mark(session, key)
+
+    monkeypatch.setattr(routes, "_ingest_observations", fail)
+    monkeypatch.setattr(importer, "_mark_failed", replaced_first)
+    accounts = parse_accounts([codex(session=99, checked=now() + timedelta(seconds=1))], _hash())
+    async with db() as session:
+        await importer.import_accounts(session, connection["id"], revision, accounts)
+    async with db() as session:
+        binding = await session.get(T3Binding, config["id"])
+        assert (binding.problem, binding.windows) == (None, {})
+
+
+def _hash():
+    return CryptoService(settings.encryption_key).t3_account_hash
+
+
+@pytest.mark.asyncio
+async def test_accounts_read_under_old_settings_cannot_be_bound(api, t3, db):
+    connection = await connect(api, t3)
+    async with db() as session:
+        # Changed, but the manager has not been told yet.
+        await session.execute(update(T3Connection).values(revision=T3Connection.revision + 1))
+        await session.commit()
+    assert (await bind(api, connection, 0, 409))["detail"]["code"] == "not_connected"
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_imports_see_each_other(api, t3, monkeypatch):
+    first = await connect(api, t3)
+    async with FakeT3([codex(workspace=None)]) as elsewhere:
+        second = await connect(api, elsewhere, name="laptop")
+        check, inside, most = t3_code._possible_duplicates, 0, 0
+
+        async def slow(session, provider_id, key, exclude=None):
+            nonlocal inside, most
+            if exclude is not None:  # only reading for display
+                return await check(session, provider_id, key, exclude)
+            inside += 1
+            most = max(most, inside)
+            result = await check(session, provider_id, key, exclude)
+            await asyncio.sleep(0.2)
+            inside -= 1
+            return result
+
+        monkeypatch.setattr(t3_code, "_possible_duplicates", slow)
+
+        def request(connection):
+            account = connection["accounts"][0]
+            body = {"instance_id": account["instance_id"], "account_ref": account["account_ref"]}
+            return api.post(f"{BASE}/{connection['id']}/bindings", json=body)
+
+        answers = await asyncio.gather(request(first), request(second))
+    assert most == 1 and sorted(item.status_code for item in answers) == [201, 409]
+    (refused,) = [item.json()["detail"]["code"] for item in answers if item.status_code == 409]
+    assert refused == "possible_duplicate"
+
+
+@pytest.mark.asyncio
+async def test_another_credential_does_not_prove_another_account(api, t3):
+    t3.providers = [go()]
+    first = await bind(api, await connect(api, t3))
+    async with FakeT3([go(fingerprint="key-2")]) as elsewhere:
+        other = await connect(api, elsewhere, name="laptop")
+        refused = await bind(api, other, 0, 409)
+        assert (refused["detail"]["code"], refused["detail"]["config_ids"]) == ("possible_duplicate", [first["id"]])
+        separate = await bind(api, other, 0, confirm_separate_account=True)
+        listed = {row["config_id"]: row for item in (await api.get(BASE)).json() for row in item["bindings"]}
+        assert listed[separate["id"]]["possible_duplicates"] == [first["id"]]
+    async with FakeT3([go()]) as third:
+        same = await connect(api, third, name="desktop")
+        assert (await bind(api, same, 0, 409, confirm_separate_account=True))["detail"]["code"] == "already_imported"
+
+
+@pytest.mark.asyncio
+async def test_rotated_credential_pauses_until_confirmed(api, t3, db):
+    t3.providers = [go()]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    connection = await push(api, t3, connection, [go(fingerprint="key-2", used=90)])
+    row = await usage(api, config["id"])
+    assert row["health"]["status"] == "error" and "another credential" in row["latest"]["summary"]
+    assert "another account" not in row["latest"]["summary"]
+    assert metrics(row)["five_hour_remaining_percent"] == 60
+    assert connection["bindings"][0]["state"] == "unconfirmed"
+    await bind(api, connection, 0, config_id=config["id"])
+    assert metrics(await usage(api, config["id"]))["five_hour_remaining_percent"] == 10
+    assert [item.config_revision for item in await rows(db, UsageSnapshot)] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "possible"),
+    [
+        ("e.1:w", "e.2:w", False),
+        ("e.1:w", "e.1:x", False),
+        ("e.1:w", "e.1:", True),
+        ("e.1:", "e.2:", False),
+        ("c.1:", "c.2:", True),
+        ("c.1:w", "c.2:x", False),
+        ("c.1:", "e.1:w", True),
+    ],
+)
+def test_only_proof_separates_accounts(one, other, possible):
+    assert importer.may_be_same_account(one, other) is possible
+    assert importer.may_be_same_account(other, one) is possible
+
+
+@pytest.mark.asyncio
+async def test_provider_cannot_be_switched_to_a_provably_different_account(api, t3, db):
+    other = await direct_codex(db, "ws-9")
+    connection = await connect(api, t3)
+    refused = await bind(api, connection, 0, 409, config_id=other)
+    assert refused["detail"]["code"] == "different_account"
+    assert (await usage(api, other))["config"]["source"] == "direct"
+
+
+@pytest.mark.asyncio
+async def test_partial_sync_is_not_a_success(api, t3, monkeypatch):
+    t3.providers = [codex(instance_id="work", workspace="ws-1"), codex(instance_id="home", workspace="ws-2")]
+    connection = await connect(api, t3)
+    broken = await bind(api, connection, 0)
+    await bind(api, connection, 1)
+    before = await sync(api, connection)
+    assert (before["outcome"], before["failed_imports"]) == ("complete", 0)
+    ingest = routes._ingest_observations
+
+    async def fail(session, config, *args):
+        if config.id == broken["id"]:
+            raise ValueError
+        await ingest(session, config, *args)
+
+    monkeypatch.setattr(routes, "_ingest_observations", fail)
+    later = now() + timedelta(seconds=1)
+    readings = [
+        codex(session=70, instance_id=name, workspace=workspace, checked=later)
+        for name, workspace in (("work", "ws-1"), ("home", "ws-2"))
+    ]
+    result = await push(api, t3, connection, readings)
+    assert (result["status"], result["error"]) == ("connected", None)
+    assert (result["outcome"], result["failed_imports"]) == ("partial", 1)
+    assert result["last_success_at"] == before["last_success_at"]
+    assert result["last_attempt_at"] > before["last_attempt_at"]
+    assert [item["state"] for item in result["bindings"]] == ["failed", "current"]
+    row = await usage(api, broken["id"])
+    assert row["health"]["status"] == "stale" and row["latest"]["status"] == "import failed"
+    monkeypatch.setattr(routes, "_ingest_observations", ingest)
+    result = await sync(api, connection)
+    assert result["outcome"] == "complete" and result["last_success_at"] > before["last_success_at"]
+
+
+@pytest.mark.asyncio
+async def test_database_outage_keeps_the_subscription_and_is_not_a_success(api, t3, monkeypatch):
+    connection = await connect(api, t3)
+    await bind(api, connection)
+
+    async def locked(*_):
+        raise OperationalError("private", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(manager_module, "import_accounts", locked)
+    result = await sync(api, connection)
+    assert (result["status"], result["outcome"]) == ("connected", "unconfirmed")
+    monkeypatch.setattr(manager_module, "import_accounts", importer.import_accounts)
+    assert (await sync(api, connection))["outcome"] == "complete"
+    assert len(t3.rpcs) == 1  # reopening would make T3 look up its editors again
+
+
+@pytest.mark.asyncio
+async def test_manual_sync_that_times_out_says_so(api, t3, monkeypatch):
+    connection = await connect(api, t3)
+    release = asyncio.Event()
+
+    async def stuck(*_):
+        await release.wait()
+        return 0
+
+    monkeypatch.setattr(manager_module, "import_accounts", stuck)
+    monkeypatch.setattr(manager_module, "MANUAL_SYNC_TIMEOUT_SECONDS", 0.05)
+    assert (await sync(api, connection))["outcome"] == "unconfirmed"
+    release.set()
+
+
+@pytest.mark.asyncio
+async def test_failed_connection_is_a_failed_sync(api, t3):
+    connection = await connect(api, t3)
+    t3.version = "0.1.18"
+    await t3.drop()
+
+    async def refused():
+        return (await sync(api, connection))["error"] == "unaudited_version"
+
+    await eventually(refused)
+    t3.http.clear()
+    result = await sync(api, connection)
+    assert (result["outcome"], result["status"]) == ("failed", "error")
+    # An updated T3 Code gets neither the token nor a subscription.
+    assert {token for _, token in t3.http} <= {None} and len(t3.rpcs) == 1
+
+
+@pytest.mark.asyncio
+async def test_manual_sync_awaits_a_reconnect_that_is_under_way(api, t3, monkeypatch):
+    connection = await connect(api, t3)
+    manager = t3_code.manager
+    runtime = manager._runtimes[connection["id"]]
+    entered, release, opened = asyncio.Event(), asyncio.Event(), manager_module.open_session
+
+    def slow(*args):
+        context = opened(*args)
+
+        class Wrapped:
+            async def __aenter__(self):
+                entered.set()
+                await release.wait()
+                return await context.__aenter__()
+
+            async def __aexit__(self, *error):
+                return await context.__aexit__(*error)
+
+        return Wrapped()
+
+    monkeypatch.setattr(manager_module, "open_session", slow)
+    monkeypatch.setattr(manager_module, "MANUAL_RECONNECT_SECONDS", 60.0)
+    monkeypatch.setattr(manager_module, "backoff_seconds", lambda *_: 0.01)
+    await t3.drop()
+    await entered.wait()
+    assert runtime.finished
+    waiting = asyncio.create_task(manager.sync_now(connection["id"]))
+    assert await _still_waiting(waiting)
+    release.set()
+    assert await waiting is True and manager.accounts(connection["id"])
+
+
+@pytest.mark.asyncio
+async def test_shutdown_does_not_wait_for_servers_one_by_one():
+    manager = T3ConnectionManager()
+    closing = asyncio.Barrier(3)
+    started = asyncio.Barrier(4)
+
+    async def unresponsive():
+        try:
+            await started.wait()
+            await asyncio.Event().wait()
+        finally:
+            await closing.wait()  # only passes when all are closing together
+
+    for number in range(3):
+        runtime = manager._runtimes[number] = manager_module._Runtime(number)
+        runtime.task = asyncio.create_task(unresponsive())
+    await started.wait()
+    async with asyncio.timeout(2):
+        await manager.stop()
+    assert not manager._runtimes
+
+
+@pytest.mark.asyncio
+async def test_stopping_lets_database_work_finish(api, t3, monkeypatch):
+    """Cancelled half-way, a SQLite operation can keep the process from exiting."""
+    connection = await connect(api, t3)
+    entered, release, finished = asyncio.Event(), asyncio.Event(), []
+
+    async def slow(*_):
+        entered.set()
+        await release.wait()
+        finished.append(True)
+        return 0
+
+    monkeypatch.setattr(manager_module, "import_accounts", slow)
+    t3_code.manager._runtimes[connection["id"]].wake.set()
+    await entered.wait()
+    stopping = asyncio.create_task(t3_code.manager.stop())
+    assert await _still_waiting(stopping) and not finished
+    release.set()
+    await stopping
+    assert finished
+
+
+# --- Found by the review of these fixes ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_a_library_is_cancelling_is_still_stopped():
+    """httpx cancels its host task for a moment while connecting; that is not our cancellation."""
+    manager = T3ConnectionManager()
+    runtime = manager._runtimes[1] = manager_module._Runtime(1)
+    inside, ended = asyncio.Event(), asyncio.Event()
+
+    async def connecting():
+        asyncio.current_task().cancel()
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            inside.set()
+            try:
+                await asyncio.Event().wait()  # cancelling() is 1 all along
+            finally:
+                ended.set()
+
+    runtime.task = asyncio.create_task(connecting())
+    await inside.wait()
+    assert runtime.task.cancelling() == 1
+    async with asyncio.timeout(2):
+        await manager._cancel(1)
+    assert ended.is_set()
+
+
+@pytest.mark.asyncio
+async def test_saving_during_an_outage_does_not_look_like_a_recovery(api, t3, monkeypatch):
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    monkeypatch.setattr(manager_module, "backoff_seconds", lambda *_: 60.0)
+    await t3.drop()
+
+    async def failed():
+        return (await api.get(BASE)).json()[0]["error"]
+
+    await eventually(failed)
+    release = asyncio.Event()
+
+    @asynccontextmanager
+    async def hanging(*_):
+        await release.wait()
+        raise manager_module.T3Error("unreachable")
+        yield
+
+    monkeypatch.setattr(manager_module, "open_session", hanging)
+    saved = (await api.patch(f"{BASE}/{connection['id']}", json={"name": "renamed"})).json()
+    assert (saved["status"], saved["error"]) == ("connecting", None)
+    assert (await usage(api, config["id"]))["health"]["status"] == "stale"
+    assert (await api.get("/api/v1/homepage")).json()["healthy_providers"] == 0
+    release.set()
+    assert await eventually(failed) == "unreachable"
+
+
+@pytest.mark.asyncio
+async def test_overview_derives_nothing_from_a_value_that_is_not_current(api, t3):
+    t3.providers = [codex(session=96, weekly=96)]
+    connection = await connect(api, t3)
+    await bind(api, connection)
+
+    async def overview():
+        return (await api.get("/api/v1/analytics/overview")).json()
+
+    now_ = await overview()
+    assert (now_["provider_pressure_pct"], now_["risks"][0]["state"]) == (96, "exhausted")
+    await push(api, t3, connection, [codex(session=5, email="other@example.com")])
+    then = await overview()
+    assert (then["provider_pressure_pct"], then["risks"], then["highest_utilization"]) == (None, [], None)
+    assert then["coverage"]["stale_or_unavailable_provider_count"] == 1
+    assert then["providers"][0]["quality"] == "stale" and then["providers"][0]["utilization_pct"] == 96
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_window_is_reported_and_its_sibling_used(api, t3):
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    result = await push(api, t3, connection, [codex(session=140, weekly=30, checked=now() + timedelta(seconds=1))])
+    assert (result["outcome"], result["failed_imports"]) == ("partial", 1)
+    row = await usage(api, config["id"])
+    assert (row["health"]["status"], row["latest"]["raw"]["t3_code"]["problem"]) == ("stale", "invalid_data")
+    assert metrics(row)["session_remaining_percent"] == 60 and metrics(row)["weekly_remaining_percent"] == 70
+
+
+@pytest.mark.asyncio
+async def test_a_removed_connection_id_is_not_reused(api, t3):
+    first = await connect(api, t3, is_enabled=False)
+    await api.delete(f"{BASE}/{first['id']}")
+    assert (await connect(api, t3, is_enabled=False))["id"] > first["id"]
+
+
+@pytest.mark.asyncio
+async def test_connection_read_hides_superseded_session(api, t3, monkeypatch):
+    connection = await connect(api, t3)
+    entered, release = asyncio.Event(), asyncio.Event()
+    apply = t3_code.manager.apply
+
+    async def pause(connection_id):
+        entered.set()
+        await release.wait()
+        await apply(connection_id)
+
+    monkeypatch.setattr(t3_code.manager, "apply", pause)
+    edit = asyncio.create_task(api.patch(f"{BASE}/{connection['id']}", json={"name": "renamed"}))
+    try:
+        async with asyncio.timeout(3):
+            await entered.wait()
+            row = (await api.get(BASE)).json()[-1]
+            assert row["name"] == "renamed"
+            assert row["status"] == "connecting"
+            assert row["accounts"] is None
+    finally:
+        release.set()
+        assert (await edit).status_code == 200

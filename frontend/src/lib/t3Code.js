@@ -7,12 +7,23 @@ const EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1000
 
 export const isT3Source = (config) => config?.source === 't3_code'
 
+// Providers an account may be imported as. One that another connection already
+// feeds is left out, unless the backend named it as a possible duplicate.
+export function importTargets(configs, account, connection, measured, named = []) {
+  return configs.filter((config) => config.provider === account.provider && (
+    !isT3Source(config)
+    || !measured.has(config.id)
+    || config.id === account.config_id
+    || named.includes(config.id)
+    || connection.bindings.some((binding) => binding.config_id === config.id && binding.instance_id === account.instance_id)
+  ))
+}
+
 export const emptyConnectionForm = () => ({
   name: 'T3 Code',
   base_url: '',
   token: '',
   trusted_private: false,
-  allow_unaudited_version: false,
   is_enabled: true,
   sync_interval_seconds: 60,
   stale_after_minutes: 15,
@@ -72,10 +83,27 @@ const BINDING_STATE = {
   offline: { color: 'warning', label: 'Offline' },
   paused: { color: 'default', label: 'Paused' },
   awaiting: { color: 'info', label: 'Waiting' },
+  unavailable: { color: 'warning', label: 'No new reading' },
+  failed: { color: 'error', label: 'Import failed' },
   account_changed: { color: 'error', label: 'Account changed' },
+  unconfirmed: { color: 'error', label: 'Confirm account' },
   disconnected: { color: 'error', label: 'Disconnected' },
 }
 export const bindingState = (state) => BINDING_STATE[state] || BINDING_STATE.disconnected
+export const needsConfirmation = (binding) => ['account_changed', 'unconfirmed'].includes(binding.state)
+
+export function syncNotice(result) {
+  switch (result.outcome) {
+    case 'complete':
+      return { severity: 'success', text: 'Imported what T3 Code currently holds.' }
+    case 'partial':
+      return { severity: 'warning', text: `${result.failed_imports} of ${result.bindings.length} import(s) failed. The others are up to date with T3 Code.` }
+    case 'unconfirmed':
+      return { severity: 'warning', text: 'The sync did not finish in time or could not be saved. It is tried again automatically.' }
+    default:
+      return { severity: 'error', text: result.error_message || 'T3 Code is not connected yet.' }
+  }
+}
 
 // Tells apart when T3 last updated the reading and when it was copied here.
 export function t3StatusLines(view) {

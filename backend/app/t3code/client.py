@@ -23,7 +23,6 @@ import asyncio
 import ipaddress
 import json
 import logging
-import math
 import re
 import socket
 import ssl
@@ -40,9 +39,14 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
 PROTOCOL_VERSION = 2
-# Versions whose source was traced end to end; see docs/integrations/t3-code.md.
-AUDITED_VERSIONS = frozenset({"0.1.16", "0.1.17"})
-MINIMUM_VERSION = (0, 1, 16)
+# The only versions that are contacted, with the commit whose source was traced
+# end to end. The protocol number says nothing about what a method does on the
+# server, so there is no setting to get around this list. How to extend it:
+# docs/integrations/t3-code.md#supporting-a-new-version.
+AUDITED_VERSIONS = {
+    "0.1.16": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+    "0.1.17": "7d83e0cad934e53da313b1e4e410695d9706669d",
+}
 REQUIRED_PERMISSIONS = frozenset({"orchestration:read"})
 ALLOWED_RPCS = frozenset({"subscribeServerConfig"})
 # Leaves out data that is not needed. T3 still sends its redacted settings,
@@ -60,7 +64,6 @@ _USER_AGENT = "usage-dashboard"
 _TOKEN_RE = re.compile(r"[\x21-\x7e]{16,4096}")
 _SLUG_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _WINDOW_ID_RE = re.compile(r"[\x20-\x7e]{1,64}")
-_VERSION_RE = re.compile(r"(\d{1,5})\.(\d{1,5})\.(\d{1,5})([-+][0-9A-Za-z.+-]{1,40})?")
 _WINDOW_KINDS = frozenset({"session", "weekly", "monthly", "other"})
 
 # websockets logs handshake headers and frame contents at DEBUG. Both are secret
@@ -82,8 +85,8 @@ ERROR_MESSAGES = {
     "malformed_response": "The server's answer was not in the expected T3 Code format.",
     "response_too_large": "The server's answer was larger than the allowed limit.",
     "unsupported_protocol": "This T3 Code version uses a protocol that is not supported.",
-    "unsupported_version": "This T3 Code version is older than the oldest supported version, 0.1.16.",
-    "unaudited_version": "This T3 Code version has not been audited. Allow unaudited versions to use it anyway.",
+    "unaudited_version": "This T3 Code version has not been checked to be read passively, so it is not used. "
+    f"Supported: {', '.join(AUDITED_VERSIONS)}. Newer versions need a dashboard update.",
     "server_identity_changed": "A different T3 Code server answered at this address. Enter a token again to accept it.",
     "auth_failed": "T3 Code rejected the token. It may be wrong, expired or revoked.",
     "missing_permission": "The token lacks the orchestration:read permission.",
@@ -102,7 +105,6 @@ PERMANENT_ERRORS = frozenset(
         "tls_failed",
         "redirect_refused",
         "unsupported_protocol",
-        "unsupported_version",
         "unaudited_version",
         "server_identity_changed",
         "auth_failed",
@@ -142,6 +144,8 @@ class T3Account:
     observed_at: float | None
     unavailable: str | None
     windows: tuple[T3Window, ...] = ()
+    # Ids of windows that were sent with an unusable percentage or reset time.
+    damaged: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,7 +153,6 @@ class T3Target:
     base_url: str
     token: str = field(repr=False)
     trusted_private: bool = False
-    allow_unaudited_version: bool = False
     environment_id: str | None = None
 
 
@@ -157,7 +160,6 @@ class T3Target:
 class T3Server:
     environment_id: str
     version: str
-    audited: bool
     token_expires_at: datetime | None
 
 
@@ -328,27 +330,22 @@ def _load_json(data: str | bytes) -> Any:
 # --- Server and token checks --------------------------------------------------
 
 
-def check_server(data: Any, target: T3Target) -> tuple[str, str, bool]:
+def check_server(data: Any, target: T3Target) -> tuple[str, str]:
     """Validate the public descriptor. Runs before the token is sent anywhere."""
     if not isinstance(data, dict):
         raise T3Error("malformed_response")
     environment_id, version = data.get("environmentId"), data.get("serverVersion")
     if not isinstance(environment_id, str) or not re.fullmatch(r"[\x21-\x7e]{1,128}", environment_id):
         raise T3Error("malformed_response")
-    match = _VERSION_RE.fullmatch(version) if isinstance(version, str) else None
-    if match is None:
+    if not isinstance(version, str):
         raise T3Error("malformed_response")
     if target.environment_id is not None and environment_id != target.environment_id:
         raise T3Error("server_identity_changed")
     if data.get("orchestrationProtocolVersion") != PROTOCOL_VERSION:
         raise T3Error("unsupported_protocol")
-    number = tuple(int(part) for part in match.groups()[:3])
-    if number < MINIMUM_VERSION or (number == MINIMUM_VERSION and (match[4] or "").startswith("-")):
-        raise T3Error("unsupported_version")
-    audited = version in AUDITED_VERSIONS
-    if not audited and not target.allow_unaudited_version:
+    if version not in AUDITED_VERSIONS:
         raise T3Error("unaudited_version")
-    return environment_id, version, audited
+    return environment_id, version
 
 
 def check_session(data: Any) -> datetime | None:
@@ -368,6 +365,8 @@ def check_session(data: Any) -> datetime | None:
     if granted - REQUIRED_PERMISSIONS:
         raise T3Error("excess_permissions")
     expires = _timestamp(data.get("expiresAt"))
+    if expires is not None and expires <= datetime.now(UTC).timestamp():
+        raise T3Error("auth_failed")
     return datetime.fromtimestamp(expires, UTC) if expires is not None else None
 
 
@@ -380,7 +379,11 @@ def _timestamp(value: Any) -> float | None:
     try:
         parsed = datetime.fromisoformat(value)
         # A time without a zone is ambiguous, so it is not a time.
-        return parsed.timestamp() if parsed.tzinfo else None
+        if parsed.tzinfo is None:
+            return None
+        value = parsed.timestamp()
+        datetime.fromtimestamp(value, UTC)  # the edges of the range do not survive this
+        return value
     except (ValueError, OverflowError, OSError):
         return None
 
@@ -397,7 +400,18 @@ def _mask(email: str) -> str:
     return f"{name[:1]}•••@{domain[:1]}•••"
 
 
-def _window(data: Any) -> T3Window | None:
+def _identifier(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str) or not 0 < len(value.strip()) <= limit:
+        return None
+    try:
+        value.encode()
+    except UnicodeEncodeError:  # half of a surrogate pair
+        return None
+    return value.strip()
+
+
+def _window(data: Any) -> T3Window | str | None:
+    """A window, the id of a damaged one, or None for something unknown."""
     if not isinstance(data, dict):
         return None
     window_id, kind, used = data.get("id"), data.get("kind"), data.get("usedPercent")
@@ -405,28 +419,32 @@ def _window(data: Any) -> T3Window | None:
         return None
     if not isinstance(kind, str) or kind not in _WINDOW_KINDS:
         return None
-    if isinstance(used, bool) or not isinstance(used, (int, float)) or not math.isfinite(used) or not 0 <= used <= 100:
-        return None
+    # Also refuses NaN, which compares false.
+    if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used <= 100:
+        return window_id
     resets_at = None
     if data.get("resetsAt") is not None:
         resets_at = _timestamp(data["resetsAt"])
         if resets_at is None:
-            return None  # a damaged reset time must not pass as "no reset"
+            return window_id  # a damaged reset time must not pass as "no reset"
     return T3Window(window_id, kind, float(used), resets_at)
 
 
+# How the login in an account key was identified.
+EMAIL_LOGIN = "e."
+CREDENTIAL_LOGIN = "c."
+
+
 def _account_key(driver: str, auth: dict, limits: dict, account_hash: Callable[[str, str], str]) -> str | None:
-    """Identify the login behind a reading the way T3 itself does."""
-    fingerprint, email = limits.get("credentialFingerprint"), auth.get("email")
-    if isinstance(fingerprint, str) and 0 < len(fingerprint) <= 256:
-        login = account_hash(f"{driver}/credential", fingerprint)
-    elif isinstance(email, str) and 0 < len(email.strip()) <= 320:
-        login = account_hash(f"{driver}/email", email.strip().lower())
+    """Identify the login behind a reading the way T3 itself does: by email, else by credential."""
+    if email := _identifier(auth.get("email"), 320):
+        login = EMAIL_LOGIN + account_hash(f"{driver}/email", email.lower())
+    elif fingerprint := _identifier(limits.get("credentialFingerprint"), 256):
+        login = CREDENTIAL_LOGIN + account_hash(f"{driver}/credential", fingerprint)
     else:
         return None
-    workspace = auth.get("workspaceId")
-    known = isinstance(workspace, str) and 0 < len(workspace) <= 256
-    return f"{login}:{account_hash(f'{driver}/workspace', workspace) if known else ''}"
+    workspace = _identifier(auth.get("workspaceId"), 256)
+    return f"{login}:{account_hash(f'{driver}/workspace', workspace) if workspace else ''}"
 
 
 def parse_accounts(providers: Any, account_hash: Callable[[str, str], str]) -> list[T3Account]:
@@ -445,7 +463,8 @@ def parse_accounts(providers: Any, account_hash: Callable[[str, str], str]) -> l
         auth = item["auth"] if isinstance(item.get("auth"), dict) else {}
         limits = item["usageLimits"] if isinstance(item.get("usageLimits"), dict) else {}
         raw = limits.get("windows") if isinstance(limits.get("windows"), list) else []
-        windows = {window.id: window for window in map(_window, raw[:MAX_WINDOWS]) if window is not None}
+        parsed = [_window(entry) for entry in raw[:MAX_WINDOWS]]
+        windows = {window.id: window for window in parsed if isinstance(window, T3Window)}
         unavailable = None
         if not windows:
             state = limits.get("unavailable")
@@ -456,17 +475,18 @@ def parse_accounts(providers: Any, account_hash: Callable[[str, str], str]) -> l
                 unavailable = "unsupported"
             else:
                 unavailable = "invalid_data" if raw else "no_data"
-        email = auth.get("email")
+        email = _identifier(auth.get("email"), 320)
         accounts[instance_id] = T3Account(
             instance_id=instance_id,
             driver=driver,
             name=_text(item.get("displayName")),
             plan=_text(auth.get("label")),
-            hint=_mask(email.strip()) if isinstance(email, str) and "@" in email else None,
+            hint=_mask(email) if email and "@" in email else None,
             account_key=_account_key(driver, auth, limits, account_hash),
             observed_at=_timestamp(limits.get("checkedAt")),
             unavailable=unavailable,
             windows=tuple(windows.values()),
+            damaged=tuple(window for window in parsed if isinstance(window, str)),
         )
     return list(accounts.values())
 
@@ -499,11 +519,16 @@ class T3Session:
         """Yield T3's state now and after each change. Only ends by raising."""
         request_id = "1"
         first = True
+        loop = asyncio.get_running_loop()
+        expiry = self.server.token_expires_at
+        expires_at = loop.time() + (expiry - datetime.now(UTC)).total_seconds() if expiry else float("inf")
+        if loop.time() >= expires_at:
+            raise T3Error("auth_failed")
         try:
             await self._socket.send(_request_frame(request_id, "subscribeServerConfig", _SUBSCRIBE_PAYLOAD))
-            deadline = asyncio.get_running_loop().time() + STEP_TIMEOUT_SECONDS
+            deadline = loop.time() + STEP_TIMEOUT_SECONDS
             while True:
-                async with asyncio.timeout_at(deadline if first else None):
+                async with asyncio.timeout_at(min(deadline, expires_at) if first else expires_at):
                     frame = await self._socket.recv()
                 updates, chunks = self._decode(frame, request_id)
                 for accounts in updates:
@@ -513,7 +538,7 @@ class T3Session:
                     # T3 holds the next chunk back until this one is confirmed.
                     await self._socket.send(json.dumps({"_tag": "Ack", "requestId": request_id}))
         except TimeoutError:
-            raise T3Error("timeout") from None
+            raise T3Error("auth_failed" if loop.time() >= expires_at else "timeout") from None
         except (WebSocketException, OSError) as exc:
             # 1009 is what this side sends when a frame exceeds the limit.
             sent = exc.sent if isinstance(exc, ConnectionClosed) else None
@@ -572,9 +597,9 @@ async def open_session(target: T3Target, account_hash: Callable[[str, str], str]
         headers={"User-Agent": _USER_AGENT},
     ) as client:
         address, descriptor = await _first_answer(client, endpoint)
-        environment_id, version, audited = check_server(descriptor, target)
+        environment_id, version = check_server(descriptor, target)
         session = await _get_json(client, endpoint, address, "/api/auth/session", target.token)
-    server = T3Server(environment_id, version, audited, check_session(session))
+    server = T3Server(environment_id, version, check_session(session))
 
     options: dict[str, Any] = {"host": address, "port": endpoint.port}
     if context is not None:

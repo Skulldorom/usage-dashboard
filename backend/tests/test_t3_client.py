@@ -56,7 +56,7 @@ async def test_reading_sends_only_two_gets_and_one_subscription(caplog):
         assert server.http[0][1] is None
         assert server.rpcs == [("subscribeServerConfig", {"omitKeybindings": True, "workspaceSnapshotsOnDemand": True})]
         assert server.upstream_requests == 0
-    assert info.version == "0.1.17" and info.audited and info.token_expires_at > datetime.now(UTC)
+    assert info.version == "0.1.17" and info.token_expires_at > datetime.now(UTC)
     assert [item.used for item in accounts[0].windows] == [40, 20]
     # Even with every library at DEBUG, neither the token nor T3's data is logged.
     logged = "\n".join(item.getMessage() for item in caplog.records if item.name != "websockets.server")
@@ -162,10 +162,11 @@ async def test_lost_connection_is_reported():
 @pytest.mark.parametrize(
     ("changes", "code"),
     [
-        ({"version": "0.1.15"}, "unsupported_version"),
-        ({"version": "0.1.16-nightly.1"}, "unsupported_version"),
-        ({"version": "0.1.18"}, "unaudited_version"),
-        ({"version": "banana"}, "malformed_response"),
+        *(
+            ({"version": version}, "unaudited_version")
+            for version in ("0.1.15", "0.1.16-nightly.1", "0.1.17+local", " 0.1.17", "0.1.18", "1.0.0", "banana")
+        ),
+        ({"version": 17}, "malformed_response"),
         ({"protocol": 3}, "unsupported_protocol"),
         ({"descriptor": ["x"]}, "malformed_response"),
         ({"descriptor": b"<html>"}, "malformed_response"),
@@ -180,20 +181,12 @@ async def test_unsupported_server_never_sees_the_token(changes, code):
         assert server.http == [("/.well-known/t3/environment", None)]
 
 
-@pytest.mark.asyncio
-async def test_unaudited_version_needs_explicit_consent():
-    async with FakeT3() as server:
-        server.version = "0.1.18-nightly.20261221.1"
-        info, _ = await first(server, allow_unaudited_version=True)
-        assert not info.audited
-
-
 @pytest.mark.parametrize("version", ["0.1.16", "0.1.17"])
 @pytest.mark.asyncio
 async def test_audited_versions(version):
     async with FakeT3() as server:
         server.version = version
-        assert (await first(server))[0].audited
+        assert (await first(server))[0].version == version
 
 
 @pytest.mark.asyncio
@@ -495,4 +488,35 @@ def test_account_identity():
     assert key() == key(email="synthetic.person@EXAMPLE.com ")
     assert len({key(), key(workspace="ws-2"), key(workspace=None), key(email="b@example.com")}) == 4
     assert key(email=None) is None
+    # Like T3, by email when there is one: a credential can be replaced.
+    limits = {"checkedAt": "2026-12-01T00:00:00Z", "windows": []}
+
+    def credential_key(fingerprint, **kwargs):
+        item = provider(usageLimits=limits | {"credentialFingerprint": fingerprint}, **kwargs)
+        return parse_accounts([item], account_hash)[0].account_key
+
+    assert credential_key("f1") == credential_key("f2") == key()
+    assert len({credential_key("f1", email=None), credential_key("f2", email=None), None}) == 3
     assert parse_accounts([codex()], account_hash)[0].hint == "S•••@e•••"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"usageLimits": {"checkedAt": "9999-12-31T23:59:59-01:00", "windows": []}},
+        {"usageLimits": {"windows": [{"id": "primary", "kind": "session", "usedPercent": 10**400}]}},
+        {"auth": {"email": "\ud800@example.com", "workspaceId": "\udfff"}},
+    ],
+)
+def test_extreme_values_do_not_hide_other_accounts(broken):
+    bad, good = parse_accounts([provider("bad") | broken, codex()], account_hash)
+    assert bad.windows == () and bad.observed_at is None and good.windows
+    assert bad.hint is None or bad.hint.encode()
+
+
+def test_already_expired_token_is_rejected():
+    with pytest.raises(T3Error) as caught:
+        check_session(
+            {"authenticated": True, "permissions": ["orchestration:read"], "expiresAt": "2000-01-01T00:00:00Z"}
+        )
+    assert caught.value.code == "auth_failed"

@@ -5,7 +5,7 @@ import { api } from '../api.js'
 import { ConnectionCard, ConnectionForm } from '../components/T3ConnectionsSection.jsx'
 import { UsageCard } from '../pages/DashboardPage.jsx'
 import { codexLimitSections } from './usageFormat.js'
-import { connectionPayload, connectionProblem, connectionToForm, emptyConnectionForm, tokenExpiry, withT3Windows } from './t3Code.js'
+import { connectionPayload, connectionProblem, connectionToForm, emptyConnectionForm, importTargets, syncNotice, tokenExpiry, withT3Windows } from './t3Code.js'
 
 const text = (html) => html.replaceAll('<!-- -->', '').replaceAll(/<[^>]+>/g, ' ').replaceAll(/\s+/g, ' ')
 const render = (component, props) => renderToString(React.createElement(component, props))
@@ -13,9 +13,9 @@ const FUTURE = '2099-01-01T00:00:00+00:00'
 const PAST = '2020-01-01T00:00:00+00:00'
 
 const connection = (extra = {}) => ({
-  id: 1, name: 'home', base_url: 'https://t3.example.com', trusted_private: false, allow_unaudited_version: false,
+  id: 1, name: 'home', base_url: 'https://t3.example.com', trusted_private: false,
   is_enabled: true, sync_interval_seconds: 60, stale_after_minutes: 15, status: 'connected', error_message: null,
-  server_version: '0.1.17', version_audited: true, token_expires_at: FUTURE, last_success_at: PAST, accounts: [], bindings: [], ...extra,
+  server_version: '0.1.17', failed_imports: 0, token_expires_at: FUTURE, last_success_at: PAST, accounts: [], bindings: [], ...extra,
 })
 const card = (extra) => render(ConnectionCard, { connection: connection(extra), configs: [{ id: 7, label: 'main' }] })
 
@@ -66,7 +66,41 @@ describe('connection card', () => {
     const html = card({ accounts: [account()], bindings: [binding] })
     expect(html).not.toContain('>Import<')
     expect(text(html)).toContain('May be the same account as main')
-    expect(card({ accounts: [account()], bindings: [{ ...binding, state: 'account_changed' }] })).toContain('>Import<')
+    for (const state of ['account_changed', 'unconfirmed']) {
+      expect(card({ accounts: [account()], bindings: [{ ...binding, state }] })).toContain('>Import<')
+    }
+  })
+
+  it('reports a sync by its outcome instead of always as success', () => {
+    const notice = (outcome, extra) => syncNotice({ outcome, failed_imports: 1, bindings: [{}, {}], error_message: null, ...extra })
+    expect(notice('complete').severity).toBe('success')
+    expect(notice('partial')).toEqual({ severity: 'warning', text: expect.stringContaining('1 of 2') })
+    expect(notice('unconfirmed').severity).toBe('warning')
+    expect(notice('failed', { error_message: 'Rejected.' })).toEqual({ severity: 'error', text: 'Rejected.' })
+    expect(notice('failed').text).toBeTruthy()
+  })
+
+  it('offers every provider the backend may ask to switch', () => {
+    const configs = [
+      { id: 1, provider: 'opencode-go', source: 'direct' },
+      { id: 2, provider: 'opencode-go', source: 't3_code' }, // its connection was removed
+      { id: 3, provider: 'opencode-go', source: 't3_code' }, // fed by another connection
+      { id: 4, provider: 'codex', source: 'direct' },
+    ]
+    const target = { instance_id: 'opencode', provider: 'opencode-go', config_id: null }
+    const ids = (named) => importTargets(configs, target, connection(), new Set([3]), named).map((config) => config.id)
+    expect(ids()).toEqual([1, 2])
+    expect(ids([3])).toEqual([1, 2, 3])
+  })
+
+  it('separates a working connection from failed imports', () => {
+    expect(text(card({ failed_imports: 1 }))).toContain('1 import(s) failed')
+    expect(text(card())).not.toContain('import(s) failed')
+  })
+
+  it('has no way around the list of checked versions', () => {
+    expect(text(render(ConnectionForm, { form: emptyConnectionForm(), onChange: () => {} }))).not.toMatch(/unaudited/i)
+    expect(Object.keys(emptyConnectionForm())).not.toContain('allow_unaudited_version')
   })
 
   it('shows errors and an expiring token', () => {

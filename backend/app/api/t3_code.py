@@ -25,7 +25,6 @@ from app.models import ProviderConfig, T3Binding, T3Connection
 from app.providers.codex import CodexCredentials
 from app.schemas import ProviderConfigRead
 from app.t3code.client import (
-    AUDITED_VERSIONS,
     ERROR_MESSAGES,
     T3Account,
     T3Error,
@@ -36,14 +35,19 @@ from app.t3code.client import (
     validate_token,
 )
 from app.t3code.importer import (
+    FAILED_PROBLEMS,
     NO_CREDENTIAL,
     SOURCE,
     SUPPORTED_DRIVERS,
     account_support,
     as_utc,
     binding_view,
+    lock_connection,
+    may_be_same_account,
 )
 from app.t3code.manager import manager, target_for
+
+_IMPORT_LOCK = 0x7433_0001
 
 router = APIRouter(prefix="/t3-connections", dependencies=[Depends(require_admin_auth)])
 
@@ -60,7 +64,6 @@ class ConnectionProbe(_Input):
     base_url: str = Field(max_length=255)
     token: str = Field(max_length=4200)
     trusted_private: bool = False
-    allow_unaudited_version: bool = False
 
 
 class ConnectionCreate(ConnectionProbe):
@@ -75,7 +78,6 @@ class ConnectionUpdate(_Input):
     base_url: str | None = Field(default=None, max_length=255)
     token: str | None = Field(default=None, max_length=4200)
     trusted_private: bool | None = None
-    allow_unaudited_version: bool | None = None
     is_enabled: bool | None = None
     sync_interval_seconds: Interval | None = None
     stale_after_minutes: StaleAfter | None = None
@@ -124,7 +126,6 @@ class ConnectionRead(BaseModel):
     name: str
     base_url: str
     trusted_private: bool
-    allow_unaudited_version: bool
     is_enabled: bool
     sync_interval_seconds: int
     stale_after_minutes: int
@@ -134,20 +135,27 @@ class ConnectionRead(BaseModel):
     error: str | None
     error_message: str | None
     server_version: str | None
-    version_audited: bool | None
     token_expires_at: datetime | None
     last_attempt_at: datetime | None
+    # The last sync in which every import was saved.
     last_success_at: datetime | None
     last_failure_at: datetime | None
     consecutive_failures: int
+    # Imports whose latest reading could not be used although T3 is connected.
+    failed_imports: int
     # Null until connected: accounts are kept in memory only.
     accounts: list[AccountRead] | None
     bindings: list[BindingRead]
 
 
+class SyncRead(ConnectionRead):
+    # complete, partial (some imports failed), failed (no connection) or
+    # unconfirmed (no round ended in time, or it could not be saved)
+    outcome: str
+
+
 class ProbeResult(BaseModel):
     server_version: str
-    version_audited: bool
     token_expires_at: datetime | None
     accounts: list[AccountRead]
 
@@ -191,16 +199,21 @@ async def _possible_duplicates(
 ) -> list[int]:
     """Other configs of this provider not provably on another account.
 
-    T3 imports are compared by login and workspace. Of the direct integrations
-    only Codex credentials say which account they belong to; for the others the
-    honest answer is "might be the same".
+    Of the direct integrations only Codex credentials say which account they
+    belong to; for the others the honest answer is "might be the same".
     """
-    login, _, workspace = account_key.partition(":")
-    result = []
-    for config_id, other in (await session.execute(select(T3Binding.provider_config_id, T3Binding.account_key))).all():
-        other_login, _, other_workspace = other.partition(":")
-        if config_id != exclude and other_login == login and not (workspace and other_workspace):
-            result.append(config_id)
+    workspace = account_key.partition(":")[2]
+    imported = await session.execute(
+        select(T3Binding.provider_config_id, T3Binding.account_key)
+        .join(ProviderConfig, ProviderConfig.id == T3Binding.provider_config_id)
+        .where(ProviderConfig.provider == provider)
+        .order_by(T3Binding.provider_config_id)
+    )
+    result = [
+        config_id
+        for config_id, other in imported.all()
+        if config_id != exclude and may_be_same_account(account_key, other)
+    ]
     configs = (
         (
             await session.execute(
@@ -210,30 +223,38 @@ async def _possible_duplicates(
         .scalars()
         .all()
     )
-    crypto = _crypto()
     for config in configs:
-        if config.id == exclude:
-            continue
-        if provider == "codex" and workspace:
-            try:
-                direct = CodexCredentials.from_secret_json(crypto.decrypt(config.encrypted_api_key)).account_id
-            except (CryptoError, ValueError):
-                direct = None
-            if direct and crypto.t3_account_hash("codex/workspace", direct) != workspace:
-                continue
-        result.append(config.id)
+        direct = _codex_workspace(config)
+        if config.id != exclude and not (workspace and direct and direct != workspace):
+            result.append(config.id)
     return result
 
 
+def _codex_workspace(config: ProviderConfig) -> str | None:
+    """The workspace of a stored direct Codex login, hashed like T3's, when it names one."""
+    if config.provider != "codex":
+        return None
+    crypto = _crypto()
+    try:
+        account_id = CodexCredentials.from_secret_json(crypto.decrypt(config.encrypted_api_key)).account_id
+    except (CryptoError, ValueError):
+        return None
+    return crypto.t3_account_hash("codex/workspace", account_id) if account_id else None
+
+
 async def _read(session: AsyncSession, connection: T3Connection) -> ConnectionRead:
-    accounts = manager.accounts(connection.id)
-    server = manager.server(connection.id)
+    accounts = manager.accounts(connection.id, connection.revision) if connection.is_enabled else None
+    server = manager.server(connection.id) if accounts is not None else None
     if not connection.is_enabled:
         state = "disabled"
     elif accounts is not None:
         state = "connected"
     else:
-        state = "error" if connection.latest_error else "connecting"
+        state = (
+            "error"
+            if connection.latest_error and not manager.is_connecting(connection.id, connection.revision)
+            else "connecting"
+        )
     rows = (
         await session.execute(
             select(T3Binding, ProviderConfig)
@@ -261,14 +282,13 @@ async def _read(session: AsyncSession, connection: T3Connection) -> ConnectionRe
             )
         )
     bound = await _bound_accounts(session)
-    error = connection.latest_error if connection.is_enabled else None
+    error = connection.latest_error if state == "error" else None
     version = server.version if server else connection.server_version
     return ConnectionRead(
         id=connection.id,
         name=connection.name,
         base_url=connection.base_url,
         trusted_private=connection.trusted_private,
-        allow_unaudited_version=connection.allow_unaudited_version,
         is_enabled=connection.is_enabled,
         sync_interval_seconds=connection.sync_interval_seconds,
         stale_after_minutes=connection.stale_after_minutes,
@@ -276,19 +296,22 @@ async def _read(session: AsyncSession, connection: T3Connection) -> ConnectionRe
         error=error,
         error_message=ERROR_MESSAGES.get(error) if error else None,
         server_version=version,
-        version_audited=version in AUDITED_VERSIONS if version else None,
         token_expires_at=as_utc(connection.token_expires_at),
         last_attempt_at=as_utc(connection.last_attempt_at),
         last_success_at=as_utc(connection.last_success_at),
         last_failure_at=as_utc(connection.last_failure_at),
         consecutive_failures=connection.consecutive_failures,
+        failed_imports=sum(config.is_enabled and binding.problem in FAILED_PROBLEMS for binding, config in rows),
         accounts=None if accounts is None else [_account_read(account, bound) for account in accounts],
         bindings=bindings,
     )
 
 
 async def _get(session: AsyncSession, connection_id: int, lock: bool = False) -> T3Connection:
-    connection = await session.get(T3Connection, connection_id, populate_existing=True, with_for_update=lock or None)
+    if lock:
+        connection = await lock_connection(session, connection_id)
+    else:
+        connection = await session.get(T3Connection, connection_id, populate_existing=True)
     if connection is None:
         raise HTTPException(status_code=404, detail="T3 Code connection not found")
     return connection
@@ -308,7 +331,6 @@ async def _probe(session: AsyncSession, target: T3Target) -> ProbeResult:
                 await updates.aclose()
             return ProbeResult(
                 server_version=t3.server.version,
-                version_audited=t3.server.audited,
                 token_expires_at=t3.server.token_expires_at,
                 accounts=[_account_read(account, bound) for account in accounts],
             )
@@ -336,7 +358,6 @@ async def test_connection(payload: ConnectionProbe, session: AsyncSession = Depe
             base_url=_checked_url(payload.base_url, payload.trusted_private),
             token=validate_token(payload.token),
             trusted_private=payload.trusted_private,
-            allow_unaudited_version=payload.allow_unaudited_version,
         )
     except T3Error as exc:
         raise _bad_request(exc) from None
@@ -351,7 +372,6 @@ async def create_connection(payload: ConnectionCreate, session: AsyncSession = D
             base_url=_checked_url(payload.base_url, payload.trusted_private),
             encrypted_token=_crypto().encrypt(validate_token(payload.token)),
             trusted_private=payload.trusted_private,
-            allow_unaudited_version=payload.allow_unaudited_version,
             is_enabled=payload.is_enabled,
             sync_interval_seconds=payload.sync_interval_seconds,
             stale_after_minutes=payload.stale_after_minutes,
@@ -376,8 +396,15 @@ async def _commit_connection(session: AsyncSession) -> None:
 async def update_connection(
     connection_id: int, payload: ConnectionUpdate, session: AsyncSession = Depends(get_session)
 ):
-    connection = await _get(session, connection_id)
+    # Locked, so that the address and token are judged and written as one pair.
+    connection = await _get(session, connection_id, lock=True)
     changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+    if "token" in changes and "base_url" not in changes:
+        # The address may have changed since the caller saw it.
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "address_required", "message": "Send the server address the token belongs to."},
+        )
     try:
         token = validate_token(changes.pop("token")) if "token" in changes else None
         trusted = changes.get("trusted_private", connection.trusted_private)
@@ -397,10 +424,8 @@ async def update_connection(
         connection.encrypted_token = _crypto().encrypt(token)
         # A new token is also consent to talk to whichever server is there now.
         connection.environment_id = connection.token_expires_at = connection.server_version = None
-    # In SQL, so that two simultaneous edits cannot end on the same revision.
-    connection.revision = T3Connection.revision + 1
-    connection.latest_error = None
-    connection.consecutive_failures = 0
+    connection.revision += 1
+    # ``latest_error`` stays until a sync succeeds: saving repairs nothing by itself.
     await _commit_connection(session)
     await manager.apply(connection_id)
     return await _read(session, await _get(session, connection_id))
@@ -427,23 +452,33 @@ async def test_saved_connection(connection_id: int, session: AsyncSession = Depe
     return await _probe(session, target)
 
 
-@router.post("/{connection_id}/sync", response_model=ConnectionRead)
+@router.post("/{connection_id}/sync", response_model=SyncRead)
 async def sync_connection(connection_id: int, session: AsyncSession = Depends(get_session)):
     """Import what T3 Code holds right now. This does not make T3 refresh it."""
     connection = await _get(session, connection_id)
     if not connection.is_enabled:
         raise _conflict("connection_disabled", "Enable the connection before synchronizing.")
     await session.commit()
-    await manager.sync_now(connection_id)
-    return await _read(session, await _get(session, connection_id))
+    confirmed = await manager.sync_now(connection_id)
+    result = await _read(session, await _get(session, connection_id))
+    if result.status != "connected":
+        outcome = "failed"
+    elif not confirmed:
+        outcome = "unconfirmed"
+    else:
+        outcome = "partial" if result.failed_imports else "complete"
+    return SyncRead(**result.model_dump(), outcome=outcome)
 
 
 @router.post("/{connection_id}/bindings", response_model=ProviderConfigRead, status_code=status.HTTP_201_CREATED)
 async def bind_account(connection_id: int, payload: BindingCreate, session: AsyncSession = Depends(get_session)):
     """Import an account as a new provider, or switch an existing one to it."""
-    # Taken before the provider's lock, in the order a deletion takes them.
-    await _get(session, connection_id, lock=True)
-    accounts = manager.accounts(connection_id)
+    if session.bind.dialect.name == "postgresql":
+        # One at a time, or two imports could each miss that the other is a
+        # possible duplicate. The connection lock below does this on SQLite.
+        await session.execute(select(func.pg_advisory_xact_lock(_IMPORT_LOCK)))
+    connection = await _get(session, connection_id, lock=True)
+    accounts = manager.accounts(connection_id, connection.revision)
     if accounts is None:
         raise _conflict("not_connected", "Enable the connection and wait until it is connected.")
     account = next((item for item in accounts if item.instance_id == payload.instance_id), None)
@@ -475,6 +510,13 @@ async def bind_account(connection_id: int, payload: BindingCreate, session: Asyn
         config = await _lock_config_for_update(session, payload.config_id)
         if config is None or config.provider != provider:
             raise HTTPException(status_code=404, detail="No matching provider config found")
+        workspace = account.account_key.partition(":")[2]
+        stored = _codex_workspace(config)
+        if workspace and stored and stored != workspace:
+            raise _conflict(
+                "different_account",
+                "This provider has a direct login for another workspace. Import the account as a new provider.",
+            )
         # The direct credential stays encrypted and unused, for switching back.
         config.source = SOURCE
         config.usage_revision = (config.usage_revision or 1) + 1

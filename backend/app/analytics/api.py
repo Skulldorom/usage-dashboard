@@ -249,6 +249,18 @@ def _window_expired(spec: dict | None, latest: Observation | None, now: datetime
     return latest.reset_at is not None and _as_aware(latest.reset_at) <= now
 
 
+async def _outdated_check(session: AsyncSession, config: ProviderConfig, now: datetime):
+    """Return ``check(metric, spec, latest)``: may the last point not pass as the present value?
+
+    Imported history is sparser than the readings themselves, so for T3 Code the
+    live state of the binding decides, not the age of the last point.
+    """
+    if config.source != t3_importer.SOURCE:
+        return lambda metric, spec, latest: _window_stale(spec, latest, now)
+    current = await t3_importer.current_metrics(session, config, now)
+    return lambda metric, spec, latest: latest is not None and metric not in current
+
+
 def _window_stale(spec: dict | None, latest: Observation | None, now: datetime) -> bool:
     """Whether a push-fed reading is open but has not moved for a long time."""
     hours = (spec or {}).get("stale_after_hours")
@@ -593,7 +605,7 @@ async def provider_capacity(
         capacity_remaining_pct=remaining_pct,
         overage_pct=overage_pct,
         reset_at=reset_at,
-        is_stale=_window_stale(util_spec, latest, now),
+        is_stale=(await _outdated_check(session, config, now))(util_metric_name, util_spec, latest),
         window_start=window_start,
         window_end=window_end,
         source=source,
@@ -1302,6 +1314,10 @@ async def overview(
         reset_at: datetime | None = None
         latest_util_source: str | None = None
         forecast_pct: float | None = None
+        is_outdated = await _outdated_check(session, config, now)
+        # Last known imported quota: shown as stale, and left out of what is
+        # derived from present values. Direct sources keep their own rules.
+        last_known = False
         util = utilization_metric(capabilities) if capabilities else None
         all_utils = utilization_metrics(capabilities) if capabilities else []
         quota_windows: list[dict] = []
@@ -1323,11 +1339,14 @@ async def overview(
                 remaining_pct = round(max(0.0, 100.0 - util_pct), 4)
                 overage_pct = round(max(0.0, util_pct - 100.0), 4)
                 reset_at = latest.reset_at or _latest_reset_at(point_obs)
-                current_utilizations.append(util_pct)
+                last_known = config.source == t3_importer.SOURCE and is_outdated(util_metric_name, util_spec, latest)
+                if not last_known:
+                    current_utilizations.append(util_pct)
                 previous_points = [obs for obs in util_obs if start - span <= obs.observed_at < start]
                 if previous_points:
                     previous_util_pct = max(previous_points, key=lambda obs: obs.observed_at).value
-                    previous_utilizations.append(previous_util_pct)
+                    if not last_known:
+                        previous_utilizations.append(previous_util_pct)
                 # Quota-impact correlation over long history (not the 30d range).
                 impact_hermes = await _load_mapped_hermes_observations(
                     session,
@@ -1358,6 +1377,8 @@ async def overview(
             supported=bool(capabilities.get("supported")),
             coverage=cov["coverage"],
         )
+        if last_known:
+            quality, data_state, exclusion_reason = "stale", "stale", "The last imported reading is not current"
         if quality in {"stale", "unavailable"}:
             stale_or_unavailable += 1
 
@@ -1406,7 +1427,7 @@ async def overview(
             forecast_pct=forecast_pct,
             quality=quality,
             data_state=data_state,
-            exclusion_reason=exclusion_reason if util_pct is None else None,
+            exclusion_reason=exclusion_reason if util_pct is None or last_known else None,
             coverage=cov["coverage"],
             confidence=conf,
             authoritative_source=authoritative,
@@ -1449,7 +1470,7 @@ async def overview(
         )
         providers.append(provider)
 
-        if util_pct is not None:
+        if util_pct is not None and not last_known:
             state = _risk_state(util_pct)
             if state != "normal":
                 reason = f"{round(util_pct, 1)}% used"
@@ -1513,7 +1534,7 @@ async def overview(
                     "is_expired": True,
                 }
             else:
-                if _window_stale(capacity_spec, capacity_latest, now):
+                if is_outdated(capacity_metric_name, capacity_spec, capacity_latest):
                     window_row["is_stale"] = True
                 if conflict := uncertain_windows.get(capacity_metric_name):
                     window_row |= {"is_uncertain": True, "conflicting_used_pct": conflict["used_percent"]}
@@ -1546,7 +1567,7 @@ async def overview(
                 provider.share_pct = round(provider.value / total * 100, 2)
 
     highest = max(
-        (provider for provider in providers if provider.utilization_pct is not None),
+        (row for row in providers if row.utilization_pct is not None and row.data_state != "stale"),
         key=lambda row: row.utilization_pct,
         default=None,
     )

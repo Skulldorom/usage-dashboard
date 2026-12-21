@@ -66,11 +66,11 @@ Admin sessions only. See [T3 Code](/integrations/t3-code).
 | --- | --- |
 | `GET /t3-connections` | Connections with status, accounts, and imports. Never the token. |
 | `POST /t3-connections` | Create; disabled unless `is_enabled` is set |
-| `PATCH /t3-connections/{id}` | Update. A new `base_url` needs `token` too. |
+| `PATCH /t3-connections/{id}` | Update. `base_url` and `token` go together: a new address needs a token, and a token needs its address. |
 | `DELETE /t3-connections/{id}` | Remove the connection and its token; providers stay |
 | `POST /t3-connections/test` | Test unsaved settings |
 | `POST /t3-connections/{id}/test` | Test saved settings |
-| `POST /t3-connections/{id}/sync` | Save what T3 Code holds now |
+| `POST /t3-connections/{id}/sync` | Save what T3 Code holds now. `outcome` is `complete`, `partial` (some imports failed), `failed` (not connected), or `unconfirmed` (not finished in time, or not saved). |
 | `POST /t3-connections/{id}/bindings` | Import an account, or switch a provider to it |
 | `DELETE /t3-connections/bindings/{config_id}` | Return a provider to its direct source |
 
@@ -81,7 +81,7 @@ can be confirmed with `confirm_separate_account`.
 Provider configurations report `source`: `direct` or `t3_code`. For `t3_code`,
 `GET /usage` returns a snapshot derived at read time: its `id` is `0`, its `status`
 is one of `healthy`, `partly stale`, `stale`, `expired`, `offline`, `paused`,
-`waiting`, `account changed`, or `disconnected`, and `raw.t3_code` holds
+`waiting`, `unavailable`, `import failed`, `account changed`, `account unconfirmed`, or `disconnected`, and `raw.t3_code` holds
 `observed_at` (from T3 Code), `imported_at`, and each window's own `status`. A
 window that has reset has no metrics. Polling such a provider returns the same
 snapshot. The Claude Code ingest route answers `403` for it.

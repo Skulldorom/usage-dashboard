@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ProviderConfig, T3Binding, T3Connection, UsageSnapshot
 from app.providers.base import Metric
-from app.t3code.client import ERROR_MESSAGES, T3Account, T3Window
+from app.t3code.client import CREDENTIAL_LOGIN, ERROR_MESSAGES, T3Account, T3Window
 
 SOURCE = "t3_code"
 DIRECT = "direct"
@@ -34,6 +34,11 @@ HISTORY_INTERVAL = timedelta(minutes=60)
 SAME_WINDOW_SECONDS = 60
 # How long a window without a reset time is kept after T3 stops reporting it.
 FORGET_AFTER = timedelta(hours=24)
+
+# Problems with T3's answer or with saving it, as opposed to T3 having no answer.
+FAILED_PROBLEMS = frozenset({"invalid_data", "clock_skew", "import_failed"})
+# Problems that need the admin to import the account again.
+_UNCONFIRMED_PROBLEMS = frozenset({"workspace_unconfirmed", "credential_changed"})
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +81,12 @@ _FIXED_WINDOWS = {
 }
 
 
+def _has_damaged_window(account: T3Account) -> bool:
+    """Whether a window the dashboard shows was sent with unusable values."""
+    known = {"primary", "secondary", "individual"} if account.driver == "codex" else _FIXED_WINDOWS[account.driver]
+    return any(window_id in known for window_id in account.damaged)
+
+
 def map_window(driver: str, window: T3Window) -> str | None:
     """Dashboard name for a T3 window, or None when it has no counterpart."""
     if driver == "codex":
@@ -111,6 +122,19 @@ def _iso(value: float | None) -> str | None:
     return None if value is None else datetime.fromtimestamp(value, UTC).isoformat()
 
 
+def may_be_same_account(one: str, other: str) -> bool:
+    """Whether two account keys of one driver could describe the same account.
+
+    Two workspaces, or two email addresses, are two accounts. Two credentials
+    are not: one account can have several API keys.
+    """
+    login, _, workspace = one.partition(":")
+    other_login, _, other_workspace = other.partition(":")
+    if workspace and other_workspace and workspace != other_workspace:
+        return False
+    return login == other_login or CREDENTIAL_LOGIN in {login[:2], other_login[:2]}
+
+
 def same_account(bound: str, seen: str | None) -> str | None:
     """Return a problem code unless ``seen`` is provably the bound account."""
     if seen is None:
@@ -119,6 +143,8 @@ def same_account(bound: str, seen: str | None) -> str | None:
         return None
     login, _, workspace = bound.partition(":")
     seen_login, _, seen_workspace = seen.partition(":")
+    if login != seen_login and may_be_same_account(bound, seen):
+        return "credential_changed"
     if login == seen_login and workspace and not seen_workspace:
         # T3 can omit the workspace on some checks. That is not a switch, but it
         # is not proof of the right workspace either.
@@ -234,7 +260,8 @@ def apply_reading(binding: T3Binding, account: T3Account | None, now: datetime) 
     if not any(map_window(account.driver, window) for window in account.windows):
         binding.problem = "no_data"
         return False
-    binding.problem = None
+    # The intact windows are still used; the damaged one keeps its last value.
+    binding.problem = "invalid_data" if _has_damaged_window(account) else None
     previous = as_utc(binding.observed_at)
     # Microsecond storage would otherwise make an equal time look newer.
     if previous is not None and account.observed_at < previous.timestamp() - 0.001:
@@ -258,71 +285,110 @@ def apply_reading(binding: T3Binding, account: T3Account | None, now: datetime) 
     return record
 
 
+async def lock_connection(session: AsyncSession, connection_id: int) -> T3Connection | None:
+    """Load a connection so that nothing can change it before this transaction ends.
+
+    Always taken before a provider config's lock.
+    """
+    if session.bind.dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE; a write takes its database-wide lock.
+        await session.execute(
+            update(T3Connection).where(T3Connection.id == connection_id).values(updated_at=T3Connection.updated_at)
+        )
+    return await session.get(T3Connection, connection_id, with_for_update=True, populate_existing=True)
+
+
+class Superseded(Exception):
+    """The connection was changed, disabled or removed since its settings were read."""
+
+
 async def import_accounts(
     session: AsyncSession, connection_id: int, revision: int, accounts: list[T3Account], now: datetime | None = None
-) -> bool:
-    """Write the current readings of all bound accounts.
+) -> int:
+    """Write the current readings of all bound accounts; return how many could not be used.
 
-    Returns False when the connection was changed, disabled or removed since the
-    caller read its settings; nothing is written then.
+    Raises ``Superseded``, having written nothing more, when the settings changed.
     """
     now = now or datetime.now(UTC)
     by_instance = {account.instance_id: account for account in accounts}
-    config_ids = (
-        (await session.execute(select(T3Binding.provider_config_id).where(T3Binding.connection_id == connection_id)))
-        .scalars()
-        .all()
-    )
+    bound = (
+        await session.execute(
+            select(ProviderConfig.id, ProviderConfig.usage_revision)
+            .join(T3Binding, T3Binding.provider_config_id == ProviderConfig.id)
+            .where(T3Binding.connection_id == connection_id)
+            .order_by(ProviderConfig.id)
+        )
+    ).all()
     await session.commit()
-    for config_id in config_ids:
+    failed = 0
+    for config_id, usage_revision in bound:
+        # Identifies the binding: replacing one always starts a new usage revision.
+        key = (connection_id, revision, config_id, usage_revision)
         try:
-            if not await _import_one(session, connection_id, revision, config_id, by_instance, now):
-                return False
-        except (OperationalError, InterfaceError):
-            raise  # the database is gone, which concerns every account
+            usable = await _import_one(session, key, by_instance, now)
+        except (Superseded, OperationalError, InterfaceError):
+            raise  # these concern every account
         except Exception as exc:  # noqa: BLE001 - one account must not hold back the others
             logger.error("T3 Code import for provider %s failed: type=%s", config_id, type(exc).__name__)
             await session.rollback()
-            await session.execute(
-                update(T3Binding).where(T3Binding.provider_config_id == config_id).values(problem="import_failed")
-            )
-            await session.commit()
-    return True
+            usable = await _mark_failed(session, key)
+        failed += not usable
+    return failed
 
 
-async def _import_one(
-    session: AsyncSession,
-    connection_id: int,
-    revision: int,
-    config_id: int,
-    by_instance: dict[str, T3Account],
-    now: datetime,
-) -> bool:
-    """Write one bound account. Returns False when the connection's settings changed."""
+async def _lock_binding(
+    session: AsyncSession, key: tuple[int, int, int, int]
+) -> tuple[ProviderConfig, T3Binding] | None:
+    """Lock and return a binding that may be written, or None when it was replaced or is off."""
     # Imported here because the routes module itself depends on this one.
-    from app.api.routes import _ingest_observations, _lock_config_for_update
+    from app.api.routes import _lock_config_for_update
 
-    # The config row lock orders this against switching, deletion and edits.
-    config = await _lock_config_for_update(session, config_id)
-    connection = await session.get(T3Connection, connection_id, populate_existing=True)
+    connection_id, revision, config_id, usage_revision = key
+    connection = await lock_connection(session, connection_id)
     if connection is None or connection.revision != revision or not connection.is_enabled:
         await session.rollback()
-        return False
+        raise Superseded
+    config = await _lock_config_for_update(session, config_id)
     binding = await session.get(T3Binding, config_id, populate_existing=True)
     if (
         config is None
         or binding is None
         or binding.connection_id != connection_id
         or config.source != SOURCE
+        or config.usage_revision != usage_revision
         or not config.is_enabled
         or binding.driver in POLICY_BLOCKED
     ):
         await session.rollback()
+        return None
+    return config, binding
+
+
+async def _mark_failed(session: AsyncSession, key: tuple[int, int, int, int]) -> bool:
+    """Record a failed import, unless the binding was replaced meanwhile."""
+    locked = await _lock_binding(session, key)
+    if locked is None:
         return True
+    locked[1].problem = "import_failed"
+    await session.commit()
+    return False
+
+
+async def _import_one(
+    session: AsyncSession, key: tuple[int, int, int, int], by_instance: dict[str, T3Account], now: datetime
+) -> bool:
+    """Write one bound account. Returns False when its reading could not be used."""
+    from app.api.routes import _ingest_observations
+
+    locked = await _lock_binding(session, key)
+    if locked is None:
+        return True
+    config, binding = locked
     account = by_instance.get(binding.instance_id)
     if not apply_reading(binding, account, now):
+        usable = binding.problem not in FAILED_PROBLEMS
         await session.commit()
-        return True
+        return usable
     observed = account.observed_at
     fresh = {name: item for name, item in binding.windows.items() if item["observed_at"] == observed}
     snapshot = UsageSnapshot(
@@ -341,8 +407,9 @@ async def _import_one(
         # Compare like with like: SQLite returns stored times without a zone.
         await session.refresh(snapshot)
         await _ingest_observations(session, config, snapshot, [])
+    usable = binding.problem not in FAILED_PROBLEMS
     await session.commit()
-    return True
+    return usable
 
 
 # --- What may honestly be shown now -------------------------------------------
@@ -361,7 +428,11 @@ _STATE_STATUS = {
     "offline": ("offline", "stale"),
     "paused": ("paused", "stale"),
     "awaiting": ("waiting", "never_connected"),
+    # The last reading is kept while its windows last; see ``health_for_view``.
+    "unavailable": ("unavailable", "stale"),
+    "failed": ("import failed", "stale"),
     "account_changed": ("account changed", "error"),
+    "unconfirmed": ("account unconfirmed", "error"),
     "disconnected": ("disconnected", "error"),
 }
 _STATE_MESSAGE = {
@@ -376,6 +447,7 @@ _STATE_MESSAGE = {
 }
 _PROBLEM_MESSAGE = {
     "instance_missing": "T3 Code no longer lists this account",
+    "credential_changed": "T3 Code now uses another credential for this account; import it again to confirm it",
     "workspace_unconfirmed": "T3 Code now reports a workspace for this account; import it again to confirm it",
     "identity_unavailable": "T3 Code did not say which account is signed in",
     "needs_usage_access": "T3 Code is not allowed to read this account's usage; allow it in T3 Code",
@@ -416,18 +488,28 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
 
     if binding is None or connection is None:
         state = "disconnected"
-    elif problem in {"account_changed", "workspace_unconfirmed"}:
+    elif problem == "account_changed":
         state = "account_changed"
+    elif problem in _UNCONFIRMED_PROBLEMS:
+        state = "unconfirmed"
     elif not connection.is_enabled:
         state = "paused"
     elif connection.latest_error:
         state = "offline"
+    elif problem is not None:
+        # The newest attempt gave no value, so an older one is not "current".
+        state = "failed" if problem in FAILED_PROBLEMS else "unavailable"
     elif not statuses:
         state = "awaiting"
     elif len(statuses) == 1:
         (state,) = statuses
     else:
         state = "partly_stale"
+
+    if state not in {CURRENT, "partly_stale"}:
+        for window in windows.values():
+            if window["status"] == CURRENT:
+                window["status"] = STALE
 
     if state == "offline":
         message = f"T3 Code is not connected. {ERROR_MESSAGES.get(connection.latest_error, '')}".strip()
@@ -451,22 +533,47 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
     }
 
 
-def health_for_view(view: dict, now: datetime | None = None) -> dict:
+def health_for_view(view: dict, connection: T3Connection | None = None, now: datetime | None = None) -> dict:
     """Map the view onto the shared provider-health contract."""
     now = now or datetime.now(UTC)
     status = _STATE_STATUS[view["state"]][1]
+    if view["problem"] and all(window["status"] == EXPIRED for window in view["windows"].values()):
+        status = "error"  # nothing left to fall back on
     observed = datetime.fromisoformat(view["observed_at"]) if view["observed_at"] else None
     return {
         "status": status,
-        "last_attempt_at": datetime.fromisoformat(view["imported_at"]) if view["imported_at"] else None,
+        "last_attempt_at": as_utc(connection.last_attempt_at) if connection else None,
         # Success means "a reading from then", so repeated syncs do not renew it.
         "last_success_at": observed,
-        "last_failure_at": None,
-        "consecutive_failures": 0,
+        "last_failure_at": as_utc(connection.last_failure_at) if connection else None,
+        "consecutive_failures": connection.consecutive_failures or 0 if connection else 0,
         "latest_error": view["message"] if status in {"error", "stale"} else None,
         "latest_error_details": None,
         "age_seconds": max((now - observed).total_seconds(), 0.0) if observed else None,
         "is_stale": status == "stale",
+    }
+
+
+async def _load_view(
+    session: AsyncSession, config_id: int, now: datetime
+) -> tuple[T3Binding | None, T3Connection | None, dict]:
+    binding = await session.get(T3Binding, config_id, populate_existing=True)
+    connection = None
+    if binding is not None and binding.connection_id is not None:
+        connection = await session.get(T3Connection, binding.connection_id, populate_existing=True)
+    return binding, connection, binding_view(binding, connection, now)
+
+
+async def current_metrics(session: AsyncSession, config: ProviderConfig, now: datetime) -> set[str]:
+    """Quota metrics whose last reading may be presented as the present value."""
+    _, _, view = await _load_view(session, config.id, now)
+    if view["state"] not in {CURRENT, "partly_stale"}:
+        return set()
+    return {
+        f"{name}_{kind}_percent"
+        for name, window in view["windows"].items()
+        if window["status"] == CURRENT
+        for kind in ("remaining", "used")
     }
 
 
@@ -475,11 +582,7 @@ async def current_usage(
 ) -> tuple[UsageSnapshot, dict]:
     """Derive ``(current snapshot, health)`` from stored state, with no network I/O."""
     now = now or datetime.now(UTC)
-    binding = await session.get(T3Binding, config.id, populate_existing=True)
-    connection = None
-    if binding is not None and binding.connection_id is not None:
-        connection = await session.get(T3Connection, binding.connection_id, populate_existing=True)
-    view = binding_view(binding, connection, now)
+    binding, connection, view = await _load_view(session, config.id, now)
     windows = dict(binding.windows or {}) if binding else {}
     metrics = window_metrics(binding.driver, windows, now.timestamp()) if binding else []
     summary = window_summary(binding.driver, windows, now.timestamp()) if binding else ""
@@ -496,18 +599,17 @@ async def current_usage(
         error_details=None,
         checked_at=as_utc(binding.observed_at if binding and binding.observed_at else config.created_at),
     )
-    return snapshot, health_for_view(view, now)
+    return snapshot, health_for_view(view, connection, now)
 
 
 def capabilities(base: dict) -> dict:
     """A provider's analytics contract, adjusted for readings nobody re-polls.
 
-    A window that reset, or that has no history point for longer than history
-    points are apart, must not be presented as the present value.
+    A window that reset must not be presented as the present value. Whether an
+    open one is outdated is decided by ``current_metrics``.
     """
-    stale_after = (HISTORY_INTERVAL + timedelta(minutes=30)).total_seconds() / 3600
     metrics = {
-        name: {**spec, "expires_at_reset": True, "stale_after_hours": stale_after} if spec.get("utilization") else spec
+        name: {**spec, "expires_at_reset": True} if spec.get("utilization") else spec
         for name, spec in (base.get("metrics") or {}).items()
     }
     return {**base, "metrics": metrics}
@@ -523,7 +625,10 @@ _HOMEPAGE_TITLES = {
 _HOMEPAGE_NOTES = {
     "offline": "T3 Code offline",
     "paused": "paused",
+    "unavailable": "no new reading",
+    "failed": "import failed",
     "account_changed": "account changed",
+    "unconfirmed": "account unconfirmed",
     "disconnected": "disconnected",
 }
 

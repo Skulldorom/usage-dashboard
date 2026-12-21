@@ -38,7 +38,9 @@ import {
   connectionStatus,
   connectionToForm,
   emptyConnectionForm,
-  isT3Source,
+  importTargets,
+  needsConfirmation,
+  syncNotice,
   tokenExpiry,
 } from '../lib/t3Code.js'
 
@@ -49,7 +51,6 @@ function TestResult({ result }) {
   return (
     <Alert severity="success">
       Connected to T3 Code {result.server_version}. {importable} of {result.accounts.length} account(s) can be imported.
-      {!result.version_audited && ' This version has not been audited.'}
     </Alert>
   )
 }
@@ -85,10 +86,6 @@ export function ConnectionForm({ form, saved, onChange }) {
       <FormControlLabel control={<Checkbox checked={form.trusted_private} onChange={check('trusted_private')} />} label="Trusted private network" />
       <Typography variant="caption" color="text.secondary" sx={{ mt: '-8px !important' }}>
         Allows private addresses and plain http. Over http, others on that network can read the token.
-      </Typography>
-      <FormControlLabel control={<Checkbox checked={form.allow_unaudited_version} onChange={check('allow_unaudited_version')} />} label="Allow unaudited T3 Code versions" />
-      <Typography variant="caption" color="text.secondary" sx={{ mt: '-8px !important' }}>
-        Versions 0.1.16 and 0.1.17 were checked to be read passively. Other versions may behave differently.
       </Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
         <TextField label="Sync every (seconds)" type="number" value={form.sync_interval_seconds} onChange={set('sync_interval_seconds')} fullWidth />
@@ -126,8 +123,8 @@ function ConnectionDialog({ connection, onClose, onSaved }) {
   }
 
   const test = () => run('test', async () => {
-    const { base_url, token, trusted_private, allow_unaudited_version } = connectionPayload(form)
-    setResult(await api.testT3Connection({ base_url, token, trusted_private, allow_unaudited_version }))
+    const { base_url, token, trusted_private } = connectionPayload(form)
+    setResult(await api.testT3Connection({ base_url, token, trusted_private }))
   })
 
   const save = () => run('save', async () => {
@@ -154,8 +151,9 @@ function ConnectionDialog({ connection, onClose, onSaved }) {
   )
 }
 
-export function ImportDialog({ connection, account, configs, onClose, onImported }) {
-  const candidates = configs.filter((config) => config.provider === account.provider)
+export function ImportDialog({ connection, account, configs, measured = new Set(), onClose, onImported }) {
+  const [named, setNamed] = useState([])
+  const candidates = importTargets(configs, account, connection, measured, named)
   const [target, setTarget] = useState(account.config_id || connection.bindings.find((binding) => binding.instance_id === account.instance_id)?.config_id || '')
   const [duplicate, setDuplicate] = useState(false)
   const [separate, setSeparate] = useState(false)
@@ -175,6 +173,7 @@ export function ImportDialog({ connection, account, configs, onClose, onImported
       await onImported()
     } catch (err) {
       setDuplicate(err.code === 'possible_duplicate')
+      setNamed(err.detail?.config_ids || [])
       setError(err.message)
       setBusy(false)
     }
@@ -221,7 +220,7 @@ export function ConnectionCard({ connection, configs, busy, onToggle, onTest, on
   const bound = new Set(connection.bindings.map((binding) => binding.instance_id))
   const available = (connection.accounts || []).filter(
     (account) => !bound.has(account.instance_id)
-      || connection.bindings.some((binding) => binding.instance_id === account.instance_id && binding.state === 'account_changed'),
+      || connection.bindings.some((binding) => binding.instance_id === account.instance_id && needsConfirmation(binding)),
   )
   const actions = [
     ['Test connection', 'Test', onTest, <BoltRoundedIcon key="t" fontSize="small" />],
@@ -231,20 +230,26 @@ export function ConnectionCard({ connection, configs, busy, onToggle, onTest, on
   ]
   return (
     <Box className="integration-card">
-      <div className="integration-card-header">
-        <Box>
+      {/* Wraps, so that the actions stay reachable on a narrow screen. */}
+      <div className="integration-card-header" style={{ flexWrap: 'wrap' }}>
+        <Box sx={{ flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <Typography component="h3" variant="subtitle1">{connection.name}</Typography>
             <Chip size="small" color={status.color} label={status.label} />
           </Stack>
           <Typography variant="body2" color="text.secondary">
             {connection.base_url}
-            {connection.server_version ? ` · T3 Code ${connection.server_version}${connection.version_audited ? '' : ' (not audited)'}` : ''}
+            {connection.server_version ? ` · T3 Code ${connection.server_version}` : ''}
             {` · syncs every ${connection.sync_interval_seconds} s`}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
             Last successful sync: {connection.last_success_at ? formatDateTime(connection.last_success_at) : 'Never'}
           </Typography>
+          {connection.status === 'connected' && connection.failed_imports > 0 && (
+            <Typography variant="caption" color="warning.main" sx={{ display: 'block' }}>
+              Connected, but {connection.failed_imports} import(s) failed in the last sync. They are tried again with the next one.
+            </Typography>
+          )}
           {expiry && <Typography variant="caption" color={expiry.warning ? 'warning.main' : 'text.secondary'} sx={{ display: 'block' }}>{expiry.text}</Typography>}
           {connection.error_message && <Typography variant="caption" color="error.main" sx={{ display: 'block' }}>{connection.error_message}</Typography>}
         </Box>
@@ -257,7 +262,7 @@ export function ConnectionCard({ connection, configs, busy, onToggle, onTest, on
           ))}
         </Stack>
       </div>
-      <Stack spacing={1} sx={{ mt: 1.5 }}>
+      <Stack spacing={1} sx={{ px: 2.5, py: 2 }}>
         {connection.bindings.map((binding) => {
           const state = bindingState(binding.state)
           return (
@@ -332,12 +337,13 @@ export default function T3ConnectionsSection({ configs, onProvidersChanged }) {
     return () => clearTimeout(timer)
   }, [connecting, connections, load])
 
+  // ``text`` is the success message, or a function from the result to a notice.
   async function act(id, action, text) {
     setBusyId(id)
     setNotice(null)
     try {
       const result = await action()
-      if (text) setNotice({ severity: 'success', text: typeof text === 'function' ? text(result) : text })
+      if (text) setNotice(typeof text === 'function' ? text(result) : { severity: 'success', text })
       await load()
       return true
     } catch (err) {
@@ -380,12 +386,12 @@ export default function T3ConnectionsSection({ configs, onProvidersChanged }) {
                 configs={configs}
                 busy={busyId === connection.id}
                 onToggle={() => act(connection.id, () => api.updateT3Connection(connection.id, { is_enabled: !connection.is_enabled }))}
-                onTest={() => act(connection.id, () => api.testSavedT3Connection(connection.id), (result) => `Connected to T3 Code ${result.server_version}.`)}
+                onTest={() => act(connection.id, () => api.testSavedT3Connection(connection.id), (result) => ({ severity: 'success', text: `Connected to T3 Code ${result.server_version}.` }))}
                 onSync={() => act(connection.id, async () => {
                   const result = await api.syncT3Connection(connection.id)
-                  if (result.error_message) throw new Error(result.error_message)
                   await onProvidersChanged()
-                }, 'Imported what T3 Code currently holds.')}
+                  return result
+                }, syncNotice)}
                 onEdit={() => setDialog({ kind: 'edit', connection })}
                 onRemove={() => setDialog({ kind: 'remove', connection })}
                 onImport={(account) => setDialog({ kind: 'import', connection, account })}
@@ -404,8 +410,8 @@ export default function T3ConnectionsSection({ configs, onProvidersChanged }) {
         <ImportDialog
           connection={dialog.connection}
           account={dialog.account}
-          configs={configs.filter((config) => !isT3Source(config) || config.id === dialog.account.config_id
-            || dialog.connection.bindings.some((binding) => binding.config_id === config.id && binding.instance_id === dialog.account.instance_id))}
+          configs={configs}
+          measured={new Set(connections.flatMap((connection) => connection.bindings.map((binding) => binding.config_id)))}
           onClose={() => setDialog(null)}
           onImported={() => finishDialog(true)}
         />

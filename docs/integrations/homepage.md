@@ -67,7 +67,8 @@ available, the row shows the status text instead of a percentage.
 
 Rows of providers sourced [via T3 Code](/integrations/t3-code) work the same way:
 `(stale)` and `reset` per window, and `(T3 Code offline)`, `(paused)`,
-`(account changed)`, or `(disconnected)` for the row.
+`(no new reading)`, `(import failed)`, `(account changed)`,
+`(account unconfirmed)`, or `(disconnected)` for the row.
 
 The existing scalar fields (`summary`, `configured_providers`,
 `healthy_providers`, `degraded_providers`) and flattened `metrics` object remain

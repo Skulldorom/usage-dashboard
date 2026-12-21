@@ -73,12 +73,17 @@ certificates in the backend container and point `SSL_CERT_FILE` at them.
 
 | T3 Code | Status |
 | --- | --- |
-| 0.1.16, 0.1.17 | Audited |
-| Newer | Refused until you tick **Allow unaudited T3 Code versions** |
-| Older, or another protocol than 2 | Refused |
+| 0.1.16, 0.1.17 | Supported |
+| Any other, including nightly builds | Refused, before the token is sent |
 
-An update of T3 Code can therefore stop the import. The last values stay visible,
-and the connection says why.
+Only versions whose source was checked to be read passively are used. T3 Code's
+protocol number does not cover this: a later version could keep the protocol and
+still start asking providers when the dashboard connects. That is why there is no
+setting to allow other versions.
+
+An update of T3 Code can therefore stop the import until the dashboard supports
+the new version. The last values stay visible and turn stale, and the connection
+says why. Providers with a direct integration can be switched back meanwhile.
 
 ## What the token can do
 
@@ -102,7 +107,8 @@ your database and `ENCRYPTION_KEY`, or who controls the backend.
 
 ### Rotate or revoke
 
-To rotate, issue a new token, then **Edit** the connection and paste it. To revoke
+To rotate, issue a new token, then **Edit** the connection and paste it. A token is
+always saved together with the address it was entered for. To revoke
 on the T3 Code machine:
 
 ```bash
@@ -122,6 +128,10 @@ announced values are saved. A sync sends nothing to T3 Code.
 
 **Sync now** and the provider's **Refresh** save what T3 Code holds at that moment.
 They cannot make it ask a provider for newer numbers.
+
+The connection and its imports are reported apart. A connection can be **Connected**
+while an import fails; the card then says how many failed, and **Last successful
+sync** stays at the last one in which every import was saved.
 
 T3 Code decides that itself: about every five minutes by default, but normally
 **only while someone has a T3 Code window open and in use**, and when an agent run
@@ -146,7 +156,14 @@ Two times are kept apart:
 | Stale | T3 Code has not updated the value for longer than the limit you set (15 minutes by default). The last value stays visible. |
 | Reset | The window ended. No percentage is shown until a new reading arrives. |
 | Offline | The connection is down. The last values stay visible. |
+| No new reading | T3 Code is connected but has no usable quota for this account, for example because it is no longer listed, does not say who is signed in, or may not read the usage. The last values stay visible. |
+| Import failed | T3 Code sent a reading that was invalid or from the future, or it could not be saved. The next sync tries again. |
 | Account changed | T3 Code is signed in to another account. Nothing is imported until you confirm it. |
+| Confirm account | T3 Code uses another API key, or now names a workspace. It may be the same account. Select **Import** to confirm. |
+
+Only current windows count as healthy. In all other states the provider card, the
+Homepage row, the analytics pages and the browser extension show that the value is
+not current. If no window with a value is left, the provider is unavailable.
 
 A missing window is never shown as 0%.
 
@@ -159,12 +176,17 @@ readings on restart, so there may be a short gap.
 ## Accounts and duplicates
 
 Each import is bound to one account in T3 Code, using a keyed hash of its identity.
-Email addresses are not stored. The same account cannot be imported twice. If T3
-Code leaves out the workspace, so that this is unclear, the dashboard asks.
+Email addresses are not stored. The same account cannot be imported twice, also not
+from two T3 Code servers.
 
-If a direct provider might measure the same account, the dashboard asks you to
-switch that provider or confirm that they are separate. For Codex it can tell when
-the workspaces differ; for other providers it always asks.
+Two accounts count as different only if their email addresses or workspaces differ.
+T3 Code identifies OpenCode accounts by API key alone, and one account can have
+several keys, so another key proves nothing. When it is unclear whether an existing
+provider, imported or direct, measures the same account, the dashboard asks you to
+switch that provider or confirm that they are separate.
+
+A Codex provider whose stored direct login belongs to another workspace cannot be
+switched to the account. Import the account as a new provider instead.
 
 ## Switch sources
 
@@ -202,9 +224,36 @@ T3 Code also sends its redacted settings on this subscription. The dashboard
 discards them unread; of each account it keeps only the windows, times and hashed
 identity.
 
+### Supporting a new version
+
+For maintainers. `AUDITED_VERSIONS` in `backend/app/t3code/client.py` maps each
+version to the commit that was traced. Before adding one, compare it with the
+newest entry in a T3 Code checkout:
+
+```bash
+git diff <audited commit> v<new version> -- apps/server/src/ws.ts apps/server/src/auth \
+  apps/server/src/provider apps/server/src/usage apps/server/src/background apps/server/src/environment \
+  packages/provider-core packages/provider-opencode packages/contracts/src packages/shared/src/usageLimits.ts
+```
+
+Then trace again, following every import that changed:
+
+1. The descriptor, the token check and the socket upgrade.
+2. `subscribeServerConfig`, both its first snapshot and its later events: no provider
+   refresh, provider process, inference, or client activity report.
+3. The permission the method needs, and what else that permission allows.
+4. The provider fields read by `parse_accounts`: window names, percentages, reset
+   times, `checkedAt`, and identity.
+5. When a revoked or expired token closes the socket.
+
+Add the version and commit to the list, to this page, and to the synthetic server in
+`backend/tests/fake_t3.py` if the format changed.
+
 ## Limitations
 
 - The interface is internal to T3 Code and can change in any release.
+- The version is what the server says it is. A modified T3 Code build that reports a
+  supported version is not detected.
 - The backend must run as one process, as in the shipped deployments.
 - Readings are only as recent as T3 Code's own. The direct Codex integration polls
   independently of whether T3 Code is in use.

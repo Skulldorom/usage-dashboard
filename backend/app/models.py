@@ -138,6 +138,9 @@ class T3Connection(Base):
     """
 
     __tablename__ = "t3_connections"
+    # A removed connection's id is never given to another one, whose settings a
+    # session that is still ending could then write to.
+    __table_args__ = {"sqlite_autoincrement": True}
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(120), unique=True)
     base_url: Mapped[str] = mapped_column(String(255))
