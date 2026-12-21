@@ -16,18 +16,20 @@ from sqlalchemy import asc, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.claude_code import clear_collector_quota
 from app.api.routes import _config_read, _lock_config_for_update, _unique_label, use_direct_source
 from app.core.auth import require_admin_auth
 from app.core.config import settings
 from app.core.crypto import CryptoError, CryptoService
 from app.database import get_session
-from app.models import ProviderConfig, T3Binding, T3Connection
+from app.models import ClaudeCodeCollector, ProviderConfig, T3Binding, T3Connection
 from app.providers.codex import CodexCredentials
 from app.schemas import ProviderConfigRead
 from app.t3code.client import (
     ERROR_MESSAGES,
     T3Account,
     T3Error,
+    T3Server,
     T3Target,
     normalize_base_url,
     open_session,
@@ -73,11 +75,18 @@ class ConnectionCreate(ConnectionProbe):
     stale_after_minutes: StaleAfter = 15
 
 
-class ConnectionUpdate(_Input):
-    name: Name | None = None
+class CandidateConnection(_Input):
     base_url: str | None = Field(default=None, max_length=255)
     token: str | None = Field(default=None, max_length=4200)
     trusted_private: bool | None = None
+    revision: int | None = Field(default=None, ge=1)
+    confirm_token_reuse: bool = False
+    confirm_environment_change: bool = False
+    environment_ref: str | None = Field(default=None, max_length=64)
+
+
+class ConnectionUpdate(CandidateConnection):
+    name: Name | None = None
     is_enabled: bool | None = None
     sync_interval_seconds: Interval | None = None
     stale_after_minutes: StaleAfter | None = None
@@ -123,6 +132,7 @@ class AccountRead(BaseModel):
 
 class ConnectionRead(BaseModel):
     id: int
+    revision: int
     name: str
     base_url: str
     trusted_private: bool
@@ -155,6 +165,9 @@ class SyncRead(ConnectionRead):
 
 
 class ProbeResult(BaseModel):
+    environment_changed: bool = False
+    environment_ref: str | None = None
+    revision: int | None = None
     server_version: str
     token_expires_at: datetime | None
     accounts: list[AccountRead]
@@ -286,6 +299,7 @@ async def _read(session: AsyncSession, connection: T3Connection) -> ConnectionRe
     version = server.version if server else connection.server_version
     return ConnectionRead(
         id=connection.id,
+        revision=connection.revision,
         name=connection.name,
         base_url=connection.base_url,
         trusted_private=connection.trusted_private,
@@ -317,7 +331,7 @@ async def _get(session: AsyncSession, connection_id: int, lock: bool = False) ->
     return connection
 
 
-async def _probe(session: AsyncSession, target: T3Target) -> ProbeResult:
+async def _probe(session: AsyncSession, target: T3Target) -> tuple[ProbeResult, T3Server]:
     """Connect once, read the current state and disconnect."""
     # Do not hold a database connection while waiting for another server.
     bound = await _bound_accounts(session)
@@ -329,11 +343,12 @@ async def _probe(session: AsyncSession, target: T3Target) -> ProbeResult:
                 accounts = await anext(updates)
             finally:
                 await updates.aclose()
-            return ProbeResult(
+            result = ProbeResult(
                 server_version=t3.server.version,
                 token_expires_at=t3.server.token_expires_at,
                 accounts=[_account_read(account, bound) for account in accounts],
             )
+            return result, t3.server
     except T3Error as exc:
         raise _bad_request(exc) from None
 
@@ -361,7 +376,8 @@ async def test_connection(payload: ConnectionProbe, session: AsyncSession = Depe
         )
     except T3Error as exc:
         raise _bad_request(exc) from None
-    return await _probe(session, target)
+    result, _ = await _probe(session, target)
+    return result
 
 
 @router.post("", response_model=ConnectionRead, status_code=status.HTTP_201_CREATED)
@@ -392,40 +408,137 @@ async def _commit_connection(session: AsyncSession) -> None:
         raise _conflict("name_in_use", "Another T3 Code connection already has this name.") from None
 
 
+def _check_revision(connection: T3Connection, revision: int | None) -> None:
+    if revision is not None and connection.revision != revision:
+        raise _conflict("connection_changed", "The connection changed. Reopen the editor and try again.")
+
+
+def _candidate_destination(connection: T3Connection, payload: CandidateConnection) -> tuple[str, bool]:
+    _check_revision(connection, payload.revision)
+    trusted = connection.trusted_private if payload.trusted_private is None else payload.trusted_private
+    try:
+        return _checked_url(connection.base_url if payload.base_url is None else payload.base_url, trusted), trusted
+    except T3Error as exc:
+        raise _bad_request(exc) from None
+
+
+def _candidate(
+    connection: T3Connection, payload: CandidateConnection, url: str, trusted: bool, *, preview: bool = False
+) -> tuple[T3Target, bool]:
+    """Authorize the proposed destination before exposing the token to the client."""
+    try:
+        token = validate_token(payload.token) if payload.token is not None else None
+        try:
+            stored = target_for(connection, _crypto()).token
+        except T3Error:
+            if token is None:
+                raise
+            stored = None
+    except T3Error as exc:
+        raise _bad_request(exc) from None
+
+    moved = url != connection.base_url
+    replacing = token is not None and token != stored
+    https = parse_base_url(url)[0] == "https"
+    if moved and parse_base_url(connection.base_url)[0] == "https" and not https:
+        raise _conflict("https_downgrade", "An existing HTTPS connection cannot move to HTTP.")
+    if replacing and payload.base_url is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "address_required", "message": "Send the address the new token belongs to."},
+        )
+    if moved and not replacing:
+        if not https:
+            raise _conflict("reuse_requires_https", "A stored token can only move to a new HTTPS address.")
+        if connection.environment_id is None:
+            raise _conflict("environment_unverified", "Test the saved address first, or enter a newly issued token.")
+        if not payload.confirm_token_reuse or payload.revision is None:
+            raise _conflict("confirm_token_reuse", "Authorize sending the stored token to this HTTPS address.")
+    allow_other_environment = (
+        replacing
+        and payload.confirm_environment_change
+        and payload.revision is not None
+        and (preview or payload.environment_ref is not None)
+    )
+    expected = None if allow_other_environment else connection.environment_id
+    ref = payload.environment_ref if allow_other_environment and not preview else None
+    return T3Target(url, token if replacing else stored, trusted, expected, ref), replacing
+
+
+async def _confirm_bound_accounts(
+    session: AsyncSession, connection_id: int, probe: ProbeResult, *, reset: bool
+) -> None:
+    accounts = {(account.instance_id, account.driver, account.account_ref) for account in probe.accounts}
+    bindings = (
+        await session.execute(
+            select(
+                ProviderConfig.id,
+                ProviderConfig.usage_revision,
+                T3Binding.instance_id,
+                T3Binding.driver,
+                T3Binding.account_key,
+            )
+            .join(T3Binding, T3Binding.provider_config_id == ProviderConfig.id)
+            .where(T3Binding.connection_id == connection_id)
+            .order_by(ProviderConfig.id)
+        )
+    ).all()
+    if any((instance, driver, key) not in accounts for _, _, instance, driver, key in bindings):
+        raise _conflict(
+            "environment_accounts_changed",
+            "This environment cannot verify every bound account. Add it as a separate connection and review its accounts.",
+        )
+    if reset:
+        for config_id, revision, instance, driver, key in bindings:
+            config = await _lock_config_for_update(session, config_id)
+            binding = await session.get(T3Binding, config_id, populate_existing=True)
+            if (
+                config is None
+                or config.source != SOURCE
+                or config.usage_revision != revision
+                or binding is None
+                or (binding.connection_id, binding.instance_id, binding.driver, binding.account_key)
+                != (connection_id, instance, driver, key)
+            ):
+                raise _conflict("connection_changed", "A provider binding changed during validation. Try again.")
+            config.usage_revision += 1
+            binding.windows = {}
+            binding.observed_at = binding.imported_at = binding.recorded_at = None
+            binding.problem = None
+
+
 @router.patch("/{connection_id}", response_model=ConnectionRead)
 async def update_connection(
     connection_id: int, payload: ConnectionUpdate, session: AsyncSession = Depends(get_session)
 ):
-    # Locked, so that the address and token are judged and written as one pair.
     connection = await _get(session, connection_id, lock=True)
-    changes = payload.model_dump(exclude_unset=True, exclude_none=True)
-    if "token" in changes and "base_url" not in changes:
-        # The address may have changed since the caller saw it.
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "address_required", "message": "Send the server address the token belongs to."},
-        )
-    try:
-        token = validate_token(changes.pop("token")) if "token" in changes else None
-        trusted = changes.get("trusted_private", connection.trusted_private)
-        url = _checked_url(changes.pop("base_url", connection.base_url), trusted)
-    except T3Error as exc:
-        raise _bad_request(exc) from None
-    if url != connection.base_url and token is None:
-        # A stored token must never follow an edited address to another host.
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "token_required", "message": "Enter the token again when changing the server address."},
-        )
+    url, trusted = _candidate_destination(connection, payload)
+    if payload.token is not None or url != connection.base_url or trusted != connection.trusted_private:
+        target, replacing = _candidate(connection, payload, url, trusted)
+        prior_revision, prior_environment = connection.revision, connection.environment_id
+        # The existing subscription can continue during the bounded network probe.
+        probe, server = await _probe(session, target)
+        connection = await _get(session, connection_id, lock=True)
+        _check_revision(connection, prior_revision)
+        if connection.environment_id not in {prior_environment, server.environment_id}:
+            raise _conflict("connection_changed", "The connection identity changed during validation. Try again.")
+        if prior_environment is not None and server.environment_id != prior_environment:
+            await _confirm_bound_accounts(session, connection_id, probe, reset=True)
+            connection.last_success_at = None
+        connection.environment_id = server.environment_id
+        connection.server_version = server.version
+        connection.token_expires_at = server.token_expires_at
+        if replacing:
+            connection.encrypted_token = _crypto().encrypt(target.token)
+
+    changes = payload.model_dump(
+        include={"name", "is_enabled", "sync_interval_seconds", "stale_after_minutes"}, exclude_none=True
+    )
     for name, value in changes.items():
         setattr(connection, name, value)
     connection.base_url = url
-    if token is not None:
-        connection.encrypted_token = _crypto().encrypt(token)
-        # A new token is also consent to talk to whichever server is there now.
-        connection.environment_id = connection.token_expires_at = connection.server_version = None
+    connection.trusted_private = trusted
     connection.revision += 1
-    # ``latest_error`` stays until a sync succeeds: saving repairs nothing by itself.
     await _commit_connection(session)
     await manager.apply(connection_id)
     return await _read(session, await _get(session, connection_id))
@@ -444,12 +557,39 @@ async def delete_connection(connection_id: int, session: AsyncSession = Depends(
 
 
 @router.post("/{connection_id}/test", response_model=ProbeResult)
-async def test_saved_connection(connection_id: int, session: AsyncSession = Depends(get_session)):
-    try:
-        target = target_for(await _get(session, connection_id), _crypto())
-    except T3Error as exc:
-        raise _bad_request(exc) from None
-    return await _probe(session, target)
+async def test_saved_connection(
+    connection_id: int, payload: CandidateConnection | None = None, session: AsyncSession = Depends(get_session)
+):
+    payload = payload or CandidateConnection()
+    connection = await _get(session, connection_id)
+    url, trusted = _candidate_destination(connection, payload)
+    target, replacing = _candidate(connection, payload, url, trusted, preview=True)
+    revision, environment = connection.revision, connection.environment_id
+    saved_target = (
+        not replacing
+        and target.base_url == connection.base_url
+        and target.trusted_private == connection.trusted_private
+    )
+    probe, server = await _probe(session, target)
+    connection = await _get(session, connection_id, lock=True)
+    _check_revision(connection, revision)
+    if connection.environment_id not in {environment, server.environment_id}:
+        raise _conflict("connection_changed", "The connection identity changed during validation. Try again.")
+    if environment is not None and environment != server.environment_id:
+        await _confirm_bound_accounts(session, connection_id, probe, reset=False)
+        probe.environment_changed = True
+        probe.environment_ref = _crypto().t3_account_hash("environment", server.environment_id)
+    if saved_target and connection.environment_id is None:
+        # Establish identity for a saved connection that has never connected,
+        # without importing any quota. Fence a concurrent first subscription.
+        connection.environment_id = server.environment_id
+        connection.server_version = server.version
+        connection.token_expires_at = server.token_expires_at
+        connection.revision += 1
+        await session.commit()
+        await manager.apply(connection_id)
+    probe.revision = connection.revision
+    return probe
 
 
 @router.post("/{connection_id}/sync", response_model=SyncRead)
@@ -579,6 +719,10 @@ async def switch_to_direct(config_id: int, session: AsyncSession = Depends(get_s
             "no_direct_credential",
             "This provider has no direct credential. Connect one to switch, or delete the provider.",
         )
+    if config.provider == "claude_code":
+        collector = await session.get(ClaudeCodeCollector, config.id, populate_existing=True)
+        if collector is not None:
+            clear_collector_quota(collector)
     await use_direct_source(session, config)
     await session.commit()
     await session.refresh(config)

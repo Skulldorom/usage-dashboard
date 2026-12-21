@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -283,6 +283,25 @@ class T3ConnectionManager:
             return False
         runtime.revision, runtime.interval = connection.revision, float(connection.sync_interval_seconds)
         async with open_session(target_for(connection, crypto), crypto.t3_account_hash) as t3:
+            # Pin before exposing accounts or writing a reading. A successful
+            # concurrent test may have established another identity.
+            if connection.environment_id is None:
+                async with self._sessions()() as session:
+                    result = await session.execute(
+                        update(T3Connection)
+                        .where(
+                            T3Connection.id == connection.id,
+                            T3Connection.revision == runtime.revision,
+                            or_(
+                                T3Connection.environment_id.is_(None),
+                                T3Connection.environment_id == t3.server.environment_id,
+                            ),
+                        )
+                        .values(environment_id=t3.server.environment_id, updated_at=T3Connection.updated_at)
+                    )
+                    await session.commit()
+                if result.rowcount != 1:
+                    return True
             runtime.server = t3.server
             ready = asyncio.Event()
 

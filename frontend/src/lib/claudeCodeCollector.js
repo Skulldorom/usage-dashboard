@@ -1,6 +1,6 @@
 // Pure helpers for the Claude Code collector onboarding dialog and cards.
 import { appVersion } from './appVersion.js'
-import { formatDateTime, formatRelativeReset, formatResetTime } from './usageFormat.js'
+import { formatDateTime, formatRelativeReset, formatResetTime, t3WindowStatus } from './usageFormat.js'
 
 export const CLAUDE_CODE_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/configuration/claude-code-collector.html'
 export const COLLECTOR_FILE = 'claude_code_collector.py'
@@ -68,9 +68,6 @@ const CLAUDE_CODE_WINDOWS = [
   { prefix: 'weekly', name: 'Weekly', title: 'Weekly usage limit', includeDate: true },
 ]
 
-export const CLAUDE_CODE_LIMIT_METRIC_LABELS = CLAUDE_CODE_WINDOWS.flatMap(({ prefix }) =>
-  ['remaining_percent', 'used_percent', 'reset_at'].map((suffix) => `${prefix}_${suffix}`))
-
 // Whether the collector reports says nothing about the age of the quota.
 const CONNECTIONS = {
   connected: 'Connected',
@@ -95,8 +92,22 @@ function trimPercent(value) {
 // unavailable instead of disappearing or looking like a full allowance.
 export function claudeCodeLimitSections(snapshot, now = Date.now()) {
   const byLabel = new Map((snapshot?.metrics || []).map((metric) => [metric.label, metric.value]))
-  const views = snapshot?.raw?.collector?.windows || {}
-  return CLAUDE_CODE_WINDOWS.map(({ prefix, title, includeDate }) => {
+  const t3 = snapshot?.raw?.t3_code
+  const views = t3?.windows || snapshot?.raw?.collector?.windows || {}
+  const notes = t3 ? {
+    unavailable: 'T3 Code has no quota reading for this window yet.',
+    expired: 'This window has reset. Waiting for a new reading from T3 Code.',
+    stale: 'Stale: last known value.',
+  } : WINDOW_NOTES
+  const modelWindows = Object.keys(t3?.windows || {})
+    .filter((key) => key.startsWith('seven_day_'))
+    .map((prefix) => ({
+      prefix,
+      title: `Weekly usage limit · ${prefix.slice('seven_day_'.length).split('_').filter(Boolean)
+        .map((word) => word[0].toUpperCase() + word.slice(1)).join(' ')}`,
+      includeDate: true,
+    }))
+  return [...CLAUDE_CODE_WINDOWS, ...modelWindows].map(({ prefix, title, includeDate }) => {
     const view = views[prefix] || {}
     const used = byLabel.get(`${prefix}_used_percent`)
     const resetAt = byLabel.get(`${prefix}_reset_at`) || view.resets_at || null
@@ -104,17 +115,20 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
     const expired = view.status === 'expired' || (resetAt !== null && new Date(resetAt).getTime() <= now)
     const open = !expired && typeof used === 'number'
     const aged = view.status === 'recently_changed' && view.fresh_until && Date.parse(view.fresh_until) <= now
-    const status = expired ? 'expired' : !open ? 'unavailable' : aged ? 'last_known' : view.status
+    // T3 Code readings age from when they were measured, the collector's from
+    // when they last changed.
+    const known = t3 ? t3WindowStatus(view, now) : aged ? 'last_known' : view.status
+    const status = expired ? 'expired' : !open ? 'unavailable' : known
     return {
       key: prefix,
       title,
       status,
-      observedAt: view.last_changed_at || null,
+      observedAt: (t3 ? view.observed_at : view.last_changed_at) || null,
       remaining: open ? 100 - used : null,
       remainingLabel: open ? `${trimPercent(used)} used / ${trimPercent(100 - used)} remaining` : 'Unavailable',
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,
       relativeLabel: open ? formatRelativeReset(resetAt, now) : null,
-      note: WINDOW_NOTES[status] || null,
+      note: notes[status] || null,
       conflict: open && view.conflict
         ? `Uncertain: another report says ${trimPercent(view.conflict.used_percent)} used. The highest value is shown.`
         : null,

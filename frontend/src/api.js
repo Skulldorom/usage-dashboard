@@ -137,7 +137,7 @@ export const api = {
   updateT3Connection: (id, payload) => request(`/t3-connections/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteT3Connection: (id) => request(`/t3-connections/${id}`, { method: 'DELETE' }),
   testT3Connection: (payload) => request('/t3-connections/test', { method: 'POST', body: JSON.stringify(payload) }),
-  testSavedT3Connection: (id) => request(`/t3-connections/${id}/test`, { method: 'POST' }),
+  testSavedT3Connection: (id, candidate) => request(`/t3-connections/${id}/test`, { method: 'POST', body: candidate === undefined ? undefined : JSON.stringify(candidate) }),
   syncT3Connection: (id) => request(`/t3-connections/${id}/sync`, { method: 'POST' }),
   importT3Account: (id, payload) => request(`/t3-connections/${id}/bindings`, { method: 'POST', body: JSON.stringify(payload) }),
   switchToDirectSource: (configId) => request(`/t3-connections/bindings/${configId}`, { method: 'DELETE' }),

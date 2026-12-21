@@ -62,7 +62,9 @@ T3 Code is a source for existing providers (`ProviderConfig.source`), not a prov
 - Passive imports of existing T3 Code quota observations must be assessed separately from active provider polling. Provider-specific import restrictions must be based on applicable provider terms, documented technical limitations and security risks, rather than a blanket written-permission requirement. Respect any applicable prior-approval requirements.
 - Usage Dashboard must never initiate additional Claude polling, invoke the Claude CLI or SDK, trigger inference, request provider refreshes, or simulate client activity to obtain usage information. Document the provenance and limitations of imported readings.
 - T3's `checkedAt` is the observation time. The import time must never renew it.
-- Write a binding only under `lock_connection`, then the provider lock, after checking the connection revision and the provider's `usage_revision`. An address and its token change together.
+- Write a binding only under `lock_connection`, then the provider lock, after checking the connection revision and the provider's `usage_revision`.
+- A stored T3 token may follow a changed origin only with explicit admin consent tied to the connection revision, verified HTTPS, and the previously established environment ID checked before forwarding. The public ID is not server authentication. Probe a candidate with the existing network protections and passive subscription, then re-lock and verify the revision before committing any destination or credential change.
+- A different T3 environment requires a newly issued token, explicit confirmation of the candidate from Test, and matching bound account identities. Keep earlier usage in its own revision. A verified address change within one environment does not change provider usage revisions.
 - A problem with the newest reading is never healthy, and a differing credential never proves a different account.
 - Keep account bindings explicit, exactly one source per provider, and a new `usage_revision` on every source or account switch.
 - See [T3 Code](docs/integrations/t3-code.md).

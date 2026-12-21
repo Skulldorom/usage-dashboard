@@ -8,7 +8,7 @@ usage on the card can be trusted, not how much of a quota is used.
 | Dot | Meaning |
 | --- | --- |
 | Green, pulsing | Every reported reading is current. |
-| Green, still | Nothing is wrong, but no new reading is arriving. Only Claude Code, for example while it is idle. |
+| Green, still | Nothing is wrong, but no new reading is arriving. Only the Claude Code collector, for example while it is idle. |
 | Yellow | A usable reading remains, but something is stale, partial, uncertain, or failing. |
 | Red | No usable reading remains, or none has arrived yet. |
 
@@ -20,7 +20,7 @@ does not pulse when your system asks for reduced motion.
 - A provider at 0% or 100% can be green. Usage limits have their own alerts.
 - A successful import or a heartbeat is not a new reading. T3 Code readings age from
   the time T3 Code measured them, and Claude Code quota from when it last changed.
-- An idle Claude Code is normal, so its dot stays green but stops pulsing (**Idle**, or
+- With the collector, an idle Claude Code is normal, so its dot stays green but stops pulsing (**Idle**, or
   **Unchanged** when Claude Code did report). The details list the collector, the last
   Claude Code report, and the last quota change separately. It turns yellow when
   quota has not changed for 6 hours, a window resets, or the collector goes offline.

@@ -513,7 +513,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
   const firecrawlComposite =
     config.provider === "firecrawl" ? firecrawlSummary(metrics) : null;
   const isT3 = isT3Source(config);
-  const commitment = config.provider === "claude_code" && !isT3 ? subscriptionCommitment(config) : null;
+  const commitment = config.provider === "claude_code" ? subscriptionCommitment(config) : null;
   const { sections, metrics: listMetrics, resetPrefixes } = quotaDisplay(item, now);
   // Without a reading the card says why; the dot holds the details. A reset
   // window makes the stored summary wrong, and the sections already say so.

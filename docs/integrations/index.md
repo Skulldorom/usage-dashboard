@@ -5,7 +5,7 @@ Usage Dashboard connects to other tools in both directions.
 Into the dashboard:
 
 - **[T3 Code](/integrations/t3-code)** - uses quota that your T3 Code server
-  already collects as the source for Codex and OpenCode Go providers.
+  already collects as the source for Codex, OpenCode Go, and Claude Code providers.
 
 Out of the dashboard:
 

@@ -87,7 +87,7 @@ ERROR_MESSAGES = {
     "unsupported_protocol": "This T3 Code version uses a protocol that is not supported.",
     "unaudited_version": "This T3 Code version has not been checked to be read passively, so it is not used. "
     f"Supported: {', '.join(AUDITED_VERSIONS)}. Newer versions need a dashboard update.",
-    "server_identity_changed": "A different T3 Code server answered at this address. Enter a token again to accept it.",
+    "server_identity_changed": "A different T3 Code environment answered. Use a newly issued token and confirm the environment change.",
     "auth_failed": "T3 Code rejected the token. Check that it was copied in full and is still active. "
     "Issue a replacement as the server user with the running server’s --base-dir or T3CODE_HOME. "
     "If a proxy is in use, check that it forwards the Authorization header.",
@@ -160,6 +160,7 @@ class T3Target:
     token: str = field(repr=False)
     trusted_private: bool = False
     environment_id: str | None = None
+    environment_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,7 +425,7 @@ def _window(data: Any) -> T3Window | str | None:
     if not isinstance(window_id, str) or not _WINDOW_ID_RE.fullmatch(window_id):
         return None
     if not isinstance(kind, str) or kind not in _WINDOW_KINDS:
-        return None
+        return window_id
     # Also refuses NaN, which compares false.
     if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used <= 100:
         return window_id
@@ -469,8 +470,17 @@ def parse_accounts(providers: Any, account_hash: Callable[[str, str], str]) -> l
         auth = item["auth"] if isinstance(item.get("auth"), dict) else {}
         limits = item["usageLimits"] if isinstance(item.get("usageLimits"), dict) else {}
         raw = limits.get("windows") if isinstance(limits.get("windows"), list) else []
-        parsed = [_window(entry) for entry in raw[:MAX_WINDOWS]]
-        windows = {window.id: window for window in parsed if isinstance(window, T3Window)}
+        windows, damaged = {}, set()
+        for entry in raw[:MAX_WINDOWS]:
+            window = _window(entry)
+            if window is None:
+                continue
+            window_id = window.id if isinstance(window, T3Window) else window
+            if isinstance(window, str) or window_id in windows or window_id in damaged:
+                windows.pop(window_id, None)
+                damaged.add(window_id)
+            else:
+                windows[window_id] = window
         unavailable = None
         if not windows:
             state = limits.get("unavailable")
@@ -492,7 +502,7 @@ def parse_accounts(providers: Any, account_hash: Callable[[str, str], str]) -> l
             observed_at=_timestamp(limits.get("checkedAt")),
             unavailable=unavailable,
             windows=tuple(windows.values()),
-            damaged=tuple(window for window in parsed if isinstance(window, str)),
+            damaged=tuple(sorted(damaged)),
         )
     return list(accounts.values())
 
@@ -604,6 +614,8 @@ async def open_session(target: T3Target, account_hash: Callable[[str, str], str]
     ) as client:
         address, descriptor = await _first_answer(client, endpoint)
         environment_id, version = check_server(descriptor, target)
+        if target.environment_ref is not None and account_hash("environment", environment_id) != target.environment_ref:
+            raise T3Error("server_identity_changed")
         session = await _get_json(client, endpoint, address, "/api/auth/session", target.token)
     server = T3Server(environment_id, version, check_session(session))
 

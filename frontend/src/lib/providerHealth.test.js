@@ -345,6 +345,24 @@ describe('T3 Code', () => {
     expect(result).toMatchObject({ level: 'degraded', title: 'Offline', problem: 'Not connected', critical: null })
   })
 
+  it('covers Claude quota imported from T3 Code, with its model windows', () => {
+    const item = t3({ five_hour: window('current'), weekly: window('current'), seven_day_opus: window('current', { fresh_until: at(2 * MINUTE) }) })
+    item.config.provider = 'claude_code'
+    item.latest.metrics = ['five_hour', 'weekly', 'seven_day_opus'].flatMap((name) => [metric(`${name}_used_percent`, 40, '%'), metric(`${name}_reset_at`, at(3 * HOUR))])
+    item.alerts = [{ metric: 'seven_day_opus_used_percent', alert_state: 'warning' }]
+    expect(providerHealth(item, NOW)).toMatchObject({ level: 'live', steady: false, title: 'Live', windows: [] })
+    expect(quotaDisplay(item, NOW).metrics).toEqual([])
+    expect(currentAlerts(item, NOW).state).toBe('warning')
+    expect(currentQuotaWindows(item, [], NOW).map(({ label, used_pct }) => [label, used_pct])).toEqual([['5h', 40], ['weekly', 40], ['Weekly usage limit · Opus', 40]])
+
+    const later = NOW + 3 * MINUTE
+    const result = providerHealth(item, later)
+    expect(result).toMatchObject({ level: 'degraded', title: 'Partly out of date' })
+    expect(result.windows).toEqual([{ title: 'Weekly usage limit · Opus', note: 'Out of date, last changed or reported 13 minutes ago' }])
+    expect(currentAlerts(item, later).state).toBe('normal')
+    expect(providerHealth(item, NOW + 3 * HOUR).level).toBe('unavailable')
+  })
+
   it('is not live without the source details', () => {
     const item = t3({ session: window('current') })
     item.latest.raw = {}

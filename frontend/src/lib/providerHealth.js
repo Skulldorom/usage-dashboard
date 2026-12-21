@@ -4,7 +4,6 @@
 // combines that with the windows on the card and the clock, so a page that stays
 // open can lose confidence in a reading but never regain it without a new one.
 import {
-  CLAUDE_CODE_LIMIT_METRIC_LABELS,
   claudeCodeLimitSections,
   claudeCodeStatusLines,
   collectorStateMeta,
@@ -76,10 +75,12 @@ export function quotaDisplay(item, now = Date.now()) {
   const display = displaySnapshot(item)
   const metrics = display?.metrics || []
   const resetPrefixes = resetWindowPrefixes(metrics, readingTime(item), now)
-  if (isCollector(config)) {
+  if (config.provider === 'claude_code') {
+    const sections = claudeCodeLimitSections(display, now).map((section) => ({ ...section, bar: section.remaining }))
+    const shown = new Set(sections.flatMap(({ key }) => ['remaining_percent', 'used_percent', 'reset_at'].map((suffix) => `${key}_${suffix}`)))
     return {
-      sections: claudeCodeLimitSections(display, now).map((section) => ({ ...section, bar: section.remaining })),
-      metrics: metrics.filter((metric) => !CLAUDE_CODE_LIMIT_METRIC_LABELS.includes(metric.label)),
+      sections,
+      metrics: metrics.filter((metric) => !shown.has(metric.label)),
       resetPrefixes,
     }
   }
@@ -295,9 +296,9 @@ export function currentQuotaWindows(item, rows = [], now = Date.now()) {
   const { direct, failing, outdated } = readingState(item, now)
   const byKey = new Map(sections.map((section) => [section.key, section]))
   const names = new Map(rows.map((row) => [windowKey(row.metric), row]))
-  for (const { key, status } of sections) {
+  for (const { key, status, title } of sections) {
     // A window that was never reported has nothing to show here.
-    if (!names.has(key) && status !== 'unavailable') names.set(key, { metric: `${key}_used_percent`, label: WINDOW_LABELS[key] || key.replaceAll('_', ' ') })
+    if (!names.has(key) && status !== 'unavailable') names.set(key, { metric: `${key}_used_percent`, label: WINDOW_LABELS[key] || title })
   }
   const collector = displaySnapshot(item)?.raw?.collector
   const silent = isCollector(item.config) && (outdated || collector?.connection === 'offline' || collector?.connection === 'revoked')

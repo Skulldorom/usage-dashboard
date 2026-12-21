@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import ssl
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 
@@ -20,7 +20,7 @@ from app.t3code.client import (
     parse_accounts,
     validate_token,
 )
-from fake_t3 import SENTINELS, TOKEN, FakeT3, codex, provider, window
+from fake_t3 import SENTINELS, TOKEN, FakeT3, codex, provider, test_certificate as certificate_for, window
 
 
 def account_hash(kind, value):
@@ -363,7 +363,7 @@ async def test_name_is_resolved_once_so_dns_cannot_rebind(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tls_name_is_checked_against_the_configured_host(monkeypatch, tmp_path):
-    certificate, key = _certificate("t3.example.com")
+    certificate, key = certificate_for("t3.example.com")
     (tmp_path / "cert.pem").write_bytes(certificate)
     (tmp_path / "key.pem").write_bytes(key)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -392,34 +392,6 @@ async def test_tls_name_is_checked_against_the_configured_host(monkeypatch, tmp_
             inner.http.clear()
             assert await failure(inner, base_url=f"https://other.example.com:{port}") == "tls_failed"
             assert inner.http == []
-
-
-def _certificate(name):
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import NameOID
-
-    key = ec.generate_private_key(ec.SECP256R1())
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
-    now = datetime.now(UTC)
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(subject)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1))
-        .not_valid_after(now + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
-        .sign(key, hashes.SHA256())
-    )
-    pem = serialization.Encoding.PEM
-    return certificate.public_bytes(pem), key.private_bytes(
-        pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-    )
 
 
 @pytest.mark.parametrize(
