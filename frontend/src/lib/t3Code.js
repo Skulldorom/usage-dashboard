@@ -2,7 +2,15 @@
 import { formatDateTime, formatRelativeReset } from './usageFormat.js'
 
 export const T3_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html'
-export const T3_TOKEN_COMMAND = 't3 auth session issue --scope orchestration:read --ttl 90d --label usage-dashboard --token-only'
+export function t3SessionCommands(baseDir) {
+  // POSIX shell argument. Keep the path literal, including spaces and apostrophes.
+  const location = baseDir ? ` --base-dir '${baseDir.replaceAll("'", "'\"'\"'")}'` : ''
+  return {
+    issue: `t3 auth session issue${location} --scope orchestration:read --ttl 90d --label usage-dashboard --token-only`,
+    list: `t3 auth session list${location}`,
+    revoke: `t3 auth session revoke${location} SESSION_ID`,
+  }
+}
 const EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1000
 
 export const isT3Source = (config) => config?.source === 't3_code'

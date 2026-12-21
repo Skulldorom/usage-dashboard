@@ -88,7 +88,12 @@ ERROR_MESSAGES = {
     "unaudited_version": "This T3 Code version has not been checked to be read passively, so it is not used. "
     f"Supported: {', '.join(AUDITED_VERSIONS)}. Newer versions need a dashboard update.",
     "server_identity_changed": "A different T3 Code server answered at this address. Enter a token again to accept it.",
-    "auth_failed": "T3 Code rejected the token. It may be wrong, expired or revoked.",
+    "auth_failed": "T3 Code rejected the token. Check that it was copied in full and is still active. "
+    "Issue a replacement as the server user with the running server’s --base-dir or T3CODE_HOME. "
+    "If a proxy is in use, check that it forwards the Authorization header.",
+    "socket_auth_failed": "The HTTP session check passed, but T3 Code rejected the WebSocket upgrade. "
+    "Check that the proxy forwards WebSocket upgrades and the Authorization header to the same T3 Code environment. "
+    "List sessions there to check whether the token expired or was revoked.",
     "missing_permission": "The token lacks the orchestration:read permission.",
     "excess_permissions": "The token can do more than read. Create one with only orchestration:read.",
     "subscription_failed": "T3 Code refused or ended the read subscription.",
@@ -108,6 +113,7 @@ PERMANENT_ERRORS = frozenset(
         "unaudited_version",
         "server_identity_changed",
         "auth_failed",
+        "socket_auth_failed",
         "missing_permission",
         "excess_permissions",
     }
@@ -624,7 +630,9 @@ async def open_session(target: T3Target, account_hash: Callable[[str, str], str]
         if 300 <= status < 400:
             raise T3Error("redirect_refused") from None
         raise T3Error(
-            {401: "auth_failed", 403: "auth_failed", 426: "unsupported_protocol"}.get(status, "http_error")
+            {401: "socket_auth_failed", 403: "socket_auth_failed", 426: "unsupported_protocol"}.get(
+                status, "http_error"
+            )
         ) from None
     except (WebSocketException, OSError, TimeoutError) as exc:
         if isinstance(exc, WebSocketException):

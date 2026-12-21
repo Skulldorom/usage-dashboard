@@ -87,6 +87,8 @@ class FakeT3:
         self.permissions = ["orchestration:read"]
         self.descriptor = None
         self.session_status = 200
+        self.foreign_environment = False
+        self.socket_status = None
         self.redirect = None
         self.first_event = None
         self.frames = None
@@ -132,6 +134,8 @@ class FakeT3:
                 "orchestrationProtocolVersion": self.protocol,
             }
             return answer(200, self.descriptor if self.descriptor is not None else descriptor)
+        if path == "/api/auth/session" and token != f"Bearer {TOKEN}" and self.foreign_environment:
+            return answer(200, {"authenticated": False})
         if token != f"Bearer {TOKEN}":
             return answer(401, {"error": "SENTINEL-PROVIDER-MESSAGE"})
         if path == "/api/auth/session":
@@ -140,6 +144,8 @@ class FakeT3:
             return answer(self.session_status, body)
         if path != "/ws":
             return answer(404, {})
+        if self.socket_status is not None:
+            return answer(self.socket_status, {"error": "SENTINEL-PROVIDER-MESSAGE"})
         return None
 
     async def _handle(self, socket):

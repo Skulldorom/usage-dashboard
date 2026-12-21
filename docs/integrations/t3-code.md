@@ -21,6 +21,26 @@ accounts but refuses to import them. Use the
 next to a T3 Code connection.
 :::
 
+### Claude quota provenance
+
+Receiving T3 Code's in-memory snapshot does not itself access Anthropic, run a
+Claude command, or cause a quota poll. In both supported releases, however,
+T3 Code's `ClaudeProvider` starts a Claude SDK query to obtain quota through
+the experimental usage control request ([0.1.16 source](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/apps/server/src/provider/ClaudeProvider.ts#L641),
+[0.1.17 source](https://github.com/pingdotgg/t3code/blob/7d83e0cad934e53da313b1e4e410695d9706669d/apps/server/src/provider/ClaudeProvider.ts#L645)). The live Claude adapter also learns
+quota from `rate_limit_event` messages during normal runs. The exported
+windows do not identify which path produced them.
+
+Anthropic's [Consumer Terms](https://www.anthropic.com/legal/consumer-terms)
+restrict automated access except where explicitly permitted. The
+[Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)
+also requires prior approval for third-party products offering Claude
+subscription rate limits. Those sources do not explicitly address a
+dashboard receiving cached readings from T3 Code. With mixed provenance
+and no written provider permission for this integration, the project's
+[policy gate](https://github.com/Skulldorom/usage-dashboard/issues/298)
+keeps Claude imports disabled.
+
 ## What can be imported
 
 | Account in T3 Code | Dashboard provider | Quota windows |
@@ -36,22 +56,50 @@ dollar amounts are not imported; use the direct integration if you need them.
 
 ## Set up
 
-1. On the T3 Code machine, create a read-only token:
-
-   ```bash
-   t3 auth session issue --scope orchestration:read --ttl 90d --label usage-dashboard --token-only
-   ```
-
-   Keep `--scope`. Without it T3 Code issues a much more powerful token, which the
-   dashboard refuses.
-2. Open **Settings → T3 Code connections → Connect T3 Code**. Enter the server
-   address and the token, then select **Test**.
-3. Tick **Enable this connection** and save. Connections are off by default.
-4. When the accounts appear, select **Import** next to each one you want. Create a
-   new provider, or switch an existing one to T3 Code.
+1. Open **Settings → T3 Code connections → Connect T3 Code**.
+2. Follow **Generate a read-only token**. Find the running environment first,
+   then copy the command and run it in a private terminal as the server user.
+3. Enter the server address and paste the token. Select **Test**, then enable
+   the connection and save.
+4. When the accounts appear, select **Import**. Create a provider or switch an
+   existing provider to T3 Code.
 
 You choose per account. For example, you can keep the direct Codex integration and
 import only OpenCode.
+
+### Find the running environment
+
+A valid token belongs to the environment that issued it. If the CLI opens a
+different data directory, the running server reports `authenticated: false`
+even though the session exists in the CLI's environment. Usage Dashboard cannot
+discover a remote filesystem path from the server address.
+
+| Installation | Where to look |
+| --- | --- |
+| Standard or interactive | Check the server launch flags and `T3CODE_HOME`. If neither overrides the directory, use the default `.t3` under the server user's home. Run the command as that user. |
+| systemd | Run `systemctl cat t3code.service` with the actual unit name. For a user unit, use `systemctl --user cat t3code.service`. Check `User=`, `ExecStart=`, environment files, and any launch script for `--base-dir` or `T3CODE_HOME`. |
+| Container | Check the container's command, `T3CODE_HOME`, execution user, and data volume mount. Run the command in the T3 Code container as that user. Use the in-container path. |
+
+For a custom environment, enter the resolved path in the dialog. For example,
+if the running service uses `--base-dir /opt/t3code`, run:
+
+```bash
+t3 auth session issue --base-dir /opt/t3code --scope orchestration:read --ttl 90d --label usage-dashboard --token-only
+```
+
+Omit `--base-dir` only when the CLI resolves the same directory as the server.
+Keep `--scope orchestration:read`. Omitting it grants broader access, which the
+dashboard refuses. Paste the token directly into the password field. Keep it
+out of shell arguments, logs, screenshots, and support requests.
+
+Both supported releases expose local scoped session issuance through the CLI.
+The T3 Code graphical connection flow creates pairing links or manages device
+access. The HTTP auth interface can exchange pairing or bootstrap credentials
+and inspect or revoke sessions. It exposes no direct equivalent of
+`t3 auth session issue --scope orchestration:read` targeting an arbitrary server
+URL. Run the local command in the server's environment. The dialog generates
+POSIX shell commands. If using a different shell, quote the base-directory
+argument using that shell's syntax.
 
 ### Server address
 
@@ -107,18 +155,43 @@ your database and `ENCRYPTION_KEY`, or who controls the backend.
 
 ### Rotate or revoke
 
-To rotate, issue a new token, then **Edit** the connection and paste it. A token is
-always saved together with the address it was entered for. To revoke
-on the T3 Code machine:
+Open **Edit** and expand **Generate a replacement token**. Issue it in the same
+environment, paste it, select **Test**, and save. Once the replacement connects,
+list the sessions and revoke the previous ID. Use the server's actual base directory
+in both commands, or omit the flag for a matching default environment:
 
 ```bash
-t3 auth session list
-t3 auth session revoke <session-id>
+t3 auth session list --base-dir /opt/t3code
+t3 auth session revoke --base-dir /opt/t3code SESSION_ID
 ```
 
-Revoking takes effect at once. Removing a connection deletes the dashboard's copy
-of the token but does not revoke it. The connection card warns before the token
-expires.
+The list shows IDs and labels without bearer tokens. Use the creation time to
+distinguish sessions with the same label. Removing a dashboard connection only
+deletes its stored copy. The connection card warns before expiry.
+
+### Authentication troubleshooting
+
+- If the HTTP session check rejects the token, check the server address and
+  execution user, then list sessions in the running environment. Check expiry,
+  revocation, and whether the full token was pasted. Check that a reverse proxy
+  forwards `Authorization`.
+- If the HTTP check passes but the WebSocket rejects the upgrade, check whether
+  the token expired or was revoked between requests. Verify the proxy forwards
+  the upgrade and bearer header to the same instance as the HTTP session route.
+- For an independent HTTP check over HTTPS, run this in Bash with tracing disabled.
+  The token is read silently and sent to curl over stdin, and output contains
+  only authentication status, permissions and expiry. Enter the server origin
+  in place of the example.
+
+  ```bash
+  set +x
+  read -rs -p 'T3 Code token: ' t3_token
+  printf '\n'
+  printf 'Authorization: Bearer %s\n' "$t3_token" |
+    curl -q --silent --show-error --header @- https://t3.example.com/api/auth/session |
+    jq '{authenticated, permissions, expiresAt}'
+  unset t3_token
+  ```
 
 ## Synchronization
 
