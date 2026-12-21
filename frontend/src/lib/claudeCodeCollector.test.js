@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  claudeCodeChip,
   claudeCodeLimitSections,
   claudeCodeStatusLines,
   collectorCommands,
@@ -73,10 +72,14 @@ describe('independent and uncertain windows', () => {
     expect(collectorNotice({ state: 'awaiting_data', message: 'Waiting' })).toBeNull()
   })
 
-  it('never calls CLI data healthy', () => {
-    expect(claudeCodeChip({ state: 'connected' })).toEqual({ color: 'success', label: 'Reporting', status: 'healthy' })
-    expect(claudeCodeChip({ state: 'connected', uncertain: true }).label).toBe('Uncertain')
-    expect(claudeCodeChip({ state: 'partly_stale' })).toBeNull()
+  it('stops calling a value recently changed once its time is up', () => {
+    const now = Date.parse('2026-06-01T12:00:00Z')
+    const item = {
+      metrics: [{ label: 'five_hour_used_percent', value: 20 }],
+      raw: { collector: { windows: { five_hour: { status: 'recently_changed', resets_at: '2026-06-01T15:00:00Z', fresh_until: '2026-06-01T12:10:00Z' } } } },
+    }
+    expect(claudeCodeLimitSections(item, now)[0].status).toBe('recently_changed')
+    expect(claudeCodeLimitSections(item, now + 11 * 60_000)[0].status).toBe('last_known')
   })
 })
 

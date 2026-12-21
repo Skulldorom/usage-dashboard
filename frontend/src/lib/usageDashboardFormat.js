@@ -114,8 +114,7 @@ export function selectedUsageSummary(base, selectedProvider, hermes, economics) 
   }
 }
 
-export function quotaStatus(window, quality = 'healthy') {
-  if (quality === 'stale' || quality === 'unavailable') return quality
+export function quotaStatus(window) {
   if (window?.used_pct === null || window?.used_pct === undefined) return 'unavailable'
   if (window.is_stale) return 'stale'
   if (window.is_uncertain) return 'uncertain'
@@ -130,8 +129,8 @@ export function quotaConflictNote(window) {
   return `Uncertain: another report says ${Number(Number(window.conflicting_used_pct).toFixed(1))}% used. The highest value is shown.`
 }
 
-export function quotaTooltipLabel(window, quality = 'healthy') {
-  const status = quotaStatus(window, quality)
+export function quotaTooltipLabel(window) {
+  const status = quotaStatus(window)
   const label = String(window?.label || 'Quota').replace(/^./, (letter) => letter.toUpperCase())
   if (window?.used_pct === null || window?.used_pct === undefined) return `${label} · Quota unavailable · ${status}`
   const remaining = window.remaining_pct ?? Math.max(0, 100 - Number(window.used_pct))

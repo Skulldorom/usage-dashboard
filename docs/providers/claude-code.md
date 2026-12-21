@@ -67,10 +67,11 @@ limit, token count, or monetary value is inferred.
 | Waiting for the collector | Nothing has connected with the current credential | Finish the collector setup |
 | Connected, waiting for quota | The collector works, but there is no quota yet | Use Claude Code; after **Forget current quota**, open a new session |
 | Quota changed recently | Every reported window changed within 30 minutes | — |
-| Last known | At least one window has not changed for 30 minutes | Normal when idle |
+| No recent quota change | At least one window has not changed for 30 minutes | Nothing; this is normal when idle and does not turn the dot yellow |
 | One window is out of date | One window is stale or has reset, the other is not | Read the note under each window |
 | Stale | No change for more than 6 hours | Use elsewhere may be missing |
 | Window reset | The last reported windows are over | New values arrive with the next response |
+| Incomplete | The newest report contained a value that could not be used; the older value is shown | Check for a collector update if it stays |
 | Uncertain | Claude Code reported conflicting values | See [conflicting readings](#conflicting-readings) |
 | Collector offline | No heartbeat for 15 minutes | Check the sender service |
 | Disconnected | The credential was revoked | Generate a new one |
@@ -90,6 +91,13 @@ Each window ages on its own. A moving 5-hour value does not make an unchanged
 weekly value look current, and a repeated identical value never renews either.
 A recently changed value is still a report from the CLI, not proof of the value
 Anthropic holds now.
+
+The status dot follows these times. It pulses while every window changed within 30
+minutes. After that it stays green without pulsing: **Idle** when Claude Code has not
+reported for 30 minutes, **Unchanged** when it has. Neither is a warning, and neither
+claims that the value is current: use on other devices only shows up after the next
+Claude Code response here. After 6 hours without a change that becomes likely enough
+to turn the dot yellow.
 
 **Refresh** shows the latest delivered snapshot again. It does not contact
 Anthropic, and there is no way to fetch a newer value without using Claude Code.

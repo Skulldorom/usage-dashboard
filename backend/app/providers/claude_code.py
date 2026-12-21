@@ -83,6 +83,7 @@ _STATE_MESSAGE = {
 
 
 _CONFLICT_MESSAGE = "Conflicting readings; showing the highest"
+_REJECTED_MESSAGE = "The latest report from Claude Code could not be fully used"
 
 
 def as_utc(value: datetime | None) -> datetime | None:
@@ -213,6 +214,7 @@ def _window_view(window: dict | None, now: datetime) -> dict[str, Any]:
             "resets_at": None,
             "last_used_percent": None,
             "last_changed_at": None,
+            "fresh_until": None,
             "conflict": None,
         }
     age = now.timestamp() - window["changed_at"]
@@ -230,6 +232,8 @@ def _window_view(window: dict | None, now: datetime) -> dict[str, Any]:
         "resets_at": _iso(_epoch(window["resets_at"])),
         "last_used_percent": window["used"],
         "last_changed_at": _iso(_epoch(window["changed_at"])),
+        # When "recently changed" ends unless the value moves again.
+        "fresh_until": _iso(_epoch(window["changed_at"]) + RECENT_FOR),
         "conflict": {"used_percent": conflict["used"], "reported_at": _iso(_epoch(conflict["reported_at"]))}
         if conflict
         else None,
@@ -296,12 +300,19 @@ def collector_view(collector: Any | None, now: datetime | None = None) -> dict[s
     else:
         state = {"invalid": INVALID_DATA, "awaiting": AWAITING_DATA, RECENTLY_CHANGED: CONNECTED}.get(quota, quota)
 
+    # The values shown are older than the report that was rejected.
+    incomplete = bool(known and error)
+    message = _quota_message(state, window_views, reset_at)
+    if incomplete and connection == "connected":
+        message = f"{message}. {_REJECTED_MESSAGE}" if message else _REJECTED_MESSAGE
+
     return {
         "state": state,
-        "message": _quota_message(state, window_views, reset_at),
+        "message": message,
         "connection": connection,
         "quota": quota,
         "uncertain": any(view["conflict"] for view in window_views.values()),
+        "incomplete": incomplete,
         "windows": window_views,
         "last_heartbeat_at": _iso(heartbeat),
         "last_delivery_at": _iso(getattr(collector, "last_delivery_at", None)),
@@ -322,6 +333,15 @@ def health_for_view(view: dict[str, Any], now: datetime | None = None) -> dict[s
     status = _STATE_STATUS[view["state"]][1]
     changed = datetime.fromisoformat(view["last_changed_at"]) if view["last_changed_at"] else None
     heartbeat = datetime.fromisoformat(view["last_heartbeat_at"]) if view["last_heartbeat_at"] else None
+    fresh_until = None
+    if status == "healthy":
+        # The collector going silent, or any window resetting or growing old.
+        deadlines = [heartbeat + COLLECTOR_OFFLINE_AFTER]
+        for window in view["windows"].values():
+            if window["status"] != UNAVAILABLE:
+                deadlines.append(datetime.fromisoformat(window["resets_at"]))
+                deadlines.append(datetime.fromisoformat(window["last_changed_at"]) + STALE_AFTER)
+        fresh_until = min(deadlines)
     return {
         "status": status,
         "last_attempt_at": heartbeat,
@@ -332,6 +352,10 @@ def health_for_view(view: dict[str, Any], now: datetime | None = None) -> dict[s
         "latest_error_details": None,
         "age_seconds": max((now - changed).total_seconds(), 0.0) if changed else None,
         "is_stale": status == "stale",
+        "fresh_until": fresh_until,
+        # Conflicting reports, or a newest report that was not fully usable, leave
+        # doubt about values that are otherwise recent enough.
+        "is_partial": view["uncertain"] or view["incomplete"],
     }
 
 

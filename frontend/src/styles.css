@@ -569,54 +569,112 @@ input {
   text-transform: uppercase;
   letter-spacing: 0.13em;
 }
-.provider-status {
-  height: 26px !important;
-  border: 1px solid currentColor;
-  background: transparent !important;
-  text-transform: capitalize;
-  font-weight: 750;
+.provider-title {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
 }
-.provider-status.status-success {
-  color: #38e6a1;
+/* The visible dot is small, so the button around it carries the hit target. */
+.health-indicator {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: help;
 }
-.provider-status.status-warning {
-  color: #ffbf69;
+.health-indicator:focus-visible {
+  outline: 2px solid #06c8ff;
+  outline-offset: -2px;
 }
-.provider-status.status-error {
-  color: #ff6685;
-}
-.provider-status.health-healthy {
-  color: #38e6a1;
-}
-.provider-status.health-stale {
-  color: #ffbf69;
-}
-.provider-status.health-error {
-  color: #ff6685;
-}
-.provider-status.health-never_connected {
-  color: #81798c;
-}
-.health-line {
-  margin: 8px 0 0 !important;
+@media (pointer: coarse) {
+  .health-indicator::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
 }
 .health-dot {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  flex: 0 0 auto;
+  forced-color-adjust: none;
 }
-.health-dot-healthy {
+.health-dot-live {
   background: #38e6a1;
+  animation: health-pulse 2.4s ease-in-out infinite;
 }
-.health-dot-stale {
+.health-dot-steady {
+  animation: none;
+}
+.health-dot-degraded {
   background: #ffbf69;
 }
-.health-dot-error {
+.health-dot-unavailable {
   background: #ff6685;
 }
-.health-dot-never_connected {
-  background: #81798c;
+@keyframes health-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(56, 230, 161, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(56, 230, 161, 0);
+  }
+}
+.health-tooltip.health-tooltip {
+  max-width: min(340px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border: 1px solid rgba(167, 139, 250, 0.3);
+  background: #171126;
+  color: #ece8f5;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* Scrolling belongs inside: on the tooltip itself it would clip the arrow. */
+.health-details {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.health-tooltip .MuiTooltip-arrow {
+  color: #171126;
+}
+.health-details p {
+  margin: 4px 0 0;
+}
+.health-details dl,
+.health-details ul {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.health-details dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+}
+.health-details dt {
+  flex: 0 0 auto;
+  max-width: 45%;
+  color: #a9a1b8;
+}
+.health-details dd {
+  margin: 0;
+  text-align: right;
+}
+.health-details ul {
+  margin-top: 2px;
+}
+.health-details .health-guidance {
+  color: #9eeaff;
 }
 .provider-actions {
   display: flex;
@@ -1618,6 +1676,9 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .health-dot-live {
+    animation: none;
+  }
   *,
   *::before,
   *::after {

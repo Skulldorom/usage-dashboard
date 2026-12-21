@@ -1,6 +1,6 @@
 // Pure helpers for the Claude Code collector onboarding dialog and cards.
 import { appVersion } from './appVersion.js'
-import { formatDateTime, formatRelativeReset, formatResetTime } from './usageFormat.js'
+import { formatDateTime, formatRelativeReset, formatResetTime, t3WindowStatus } from './usageFormat.js'
 
 export const CLAUDE_CODE_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/configuration/claude-code-collector.html'
 export const COLLECTOR_FILE = 'claude_code_collector.py'
@@ -11,9 +11,9 @@ const RAW_BASE = 'https://raw.githubusercontent.com/Skulldorom/usage-dashboard'
 export const COLLECTOR_STATES = {
   awaiting_collector: { severity: 'info', label: 'Waiting for the collector', detail: 'No collector has connected with the current credential yet.' },
   awaiting_data: { severity: 'info', label: 'Connected, waiting for quota', detail: 'The collector is connected. Quota arrives after Claude Code next receives a response in your normal use.' },
-  connected: { severity: 'success', label: 'Quota changed recently', detail: 'Every reported window changed recently. Claude Code does not say when Anthropic measured it.', chip: 'Reporting' },
-  last_known: { severity: 'success', label: 'Last known quota', detail: 'The collector is online. At least one window has not changed recently, for example because Claude Code is idle.', chip: 'Last known' },
-  partly_stale: { severity: 'warning', label: 'One window is out of date', detail: 'The collector is online, but only one of the two windows changed recently.' },
+  connected: { severity: 'success', label: 'Quota changed recently', detail: 'Every reported window changed recently. Claude Code does not say when Anthropic measured it.' },
+  last_known: { severity: 'success', label: 'No recent quota change', detail: 'The collector is online and no window is out of date. A percentage stays the same while Claude Code is idle.' },
+  partly_stale: { severity: 'warning', label: 'One window is out of date', detail: 'The collector is online, but one of the two windows has reset or has not changed for several hours. New values arrive with your next Claude Code response.' },
   stale: { severity: 'warning', label: 'Stale quota', detail: 'The collector is online, but quota has not changed for several hours. Usage on other devices may be missing.' },
   expired: { severity: 'warning', label: 'Window reset, waiting for new quota', detail: 'The last reported window has reset. New values arrive with your next Claude Code response.' },
   collector_offline: { severity: 'warning', label: 'Collector offline', detail: 'The collector stopped reporting. Check its service on the Claude Code machine.' },
@@ -29,13 +29,6 @@ export function collectorStateMeta(view) {
 export function collectorNotice(view) {
   const useful = view?.state === 'partly_stale' || view?.uncertain || (view?.state === 'awaiting_data' && view.quota_reset_at)
   return useful && view.message ? `${view.message}.` : null
-}
-
-// Chip text for the dashboard card. "Healthy" would claim more than the CLI proves.
-export function claudeCodeChip(view) {
-  if (view?.uncertain) return { color: 'warning', label: 'Uncertain', status: 'stale' }
-  const { chip } = collectorStateMeta(view)
-  return chip ? { color: 'success', label: chip, status: 'healthy' } : null
 }
 
 // Pins the download to the installed release when this is a release build.
@@ -75,11 +68,20 @@ const CLAUDE_CODE_WINDOWS = [
   { prefix: 'weekly', name: 'Weekly', title: 'Weekly usage limit', includeDate: true },
 ]
 
+// Whether the collector reports says nothing about the age of the quota.
+const CONNECTIONS = {
+  connected: 'Connected',
+  offline: 'Offline',
+  awaiting: 'Waiting for the first connection',
+  not_configured: 'Not set up',
+  revoked: 'Credential revoked',
+}
+
 const WINDOW_NOTES = {
   unavailable: 'Not reported by Claude Code yet.',
   expired: 'This window has reset. Waiting for new data from Claude Code.',
   stale: 'Stale: no change reported for several hours.',
-  last_known: 'Last known value.',
+  last_known: 'Last known value: no recent change.',
 }
 
 function trimPercent(value) {
@@ -112,11 +114,16 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
     // The page can stay open past a reset, so re-check against the clock here.
     const expired = view.status === 'expired' || (resetAt !== null && new Date(resetAt).getTime() <= now)
     const open = !expired && typeof used === 'number'
-    const status = expired ? 'expired' : open ? view.status : 'unavailable'
+    const aged = view.status === 'recently_changed' && view.fresh_until && Date.parse(view.fresh_until) <= now
+    // T3 Code readings age from when they were measured, the collector's from
+    // when they last changed.
+    const known = t3 ? t3WindowStatus(view, now) : aged ? 'last_known' : view.status
+    const status = expired ? 'expired' : !open ? 'unavailable' : known
     return {
       key: prefix,
       title,
       status,
+      observedAt: (t3 ? view.observed_at : view.last_changed_at) || null,
       remaining: open ? 100 - used : null,
       remainingLabel: open ? `${trimPercent(used)} used / ${trimPercent(100 - used)} remaining` : 'Unavailable',
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,
@@ -132,7 +139,7 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
 export function claudeCodeStatusLines(view) {
   const when = (value) => (value ? formatDateTime(value) : 'Never')
   return [
-    { label: 'Collector', value: collectorStateMeta(view).label },
+    { label: 'Collector', value: CONNECTIONS[view?.connection] || collectorStateMeta(view).label },
     { label: 'Collector last seen', value: when(view?.last_heartbeat_at) },
     { label: 'Last Claude Code report', value: when(view?.last_payload_at) },
     ...CLAUDE_CODE_WINDOWS.map(({ prefix, name }) => ({

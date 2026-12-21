@@ -17,33 +17,24 @@ import CloudSyncRoundedIcon from "@mui/icons-material/CloudSyncRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import { api } from "../api.js";
 import { HermesDataSourcesCards } from "../components/HermesPanels.jsx";
+import ProviderHealthDot from "../components/ProviderHealthDot.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
 import { providerNameWithLabel } from "../lib/analyticsFormat.js";
+import { subscriptionCommitment } from "../lib/claudeCodeCollector.js";
+import { currentAlerts, nextExpiry, providerHealth, quotaDisplay } from "../lib/providerHealth.js";
+import { isT3Source } from "../lib/t3Code.js";
+import { USAGE_READ_TIMEOUT_MS, USAGE_REFRESH_MS, useNow, useVisibleInterval } from "../lib/useClock.js";
 import {
-  claudeCodeChip,
-  claudeCodeLimitSections,
-  claudeCodeStatusLines,
-  subscriptionCommitment,
-} from "../lib/claudeCodeCollector.js";
-import { isT3Source, t3StatusLines, withT3Windows } from "../lib/t3Code.js";
-import {
-  CODEX_LIMIT_METRIC_LABELS,
-  MINIMAX_LIMIT_METRIC_LABELS,
-  OPENCODEGO_LIMIT_METRIC_LABELS,
   PROVIDER_USAGE_URLS,
   alertMessage,
   alertSeverity,
-  codexLimitSections,
   firecrawlSummary,
   formatDateTime,
   formatMetricLabel,
   formatMetricValue,
-  healthMeta,
-  healthText,
+  inResetWindow,
   metricPercent,
-  minimaxLimitSections,
   numericMetric,
-  opencodeGoLimitSections,
   overallUsageGroups,
   selectHistoryMetric,
 } from "../lib/usageFormat.js";
@@ -438,89 +429,99 @@ function OverallUsagePanel({ groups }) {
   );
 }
 
-function warningKey(message) {
-  return message?.trim().replace(/[.!?]+$/, "").replace(/\s+[-–—]\s+/g, " - ").replace(/\s+/g, " ").toLowerCase();
-}
+const messageKey = (message) => message.trim().replace(/[.!?]+$/, "").replace(/\s+/g, " ").toLowerCase();
 
-function includesWarningDetail(message, warning) {
-  const key = warningKey(message);
-  const base = warningKey(warning);
-  return Boolean(base && (key?.startsWith(`${base}: `) || key?.startsWith(`${base} - `)));
-}
-
-function withoutWarningPrefix(summary, warnings) {
-  if (!summary) return summary;
+// The backend joins its status message and the quota with " - ". The dot already
+// explains the message, so the card keeps only the quota.
+function withoutProblem(summary, problem) {
+  if (!summary || !problem) return summary;
   const parts = summary.split(/\s+[-–—]\s+/);
-  const keys = warnings.map(warningKey).filter(Boolean);
+  const key = messageKey(problem.replace(/\s+[-–—]\s+/g, " - "));
   for (let end = parts.length; end > 0; end -= 1) {
-    if (keys.includes(warningKey(parts.slice(0, end).join(" - ")))) {
-      return parts.slice(end).join(" - ");
-    }
+    if (messageKey(parts.slice(0, end).join(" - ")) === key) return parts.slice(end).join(" - ");
   }
   return summary;
 }
 
-export function UsageCard({ item, icon, disambiguate }) {
-  const { config, latest, last_good, health, alerts, alert_state, historical_alerts } = item;
-  const healthState = healthMeta(health);
+function QuotaSection({ section, displayName }) {
+  return (
+    <Box className="metric-row">
+      <Stack
+        className="metric-header"
+        direction="row"
+        spacing={2}
+        sx={{ justifyContent: "space-between" }}
+      >
+        <Typography className="metric-label" variant="body2">
+          {section.title}
+        </Typography>
+        {section.remainingLabel && (
+          <Typography className="metric-value" variant="body2">
+            {section.remainingLabel}
+          </Typography>
+        )}
+      </Stack>
+      {typeof section.bar === "number" && (
+        <GraphProgress
+          value={section.bar}
+          title={`${displayName} · ${section.title}: ${section.remainingLabel}`}
+          sx={{ mt: 1 }}
+        />
+      )}
+      {section.resetLabel && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ display: "block", mt: 0.75 }}
+        >
+          Resets {section.resetLabel}
+          {section.relativeLabel ? ` · ${section.relativeLabel}` : ""}
+        </Typography>
+      )}
+      {section.note && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ display: "block", mt: 0.75 }}
+        >
+          {section.note}
+        </Typography>
+      )}
+      {section.conflict && (
+        <Typography
+          variant="caption"
+          color="warning.main"
+          sx={{ display: "block", mt: 0.75 }}
+        >
+          {section.conflict}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
+  const { config, latest, last_good } = item;
+  const health = providerHealth(item, now);
+  const { alerts, state: alertState, historical } = currentAlerts(item, now);
   const display = last_good || latest;
   const displayName = providerNameWithLabel(config.provider, config.label, { disambiguate });
   const alertClass =
-    alert_state && alert_state !== "normal"
-      ? `provider-alert-${alert_state}`
-      : "";
+    alertState !== "normal" ? `provider-alert-${alertState}` : "";
   const providerUsageUrl = PROVIDER_USAGE_URLS[config.provider];
   const metrics = display?.metrics || [];
   const firecrawlComposite =
     config.provider === "firecrawl" ? firecrawlSummary(metrics) : null;
-  const isCodex = config.provider === "codex";
-  const isOpenCodeGo = config.provider === "opencode-go";
-  const isMiniMax = config.provider === "minimax";
   const isT3 = isT3Source(config);
-  const t3View = isT3 ? display?.raw?.t3_code : null;
-  const isClaudeCode = config.provider === "claude_code";
-  const isCollector = isClaudeCode && !isT3;
-  const collector = isCollector ? display?.raw?.collector : null;
-  const chip = (isCollector && claudeCodeChip(collector)) || {
-    color: healthState.severity,
-    label: healthState.label,
-    status: healthState.status,
-  };
-  const healthError = health?.latest_error_details?.message || health?.latest_error || latest?.error;
-  const showHealthWarning = chip.status !== "healthy" || healthState.status !== "healthy" ||
-    health?.is_stale || Boolean(latest?.error);
-  const healthMessage = isCollector
-    ? collector?.message || (showHealthWarning ? healthText(health) : "Quota changed recently")
-    : t3View?.message || healthText(health);
-  const healthSeverity = [chip.color, healthState.severity].includes("error") ||
-    (latest?.error && !health?.is_stale) ? "error" : "warning";
-  const summary = showHealthWarning
-    ? withoutWarningPrefix(display?.summary, [healthMessage, healthError])
-    : display?.summary;
-  const detailedWarning = includesWarningDetail(healthError, healthMessage);
-  const separateError = healthError && warningKey(healthError) !== warningKey(healthMessage) &&
-    !includesWarningDetail(healthMessage, healthError) && !detailedWarning;
-  const commitment = isClaudeCode ? subscriptionCommitment(config) : null;
-  const sessionLimitSections = isCodex
-    ? withT3Windows(codexLimitSections(metrics), t3View)
-    : isClaudeCode
-      ? claudeCodeLimitSections(display)
-      : [];
-  const opencodeGoSections = isOpenCodeGo
-    ? withT3Windows(opencodeGoLimitSections(metrics), t3View)
-    : [];
-  const minimaxSections = isMiniMax ? minimaxLimitSections(metrics) : [];
-  const sectionLabels = new Set(
-    isClaudeCode
-      ? [...sessionLimitSections.flatMap(({ key }) =>
-        ["used_percent", "remaining_percent", "reset_at"].map((suffix) => `${key}_${suffix}`))]
-      : isMiniMax
-      ? MINIMAX_LIMIT_METRIC_LABELS
-      : isOpenCodeGo ? OPENCODEGO_LIMIT_METRIC_LABELS : CODEX_LIMIT_METRIC_LABELS,
-  );
-  const listMetrics = isCodex || isClaudeCode || isOpenCodeGo || isMiniMax
-    ? metrics.filter((metric) => !sectionLabels.has(metric.label))
-    : metrics;
+  const commitment = config.provider === "claude_code" ? subscriptionCommitment(config) : null;
+  const { sections, metrics: listMetrics, resetPrefixes } = quotaDisplay(item, now);
+  // Without a reading the card says why; the dot holds the details. A reset
+  // window makes the stored summary wrong, and the sections already say so.
+  const summary = health.level === "unavailable"
+    ? (health.critical ? null : health.problem || health.summary)
+    : resetPrefixes.length > 0
+      ? null
+      : withoutProblem(display?.summary, health.problem);
 
   return (
     <Card
@@ -542,8 +543,13 @@ export function UsageCard({ item, icon, disambiguate }) {
             <div className="provider-logo" aria-hidden="true">
               <ProviderIcon icon={icon} />
             </div>
-            <Box sx={{ minWidth: 0 }}>
+            <Box className="provider-title">
               <div className="provider-name">{displayName}</div>
+              <ProviderHealthDot
+                health={health}
+                name={displayName}
+                shownMessage={health.critical}
+              />
             </Box>
           </Stack>
           <div className="provider-actions">
@@ -559,54 +565,30 @@ export function UsageCard({ item, icon, disambiguate }) {
               </a>
             )}
             {isT3 && <Chip label="Via T3 Code" size="small" variant="outlined" />}
-            <Chip
-              className={`provider-status health-${chip.status}`}
-              color={chip.color}
-              label={chip.label}
-              size="small"
-            />
           </div>
         </Stack>
-        {showHealthWarning ? (
-          <Alert severity={healthSeverity} sx={{ mt: 1.5 }}>
-            {detailedWarning ? healthError : healthMessage}
-            {separateError && (
-              <Typography variant="body2">{healthError}</Typography>
-            )}
+        {health.critical && (
+          <Alert severity={health.level === "unavailable" ? "error" : "warning"} sx={{ mt: 1.5 }}>
+            {health.critical}
           </Alert>
-        ) : (
-          <Stack
-            className="health-line"
-            direction="row"
-            spacing={1}
-            sx={{ alignItems: "center" }}
-          >
-            <span
-              className={`health-dot health-dot-${chip.status}`}
-              aria-hidden="true"
-            />
-            <Typography variant="caption" color="text.secondary">
-              {healthMessage}
-            </Typography>
-          </Stack>
         )}
-        {(summary || !showHealthWarning) && (
+        {summary && (
           <Typography className="provider-summary" variant="body2">
-            {summary || "No usage snapshot yet. Poll the provider to invite some data in."}
+            {summary}
           </Typography>
         )}
-        {alertSeverity(alert_state) && (
-          <Alert severity={alertSeverity(alert_state)} sx={{ mt: 1.5 }}>
-            {alertMessage(alerts, alert_state)}
+        {alertSeverity(alertState) && (
+          <Alert severity={alertSeverity(alertState)} sx={{ mt: 1.5 }}>
+            {alertMessage(alerts, alertState)}
           </Alert>
         )}
-        {historical_alerts?.map((alert, index) => (
+        {historical.map((alert, index) => (
           <Typography key={index} variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
             Last known · {alertMessage([alert], alert.alert_state)}
           </Typography>
         ))}
         <Stack>
-          {firecrawlComposite ? (
+          {firecrawlComposite && resetPrefixes.length === 0 ? (
             <Box className="metric-row">
               <Stack
                 className="metric-header"
@@ -629,180 +611,25 @@ export function UsageCard({ item, icon, disambiguate }) {
             </Box>
           ) : (
             <>
-              {sessionLimitSections.map((section) => (
-                <Box className="metric-row codex-limit-section" key={section.key}>
-                  <Stack
-                    className="metric-header"
-                    direction="row"
-                    spacing={2}
-                    sx={{ justifyContent: "space-between" }}
-                  >
-                    <Typography className="metric-label" variant="body2">
-                      {section.title}
-                    </Typography>
-                    {section.remainingLabel && (
-                      <Typography className="metric-value" variant="body2">
-                        {section.remainingLabel}
-                      </Typography>
-                    )}
-                  </Stack>
-                  {section.remaining !== null && (
-                    <GraphProgress
-                      value={section.remaining}
-                      title={`${displayName} · ${section.title}: ${section.remainingLabel}`}
-                      sx={{ mt: 1 }}
-                    />
-                  )}
-                  {section.resetLabel && (
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block", mt: 0.75 }}
-                    >
-                      Resets {section.resetLabel}
-                      {section.relativeLabel ? ` · ${section.relativeLabel}` : ""}
-                    </Typography>
-                  )}
-                  {section.note && (
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block", mt: 0.75 }}
-                    >
-                      {section.note}
-                    </Typography>
-                  )}
-                  {section.conflict && (
-                    <Typography
-                      variant="caption"
-                      color="warning.main"
-                      sx={{ display: "block", mt: 0.75 }}
-                    >
-                      {section.conflict}
-                    </Typography>
-                  )}
-                </Box>
+              {sections.map((section) => (
+                <QuotaSection key={section.key} section={section} displayName={displayName} />
               ))}
-              {t3View && (
+              {commitment && (
                 <Box className="metric-row">
-                  {t3StatusLines(t3View).map((line) => (
-                    <Typography
-                      key={line.label}
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block" }}
-                    >
-                      {line.label}: {line.value}
-                    </Typography>
-                  ))}
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ display: "block" }}
+                  >
+                    Subscription commitment: {commitment}
+                  </Typography>
                 </Box>
               )}
-              {isClaudeCode && (
-                <Box className="metric-row">
-                  {isCollector && claudeCodeStatusLines(collector).map((line) => (
-                    <Typography
-                      key={line.label}
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block" }}
-                    >
-                      {line.label}: {line.value}
-                    </Typography>
-                  ))}
-                  {commitment && (
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block" }}
-                    >
-                      Subscription commitment: {commitment}
-                    </Typography>
-                  )}
-                </Box>
-              )}
-              {minimaxSections.map((section) => (
-                <Box className="metric-row minimax-limit-section" key={section.key}>
-                  <Stack
-                    className="metric-header"
-                    direction="row"
-                    spacing={2}
-                    sx={{ justifyContent: "space-between" }}
-                  >
-                    <Typography className="metric-label" variant="body2">
-                      {section.title}
-                    </Typography>
-                    {section.remainingLabel && (
-                      <Typography className="metric-value" variant="body2">
-                        {section.remainingLabel}
-                      </Typography>
-                    )}
-                  </Stack>
-                  {section.percent !== null && (
-                    <GraphProgress
-                      value={section.percent}
-                      title={`${displayName} · ${section.title}: ${section.remainingLabel}`}
-                      sx={{ mt: 1 }}
-                    />
-                  )}
-                  {section.resetLabel && (
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block", mt: 0.75 }}
-                    >
-                      Resets {section.resetLabel}
-                      {section.relativeLabel ? ` · ${section.relativeLabel}` : ""}
-                    </Typography>
-                  )}
-                </Box>
-              ))}
-              {opencodeGoSections.map((section) => (
-                <Box className="metric-row opencode-go-limit-section" key={section.key}>
-                  <Stack
-                    className="metric-header"
-                    direction="row"
-                    spacing={2}
-                    sx={{ justifyContent: "space-between" }}
-                  >
-                    <Typography className="metric-label" variant="body2">
-                      {section.title}
-                    </Typography>
-                    {section.remainingLabel && (
-                      <Typography className="metric-value" variant="body2">
-                        {section.remainingLabel}
-                      </Typography>
-                    )}
-                  </Stack>
-                  {section.percent !== null && (
-                    <GraphProgress
-                      value={section.percent}
-                      title={`${displayName} · ${section.title}: ${section.remainingLabel}`}
-                      sx={{ mt: 1 }}
-                    />
-                  )}
-                  {section.resetLabel && (
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block", mt: 0.75 }}
-                    >
-                      Resets {section.resetLabel}
-                      {section.relativeLabel ? ` · ${section.relativeLabel}` : ""}
-                    </Typography>
-                  )}
-                  {section.note && (
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: "block", mt: 0.75 }}
-                    >
-                      {section.note}
-                    </Typography>
-                  )}
-                </Box>
-              ))}
-              {listMetrics.map((metric) => {
-                const percent = metricPercent(metric, config.provider);
+              {/* A breakdown, such as usage per model, is not a single value. */}
+              {listMetrics.filter(({ value }) => value === null || typeof value !== "object").map((metric) => {
+                const reset = inResetWindow(metric.label, resetPrefixes);
+                const percent = reset ? null : metricPercent(metric, config.provider);
+                const value = reset ? "Unavailable" : formatMetricValue(metric, config.provider, percent);
                 return (
                   <Box className="metric-row" key={metric.label}>
                     <Stack
@@ -815,13 +642,13 @@ export function UsageCard({ item, icon, disambiguate }) {
                         {formatMetricLabel(metric.label, config.provider)}
                       </Typography>
                       <Typography className="metric-value" variant="body2">
-                        {formatMetricValue(metric, config.provider, percent)}
+                        {value}
                       </Typography>
                     </Stack>
                     {percent !== null && (
                       <GraphProgress
                         value={percent}
-                        title={`${displayName} · ${formatMetricLabel(metric.label, config.provider)}: ${formatMetricValue(metric, config.provider, percent)}`}
+                        title={`${displayName} · ${formatMetricLabel(metric.label, config.provider)}: ${value}`}
                         sx={{ mt: 1 }}
                       />
                     )}
@@ -852,14 +679,43 @@ export default function DashboardPage() {
   const refreshPendingBatch = useRef(null);
   const refreshExpiredBatch = useRef(null);
   const manualLoading = useRef(false);
+  const readFailed = useRef(false);
+  const now = useNow((time) => nextExpiry(items, time));
+
+  // Reads what the server already holds; it never contacts a provider. A manual
+  // load wins over it, and only one background read runs at a time.
+  async function refreshUsage() {
+    if (manualLoading.current || refreshInFlight.current) return false;
+    refreshInFlight.current = true;
+    const generation = refreshGeneration.current;
+    try {
+      const usage = await api.usage({ signal: AbortSignal.timeout(USAGE_READ_TIMEOUT_MS) });
+      if (generation !== refreshGeneration.current) return false;
+      setItems(usage);
+      return true;
+    } catch {
+      // Keep the displayed data; its health ages until a read succeeds.
+      return false;
+    } finally {
+      refreshInFlight.current = false;
+    }
+  }
+
+  useVisibleInterval(async () => {
+    // After a failed load, usage alone does not complete the page.
+    if (await refreshUsage() && readFailed.current) load();
+  }, USAGE_REFRESH_MS);
 
   async function load(poll = false) {
     const generation = ++refreshGeneration.current;
     manualLoading.current = true;
     setLoading(true);
     setError("");
+    readFailed.current = false;
+    let reading = false;
     try {
       if (poll) await api.pollAll();
+      reading = true;
       const [usage, hp, status, providerRows, hermes] = await Promise.all([
         api.usage(),
         api.homepage(),
@@ -876,7 +732,10 @@ export default function DashboardPage() {
         new Map(providerRows.map((provider) => [provider.id, provider.icon])),
       );
     } catch (err) {
-      if (generation === refreshGeneration.current) setError(err.message);
+      if (generation === refreshGeneration.current) {
+        setError(err.message);
+        readFailed.current = reading;
+      }
     } finally {
       if (generation === refreshGeneration.current) {
         setLoading(false);
@@ -916,17 +775,7 @@ export default function DashboardPage() {
         refreshExpiredBatch.current = pendingBatch;
         return;
       }
-      if (manualLoading.current || refreshInFlight.current) return;
-      refreshInFlight.current = true;
-      const generation = refreshGeneration.current;
-      try {
-        const usage = await api.usage();
-        if (generation === refreshGeneration.current) setItems(usage);
-      } catch {
-        // Keep the displayed data and retry on the next tick.
-      } finally {
-        refreshInFlight.current = false;
-      }
+      await refreshUsage();
     }, 1000);
     return undefined;
   }, [items]);
@@ -945,7 +794,7 @@ export default function DashboardPage() {
   }, []);
 
   const visibleItems = items.filter((item) => item.config.is_visible);
-  const overallGroups = useMemo(() => overallUsageGroups(items), [items]);
+  const overallGroups = useMemo(() => overallUsageGroups(items, now), [items, now]);
   const providerCounts = useMemo(() => {
     const counts = {};
     items.forEach((item) => {
@@ -1052,6 +901,7 @@ export default function DashboardPage() {
           <Grid size={{ xs: 12, md: 6, xl: 4 }} key={item.config.id}>
             <UsageCard
               item={item}
+              now={now}
               icon={providerIcons.get(item.config.provider)}
               disambiguate={(providerCounts[item.config.provider] || 0) > 1}
             />

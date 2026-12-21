@@ -133,12 +133,11 @@ describe('provider card', () => {
     { label: 'session_reset_at', value: FUTURE },
   ]
 
-  it('names T3 Code as the source and separates both times', () => {
+  it('names T3 Code as the source and keeps its times for the status details', () => {
     const output = text(render(UsageCard, { item: item({ session: window('current') }, metrics) }))
     expect(output).toContain('Via T3 Code')
     expect(output).toContain('60% remaining')
-    expect(output).toContain('Updated by T3 Code')
-    expect(output).toContain('Imported')
+    expect(output).not.toContain('Imported')
   })
 
   it('renders standard and model-specific Claude quota without collector status', () => {

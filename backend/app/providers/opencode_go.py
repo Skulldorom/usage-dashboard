@@ -256,7 +256,7 @@ class OpenCodeGoAdapter(ProviderAdapter):
             ("monthly", "monthly"),
         ):
             percent_window = percent_windows.get(key)
-            if percent_window is not None:
+            if percent_window is not None and (percent_window["used_percent"] is not None or key not in windows):
                 used_percent = percent_window.get("used_percent")
                 remaining_percent = percent_window.get("remaining_percent")
                 reset_at = percent_window.get("reset_at")
@@ -264,9 +264,10 @@ class OpenCodeGoAdapter(ProviderAdapter):
                 metrics.append(Metric(f"{key}_remaining_percent", remaining_percent, "%", 100))
                 if reset_at:
                     metrics.append(Metric(f"{key}_reset_at", reset_at))
-                summary_parts.append(f"{used_percent:g}% {title}")
-                if used_percent >= 100:
-                    exhausted = True
+                if used_percent is not None:
+                    summary_parts.append(f"{used_percent:g}% {title}")
+                    if used_percent >= 100:
+                        exhausted = True
                 continue
 
             window = windows.get(key)
@@ -417,12 +418,11 @@ def _extract_percent_windows(payload: dict[str, Any]) -> dict[str, dict[str, Any
         ("monthly", "monthly"),
     ):
         source = usage.get(source_key)
-        if not isinstance(source, dict):
+        if not isinstance(source, dict) or not source:
             continue
         used_percent = _clamped_percent(source.get("percent"))
-        if used_percent is None:
-            continue
-        remaining_percent = round(100 - used_percent, 4)
+        # A window without a usable percentage still applies to the account.
+        remaining_percent = None if used_percent is None else round(100 - used_percent, 4)
         if isinstance(remaining_percent, float) and remaining_percent.is_integer():
             remaining_percent = int(remaining_percent)
         windows[canonical] = {

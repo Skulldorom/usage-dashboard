@@ -302,7 +302,8 @@ class CodexBrowserStatusRead(BaseModel):
 
 class UsageMetric(BaseModel):
     label: str
-    value: float | int | str | bool | None
+    # Some adapters report a breakdown (MiniMax groups, OpenCode Go models).
+    value: float | int | str | bool | list | dict | None
     unit: str | None = None
     maximum: float | int | None = None
 
@@ -347,6 +348,11 @@ class ProviderHealth(BaseModel):
     latest_error_details: dict | None = None
     age_seconds: float | None = None
     is_stale: bool = False
+    # When ``healthy`` ends unless newer data arrives; null in other states.
+    fresh_until: datetime | None = None
+    # The reading lacks something the provider should have reported, or reports
+    # conflict. An exhausted allowance is a complete reading.
+    is_partial: bool = False
 
 
 class DashboardConfigUsage(BaseModel):

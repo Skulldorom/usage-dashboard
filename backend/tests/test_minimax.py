@@ -177,3 +177,12 @@ async def test_fetch_rejects_malformed_json(monkeypatch):
     with pytest.raises(ProviderError) as error:
         await MiniMaxAdapter("subscription-key").fetch_usage()
     assert error.value.category == INVALID_RESPONSE
+
+
+def test_parser_tells_a_missing_window_from_one_that_does_not_apply():
+    group = {"model_name": "general", "current_interval_remaining_percent": 40, "current_interval_status": 1}
+    missing = MiniMaxAdapter.parse_usage(current_response([{**group, "current_weekly_status": 1}]))
+    assert metrics_by_label(missing)["weekly_used_percent"].value is None
+    for weekly in ({"current_weekly_status": 3}, {}):
+        usage = MiniMaxAdapter.parse_usage(current_response([{**group, **weekly}]))
+        assert "weekly_used_percent" not in metrics_by_label(usage)

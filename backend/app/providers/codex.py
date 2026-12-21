@@ -379,11 +379,11 @@ class CodexAdapter(ProviderAdapter):
         review_session = _window(review_limit, "primary_window")
         review_weekly = _window(review_limit, "secondary_window")
         metrics = [Metric("plan_type", plan)]
-        if session["used_percent"] is not None:
+        if session["reported"]:
             metrics.append(Metric("session_remaining_percent", _remaining_percent(session["used_percent"]), "%", 100))
         if session["reset_at"]:
             metrics.append(Metric("session_reset_at", session["reset_at"]))
-        if weekly["used_percent"] is not None:
+        if weekly["reported"]:
             metrics.append(Metric("weekly_remaining_percent", _remaining_percent(weekly["used_percent"]), "%", 100))
         if weekly["reset_at"]:
             metrics.append(Metric("weekly_reset_at", weekly["reset_at"]))
@@ -393,7 +393,7 @@ class CodexAdapter(ProviderAdapter):
             metrics.append(Metric("reset_credits_available", reset_credits))
         if review_limit:
             metrics.append(Metric("review_limit_reached", bool(review_limit.get("limit_reached"))))
-            if review_session["used_percent"] is not None:
+            if review_session["reported"]:
                 metrics.append(
                     Metric(
                         "review_session_remaining_percent", _remaining_percent(review_session["used_percent"]), "%", 100
@@ -401,7 +401,7 @@ class CodexAdapter(ProviderAdapter):
                 )
             if review_session["reset_at"]:
                 metrics.append(Metric("review_session_reset_at", review_session["reset_at"]))
-            if review_weekly["used_percent"] is not None:
+            if review_weekly["reported"]:
                 metrics.append(
                     Metric(
                         "review_weekly_remaining_percent", _remaining_percent(review_weekly["used_percent"]), "%", 100
@@ -418,7 +418,9 @@ class CodexAdapter(ProviderAdapter):
         return ProviderUsage(status="healthy", summary=summary, metrics=metrics, raw=data)
 
 
-def _remaining_percent(used_percent: float | int) -> float | int:
+def _remaining_percent(used_percent: float | int | None) -> float | int | None:
+    if used_percent is None:
+        return None
     remaining = max(0, min(100, 100 - used_percent))
     if isinstance(used_percent, int) or remaining.is_integer():
         return int(remaining)
@@ -738,10 +740,11 @@ def _normalize_reset_at(value: Any) -> str | None:
     return None
 
 
-def _window(limit: Any, key: str) -> dict[str, float | int | str | None]:
+def _window(limit: Any, key: str) -> dict[str, Any]:
     if not isinstance(limit, dict):
-        return {"used_percent": None, "reset_at": None}
-    for window in _window_candidates(limit, key):
+        return {"used_percent": None, "reset_at": None, "reported": False}
+    candidates = _window_candidates(limit, key)
+    for window in candidates:
         used = None
         for used_key in ("used_percent", "percent_used", "usage_percent", "used_pct", "usedPct", "usagePct"):
             used = _coerce_percent(window.get(used_key))
@@ -757,8 +760,10 @@ def _window(limit: Any, key: str) -> dict[str, float | int | str | None]:
             window.get("reset_at") or window.get("resets_at") or window.get("resetAt") or window.get("reset_time")
         )
         if used is not None or reset_at is not None:
-            return {"used_percent": used, "reset_at": reset_at}
-    return {"used_percent": None, "reset_at": None}
+            return {"used_percent": used, "reset_at": reset_at, "reported": True}
+    # Null or absent means the plan has no such window; an object without usable
+    # fields means the window applies but its usage is missing.
+    return {"used_percent": None, "reset_at": None, "reported": any(candidates)}
 
 
 def _reset_credits(data: dict[str, Any], codex_limit: Any) -> int | None:

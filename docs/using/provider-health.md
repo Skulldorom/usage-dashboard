@@ -1,17 +1,58 @@
 # Provider health & errors
 
-Every connection has a health state derived from collection attempts and the
-age of its last success.
+## The status dot
+
+Every provider card has one dot beside the provider's name. It says how far the
+usage on the card can be trusted, not how much of a quota is used.
+
+| Dot | Meaning |
+| --- | --- |
+| Green, pulsing | Every reported reading is current. |
+| Green, still | Nothing is wrong, but no new reading is arriving. Only the Claude Code collector, for example while it is idle. |
+| Yellow | A usable reading remains, but something is stale, partial, uncertain, or failing. |
+| Red | No usable reading remains, or none has arrived yet. |
+
+Hover over the dot, focus it with the keyboard, or tap it for the source, the last
+successful update, failures, affected quota windows, and what to do. A tap or click
+keeps the details open until you tap again, tap elsewhere, or press Escape. The dot
+does not pulse when your system asks for reduced motion.
+
+- A provider at 0% or 100% can be green. Usage limits have their own alerts.
+- A successful import or a heartbeat is not a new reading. T3 Code readings age from
+  the time T3 Code measured them, and Claude Code quota from when it last changed.
+- With the collector, an idle Claude Code is normal, so its dot stays green but stops pulsing (**Idle**, or
+  **Unchanged** when Claude Code did report). The details list the collector, the last
+  Claude Code report, and the last quota change separately. It turns yellow when
+  quota has not changed for 6 hours, a window resets, or the collector goes offline.
+- A window that the provider reports without its usage is missing, and makes the dot
+  yellow (**Incomplete**). A window that the provider does not report at all is taken as
+  not part of your plan, because nothing tells the two apart.
+- A quota window that has reset loses its value until a new reading arrives, for
+  every source. When all windows have reset, the dot is red. An alert for such a
+  window is listed as last known and no longer highlights the card.
+- Problems that need you, such as a rejected credential or a changed account, also
+  stay visible on the card.
+
+An open page re-reads stored usage every minute while it is visible, and ages what it
+shows in between: a window, its alert, and the dot change at the moment it resets. This
+never contacts a provider. On **Usage**, quota windows follow the same readings; the
+other figures keep the state they had when the range was loaded.
+
+## Health states
+
+The API and **Settings** describe the connection with a health state, derived from
+collection attempts and the age of the last success.
 
 | State | Meaning | Display behavior |
 | --- | --- | --- |
-| Healthy | Latest refresh succeeded. | Current data is shown. |
-| Stale | Latest refresh failed, but a recent last-known-good snapshot exists. | The saved value remains visible and is marked stale. |
+| Healthy | The latest refresh succeeded recently. | Current data is shown. |
+| Stale | The latest refresh failed, or no refresh has succeeded in the expected time. | The saved value remains visible and is marked stale. |
 | Error | The provider cannot be queried and no sufficiently recent usable value exists. | Error guidance is shown; no zero is invented. |
 | Never connected | No refresh has ever succeeded. | Setup/retry guidance is shown. |
 
-Staleness follows the connection's polling interval: approximately two missed
-expected refreshes, rather than one universal duration. A failed refresh does
+Staleness follows the configured polling interval: approximately two missed
+expected refreshes, and at least five minutes, rather than one universal duration. It also applies when
+nothing failed, for example while polling is off. A failed refresh does
 not create a zero analytics observation or erase successful history.
 
 Claude Code is push-fed, so nothing is polled and nothing can fail to refresh.

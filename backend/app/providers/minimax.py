@@ -180,6 +180,9 @@ class MiniMaxAdapter(ProviderAdapter):
             remaining = primary[f"{prefix}_remaining_percent"]
             used = primary[f"{prefix}_used_percent"]
             reset = primary[f"{prefix}_reset_at"]
+            if used is None and primary[f"{prefix}_status"] not in (None, 3):
+                # Status 3 means "does not apply"; any other window should have a value.
+                metrics.append(Metric(f"{prefix}_used_percent", None, "%", 100))
             if used is not None:
                 metrics.append(Metric(f"{prefix}_used_percent", used, "%", 100))
                 summary_parts.append(f"{used:g}% {title}")

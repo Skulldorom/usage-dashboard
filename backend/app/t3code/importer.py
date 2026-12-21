@@ -20,7 +20,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ProviderConfig, T3Binding, T3Connection, UsageSnapshot
 from app.providers.base import Metric
-from app.t3code.client import CREDENTIAL_LOGIN, ERROR_MESSAGES, MAX_WINDOWS, T3Account, T3Window
+from app.t3code.client import (
+    CREDENTIAL_LOGIN,
+    ERROR_MESSAGES,
+    MAX_WINDOWS,
+    PERMANENT_ERRORS,
+    T3Account,
+    T3Window,
+)
 
 SOURCE = "t3_code"
 DIRECT = "direct"
@@ -518,6 +525,7 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
             "resets_at": _iso(window["resets_at"]),
             "observed_at": _iso(window["observed_at"]),
             "last_changed_at": _iso(window["changed_at"]),
+            "fresh_until": _iso(window["observed_at"] + stale_after.total_seconds()),
         }
     statuses = {window["status"] for window in windows.values()}
     problem = binding.problem if binding else None
@@ -560,6 +568,10 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
         "state": state,
         "message": message,
         "problem": problem,
+        # Waiting does not fix these; the admin has to change something.
+        "needs_action": state in {"disconnected", "account_changed", "unconfirmed"}
+        or (state == "offline" and connection.latest_error in PERMANENT_ERRORS)
+        or (state == "unavailable" and problem == "needs_usage_access"),
         "connection_name": connection.name if connection else None,
         "windows": windows,
         # When T3 last updated its reading, and when the dashboard copied it.
@@ -576,6 +588,12 @@ def health_for_view(view: dict, connection: T3Connection | None = None, now: dat
     if view["problem"] and all(window["status"] == EXPIRED for window in view["windows"].values()):
         status = "error"  # nothing left to fall back on
     observed = datetime.fromisoformat(view["observed_at"]) if view["observed_at"] else None
+    deadlines = [
+        datetime.fromisoformat(value)
+        for window in view["windows"].values()
+        for value in (window["fresh_until"], window["resets_at"])
+        if value
+    ]
     return {
         "status": status,
         "last_attempt_at": as_utc(connection.last_attempt_at) if connection else None,
@@ -587,6 +605,8 @@ def health_for_view(view: dict, connection: T3Connection | None = None, now: dat
         "latest_error_details": None,
         "age_seconds": max((now - observed).total_seconds(), 0.0) if observed else None,
         "is_stale": status == "stale",
+        "fresh_until": min(deadlines) if status == "healthy" and deadlines else None,
+        "is_partial": False,
     }
 
 

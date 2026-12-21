@@ -5,8 +5,9 @@ provider connection and shows its latest successful reading.
 
 ## Reading a provider card
 
-A card can contain a balance, usage total, one or more quota windows, a summary,
-and a last-refresh time. Providers expose different metrics, so cards are not
+A card can contain a balance, usage total, one or more quota windows, and a summary.
+The dot beside the name shows whether the reading is live; hover over it or tap it for
+the last update and other details. See [the status dot](./provider-health.md#the-status-dot). Providers expose different metrics, so cards are not
 expected to look identical.
 
 Quota-based providers show each independent window separately. For example,
@@ -27,8 +28,9 @@ Dashboard. The separate **API** switch controls polling and API/Homepage output.
 
 ## Warnings
 
-A warning means the latest provider state, health, or configured threshold needs
-attention. A failed refresh does not overwrite the last successful reading with
+A warning on a card means that a configured threshold was crossed or that a
+connection needs you to change something. Problems that may clear by themselves only
+change the status dot. A failed refresh does not overwrite the last successful reading with
 zero. See [Provider health & errors](./provider-health.md) to distinguish stale
 last-known-good data from a provider with no usable result.
 

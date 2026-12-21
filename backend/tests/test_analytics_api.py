@@ -1962,3 +1962,30 @@ async def test_openrouter_grouped_native_polls_are_idempotent_and_dimensioned(db
         )
     assert len(rows) == 5
     assert next(row.value for row in rows if row.profile == "ws-a") == 5
+
+
+@pytest.mark.asyncio
+async def test_overview_drops_a_polled_window_that_reset_since_the_reading(db_session):
+    config = await _create_config(db_session, provider="codex")
+    now = datetime.now(UTC)
+    point = {"unit": "%", "kind": "point", "observed_at": now - timedelta(minutes=30)}
+    await _seed_observations(
+        db_session,
+        config,
+        [
+            {"metric": "session_remaining_percent", "value": 1.0, "reset_at": now - timedelta(minutes=5), **point},
+            # Already past when it was reported, which proves nothing.
+            {"metric": "weekly_remaining_percent", "value": 55.0, "reset_at": now - timedelta(hours=2), **point},
+        ],
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        payload = (await client.get("/api/v1/analytics/overview", headers=ADMIN_AUTH)).json()
+    (provider,) = payload["providers"]
+    windows = {item["metric"]: item for item in provider["quota_windows"]}
+    assert (windows["session_remaining_percent"]["used_pct"], windows["session_remaining_percent"]["is_expired"]) == (
+        None,
+        True,
+    )
+    assert windows["weekly_remaining_percent"]["used_pct"] == 45.0
+    # The history itself is kept.
+    assert {series["metric"] for series in payload["comparison"]} == set(windows)

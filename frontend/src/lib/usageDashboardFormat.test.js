@@ -47,7 +47,6 @@ describe('quota window states', () => {
   })
   it('keeps missing quota unavailable and stale data stale', () => {
     expect(quotaStatus({ used_pct: null })).toBe('unavailable')
-    expect(quotaStatus({ used_pct: 20 }, 'stale')).toBe('stale')
     expect(quotaStatus({ used_pct: 20, is_stale: true })).toBe('stale')
   })
 })

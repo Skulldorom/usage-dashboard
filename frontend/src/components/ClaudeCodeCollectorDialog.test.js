@@ -81,7 +81,7 @@ function card({ metrics = [], collector = {}, health = { status: 'healthy', is_s
 }
 
 describe('Claude Code usage card', () => {
-  it('shows quota, reset, collector status and the commitment', () => {
+  it('shows quota, reset and the commitment', () => {
     const output = card({
       metrics: [
         { label: 'five_hour_used_percent', value: 23.5, unit: '%' },
@@ -93,7 +93,8 @@ describe('Claude Code usage card', () => {
     expect(output).toContain('23.5% used / 76.5% remaining')
     expect(output).toMatch(/Resets .* · in 2h/)
     expect(output).toContain('Weekly usage limit Unavailable')
-    expect(output).toContain('Quota changed recently')
+    // Collector details belong to the status dot.
+    expect(output).not.toContain('Collector last seen')
     expect(output).not.toContain('Healthy')
     expect(output).toContain('Subscription commitment: 100.00 USD / month')
     expect(output).not.toContain('0% used')

@@ -301,3 +301,23 @@ async def test_codex_adapter_refreshes_expiring_access_token_through_owner():
     assert updated_credentials.refresh_token == "new-refresh"
     assert updated_credentials.expires_at > datetime.now(UTC) + timedelta(minutes=50)
     assert [request.url.path for request in requests] == ["/oauth/token", "/backend-api/wham/usage"]
+
+
+def test_codex_parser_keeps_a_reported_window_without_usage_as_unknown():
+    usage = CodexAdapter.parse_usage(
+        {
+            "rate_limit": {
+                "primary_window": {"used_percent": 20, "reset_at": 1_800_000_000},
+                "secondary_window": {"limit_window_seconds": 604800},
+            }
+        }
+    )
+    metrics = {metric.label: metric.value for metric in usage.metrics}
+    assert metrics["session_remaining_percent"] == 80
+    assert metrics["weekly_remaining_percent"] is None
+    assert "weekly" not in usage.summary
+
+    absent = CodexAdapter.parse_usage(
+        {"rate_limit": {"primary_window": {"used_percent": 20}, "secondary_window": None}}
+    )
+    assert "weekly_remaining_percent" not in {metric.label for metric in absent.metrics}
