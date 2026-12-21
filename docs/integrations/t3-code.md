@@ -165,7 +165,9 @@ Only current windows count as healthy. In all other states the provider card, th
 Homepage row, the analytics pages and the browser extension show that the value is
 not current. If no window with a value is left, the provider is unavailable.
 
-A missing window is never shown as 0%.
+A missing window is never shown as 0%. If a newer reading omits a window, its
+retained value is marked stale. Only current windows trigger threshold alerts.
+The dashboard labels crossed thresholds from retained values as last known.
 
 ::: info
 T3 Code puts one time on all windows of an account, even if only one was updated.

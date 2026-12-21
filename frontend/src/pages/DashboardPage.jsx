@@ -439,8 +439,30 @@ function OverallUsagePanel({ groups }) {
   );
 }
 
+function warningKey(message) {
+  return message?.trim().replace(/[.!?]+$/, "").replace(/\s+[-–—]\s+/g, " - ").replace(/\s+/g, " ").toLowerCase();
+}
+
+function includesWarningDetail(message, warning) {
+  const key = warningKey(message);
+  const base = warningKey(warning);
+  return Boolean(base && (key?.startsWith(`${base}: `) || key?.startsWith(`${base} - `)));
+}
+
+function withoutWarningPrefix(summary, warnings) {
+  if (!summary) return summary;
+  const parts = summary.split(/\s+[-–—]\s+/);
+  const keys = warnings.map(warningKey).filter(Boolean);
+  for (let end = parts.length; end > 0; end -= 1) {
+    if (keys.includes(warningKey(parts.slice(0, end).join(" - ")))) {
+      return parts.slice(end).join(" - ");
+    }
+  }
+  return summary;
+}
+
 export function UsageCard({ item, icon, disambiguate }) {
-  const { config, latest, last_good, health, alerts, alert_state } = item;
+  const { config, latest, last_good, health, alerts, alert_state, historical_alerts } = item;
   const healthState = healthMeta(health);
   const display = last_good || latest;
   const displayName = providerNameWithLabel(config.provider, config.label, { disambiguate });
@@ -472,12 +494,12 @@ export function UsageCard({ item, icon, disambiguate }) {
     : t3View?.message || healthText(health);
   const healthSeverity = [chip.color, healthState.severity].includes("error") ||
     (latest?.error && !health?.is_stale) ? "error" : "warning";
-  let summary = display?.summary;
-  if (showHealthWarning && summary === healthMessage) {
-    summary = "";
-  } else if (showHealthWarning && summary?.startsWith(`${healthMessage} - `)) {
-    summary = summary.slice(healthMessage.length + 3);
-  }
+  const summary = showHealthWarning
+    ? withoutWarningPrefix(display?.summary, [healthMessage, healthError])
+    : display?.summary;
+  const detailedWarning = includesWarningDetail(healthError, healthMessage);
+  const separateError = healthError && warningKey(healthError) !== warningKey(healthMessage) &&
+    !includesWarningDetail(healthMessage, healthError) && !detailedWarning;
   const commitment = isClaudeCode ? subscriptionCommitment(config) : null;
   const codexSections = isCodex
     ? withT3Windows(codexLimitSections(metrics), t3View)
@@ -546,8 +568,8 @@ export function UsageCard({ item, icon, disambiguate }) {
         </Stack>
         {showHealthWarning ? (
           <Alert severity={healthSeverity} sx={{ mt: 1.5 }}>
-            {healthMessage}
-            {healthError && healthError !== healthMessage && (
+            {detailedWarning ? healthError : healthMessage}
+            {separateError && (
               <Typography variant="body2">{healthError}</Typography>
             )}
           </Alert>
@@ -577,6 +599,11 @@ export function UsageCard({ item, icon, disambiguate }) {
             {alertMessage(alerts, alert_state)}
           </Alert>
         )}
+        {historical_alerts?.map((alert, index) => (
+          <Typography key={index} variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+            Last known · {alertMessage([alert], alert.alert_state)}
+          </Typography>
+        ))}
         <Stack>
           {firecrawlComposite ? (
             <Box className="metric-row">

@@ -355,6 +355,7 @@ class DashboardConfigUsage(BaseModel):
     last_good: UsageSnapshotRead | None = None
     health: ProviderHealth | None = None
     alerts: list[AlertStateRead] = Field(default_factory=list)
+    historical_alerts: list[AlertStateRead] = Field(default_factory=list)
     alert_state: str = "normal"
 
 

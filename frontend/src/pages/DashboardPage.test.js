@@ -80,3 +80,28 @@ it("keeps a dashboard-wide warning when usage cannot be loaded", async () => {
   expect(alert?.textContent).toBe("Backend unavailable");
   expect(alert.closest(".provider-card")).toBeNull();
 });
+
+it("deduplicates formatted warning text and keeps quota and error details", async () => {
+  const item = provider(1, "codex", "stale", "T3 Code could not connect", {
+    source: "t3_code",
+    raw: { t3_code: { message: "T3 Code could not connect." } },
+  });
+  item.latest.summary = "T3 CODE  could not connect! — Previous quota";
+  item.historical_alerts = [{ metric: "session_remaining_percent", value: 10, unit: "%", alert_state: "critical" }];
+  const other = provider(2, "codex", "stale", "T3 Code could not connect", {
+    source: "t3_code",
+    raw: { t3_code: { message: "T3 Code could not connect." } },
+  });
+  other.health.latest_error_details = { message: "T3 Code could not connect: timed out after 10 seconds." };
+  vi.spyOn(api, "usage").mockResolvedValue([item, other]);
+  await act(async () => root.render(createElement(DashboardPage)));
+
+  const [first, second] = container.querySelectorAll(".provider-card");
+  expect(first.textContent.match(/t3 code\s+could not connect/gi)).toHaveLength(1);
+  expect(first.textContent).toContain("Previous quota");
+  expect(first.textContent).toContain("Last known · Threshold critical");
+  expect(first.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect(first.classList.contains("provider-alert-critical")).toBe(false);
+  expect(second.textContent).toContain("T3 Code could not connect: timed out after 10 seconds.");
+  expect(second.textContent.match(/T3 Code could not connect/g)).toHaveLength(1);
+});
