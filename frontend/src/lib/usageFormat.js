@@ -285,7 +285,11 @@ export function overallUsageGroups(items) {
       ;(snapshot?.metrics || []).forEach((metric) => {
         if (typeof metric.value !== 'number') return
 
-        const label = formatMetricLabel(metric.label, provider)
+        const windowName = metric.label.replace(/_(remaining|used)_percent$/, '')
+        const window = item.config.source === 't3_code' ? snapshot.raw?.t3_code?.windows?.[windowName] : null
+        if (window?.status === 'expired' || (window?.resets_at && Date.parse(window.resets_at) <= Date.now())) return
+        const metricLabel = formatMetricLabel(metric.label, provider)
+        const label = window?.status === 'stale' ? `${metricLabel} (last known)` : metricLabel
         const percent = metricPercent(metric, provider)
         const value = formatMetricValue(metric, provider, percent)
         const entry = {

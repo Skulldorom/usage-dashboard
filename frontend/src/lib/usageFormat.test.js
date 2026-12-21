@@ -118,6 +118,21 @@ describe('firecrawlSummary', () => {
 
 
 describe('overallUsageGroups', () => {
+  it('labels retained T3 quota separately from current windows', () => {
+    const groups = overallUsageGroups([{
+      config: { id: 1, provider: 'codex', source: 't3_code', is_visible: true },
+      latest: {
+        raw: { t3_code: { windows: { session: { status: 'stale' }, weekly: { status: 'current' } } } },
+        metrics: [
+          { label: 'session_remaining_percent', value: 60, unit: '%', maximum: 100 },
+          { label: 'weekly_remaining_percent', value: 80, unit: '%', maximum: 100 },
+        ],
+      },
+    }])
+    expect(groups.percent.metrics.find((metric) => metric.numericValue === 60).label).toContain('(last known)')
+    expect(groups.percent.metrics.find((metric) => metric.numericValue === 80).label).not.toContain('(last known)')
+  })
+
   const items = [
     {
       config: { id: 1, provider: 'codex', label: 'main', is_visible: true },

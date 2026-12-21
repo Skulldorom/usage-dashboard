@@ -83,7 +83,9 @@ Provider configurations report `source`: `direct` or `t3_code`. For `t3_code`,
 is one of `healthy`, `partly stale`, `stale`, `expired`, `offline`, `paused`,
 `waiting`, `unavailable`, `import failed`, `account changed`, `account unconfirmed`, or `disconnected`, and `raw.t3_code` holds
 `observed_at` (from T3 Code), `imported_at`, and each window's own `status`. A
-window that has reset has no metrics. Polling such a provider returns the same
+window that has reset has no metrics. Only current T3 Code windows contribute to
+`alerts` and `alert_state`. Crossed thresholds on retained, outdated values are
+listed in `historical_alerts`. Polling such a provider returns the same
 snapshot. The Claude Code ingest route answers `403` for it.
 
 ## Analytics

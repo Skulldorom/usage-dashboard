@@ -1777,6 +1777,13 @@ async def usage(session: AsyncSession = Depends(get_session)):
         alerts = (
             build_alerts(alert_source.metrics if alert_source else [], config.alert_thresholds) if alert_source else []
         )
+        historical_alerts = []
+        if config.source == t3_importer.SOURCE and alert_source is not None:
+            current = t3_importer.current_window_metrics(alert_source.raw["t3_code"])
+            historical_alerts = [
+                alert for alert in alerts if alert["metric"] not in current and alert["alert_state"] != "normal"
+            ]
+            alerts = [alert for alert in alerts if alert["metric"] in current]
         payload.append(
             {
                 "config": _config_read(config),
@@ -1785,6 +1792,7 @@ async def usage(session: AsyncSession = Depends(get_session)):
                 "health": health,
                 "alerts": [AlertStateRead(**alert) for alert in alerts],
                 "alert_state": provider_alert_state(alerts),
+                "historical_alerts": historical_alerts,
             }
         )
     return payload

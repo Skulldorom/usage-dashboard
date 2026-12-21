@@ -465,6 +465,7 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
     stale_after = timedelta(minutes=connection.stale_after_minutes if connection else 15)
     stored = dict(binding.windows or {}) if binding else {}
     titles = SUPPORTED_DRIVERS[binding.driver].titles if binding else {}
+    observed_at = as_utc(binding.observed_at) if binding else None
     windows = {}
     for name in titles:
         window = stored.get(name)
@@ -472,7 +473,9 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
             continue
         if window["resets_at"] is not None and window["resets_at"] <= now.timestamp():
             status = EXPIRED
-        elif now.timestamp() - window["observed_at"] > stale_after.total_seconds():
+        elif now.timestamp() - window["observed_at"] > stale_after.total_seconds() or (
+            observed_at is not None and observed_at.timestamp() - window["observed_at"] > 0.001
+        ):
             status = STALE
         else:
             status = CURRENT
@@ -567,6 +570,11 @@ async def _load_view(
 async def current_metrics(session: AsyncSession, config: ProviderConfig, now: datetime) -> set[str]:
     """Quota metrics whose last reading may be presented as the present value."""
     _, _, view = await _load_view(session, config.id, now)
+    return current_window_metrics(view)
+
+
+def current_window_metrics(view: dict) -> set[str]:
+    """Metric labels for current windows in an already-derived view."""
     if view["state"] not in {CURRENT, "partly_stale"}:
         return set()
     return {

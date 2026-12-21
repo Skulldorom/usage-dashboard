@@ -239,6 +239,51 @@ async def test_alerts_use_imported_values(api, t3):
     assert (await usage(api, config["id"]))["alert_state"] == "warning"
 
 
+@pytest.mark.asyncio
+async def test_alerts_distinguish_current_and_last_known_windows(api, t3, db):
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    rules = [
+        {"metric": "session_remaining_percent", "direction": "decreasing", "critical": 65},
+        {"metric": "weekly_remaining_percent", "direction": "decreasing", "warning": 85},
+    ]
+    response = await api.patch(f"/api/v1/configs/{config['id']}", json={"alert_thresholds": rules})
+    assert response.status_code == 200, response.text
+    assert (await usage(api, config["id"]))["alert_state"] == "critical"
+
+    await push(
+        api,
+        t3,
+        connection,
+        [provider(checked=now() + timedelta(seconds=1), windows=[window("secondary", "weekly", 25)])],
+    )
+    row = await usage(api, config["id"])
+    assert row["alert_state"] == "warning"
+    assert [alert["metric"] for alert in row["alerts"]] == ["weekly_remaining_percent"]
+    assert [(alert["metric"], alert["value"]) for alert in row["historical_alerts"]] == [
+        ("session_remaining_percent", 60)
+    ]
+    assert metrics(row)["session_remaining_percent"] == 60
+    assert (await api.get("/api/v1/homepage")).json()["list"][0]["value"] == "Session 60% (stale) • Weekly 75%"
+    async with db() as session:
+        _, token = await create_api_token_record("extension", ["usage:read"], None, session)
+    scoped = await api.get("/api/v1/usage", headers={"Authorization": f"Bearer {token}"})
+    assert scoped.status_code == 200
+    assert scoped.json()[0]["alerts"] == row["alerts"]
+
+    await backdate(db, config["id"], minutes=20)
+    row = await usage(api, config["id"])
+    assert row["alert_state"] == "normal" and not row["alerts"]
+    assert len(row["historical_alerts"]) == 2
+
+    await push(api, t3, connection, [codex(checked=now() + timedelta(seconds=2))])
+    assert (await usage(api, config["id"]))["alert_state"] == "critical"
+    await push(api, t3, connection, [provider()])
+    row = await usage(api, config["id"])
+    assert row["alert_state"] == "normal" and not row["alerts"]
+    assert len(row["historical_alerts"]) == 2
+
+
 @pytest.mark.parametrize(
     ("driver", "windows", "expected"),
     [
