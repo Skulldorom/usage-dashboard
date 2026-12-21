@@ -48,12 +48,17 @@ Send an empty `snapshots` list first to learn it. Errors
 are `401`, `403` (provider disabled), `413`, `422` (`invalid_payload` or
 `clock_skew`), and `429`.
 
+In `GET /usage`, `health.fresh_until` is when a `healthy` state ends unless newer data
+arrives. It is null in every other state. For directly polled providers it is two polling
+intervals, and at least five minutes, after the last success. Thresholds crossed by a value whose quota window has
+reset since the reading are listed in `historical_alerts`, not in `alerts`.
+
 For `claude_code`, `GET /usage` returns a snapshot derived at read time: its `id`
 is `0`, its `status` is one of `healthy`, `uncertain`, `partly stale`, `stale`,
 `expired`, `offline`, `disconnected`, `waiting`, or `invalid data`, and
 `raw.collector.windows` holds each window's own `status` (`recently_changed`,
-`last_known`, `stale`, `expired`, or `unavailable`), `last_changed_at`, and
-`conflict`. `healthy` means that the collector is online and no window is known to
+`last_known`, `stale`, `expired`, or `unavailable`), `last_changed_at`, `fresh_until`
+(when `recently_changed` ends), and `conflict`. `healthy` means that the collector is online and no window is known to
 be old, not that Anthropic confirmed the value. A window that is missing or has
 reset has no metrics.
 `POST /configs/{id}/poll` returns the same snapshot without contacting Anthropic.
@@ -82,7 +87,8 @@ Provider configurations report `source`: `direct` or `t3_code`. For `t3_code`,
 `GET /usage` returns a snapshot derived at read time: its `id` is `0`, its `status`
 is one of `healthy`, `partly stale`, `stale`, `expired`, `offline`, `paused`,
 `waiting`, `unavailable`, `import failed`, `account changed`, `account unconfirmed`, or `disconnected`, and `raw.t3_code` holds
-`observed_at` (from T3 Code), `imported_at`, and each window's own `status`. A
+`observed_at` (from T3 Code), `imported_at`, `needs_action` (waiting does not fix the
+problem), and each window's own `status` and `fresh_until`. A
 window that has reset has no metrics. Only current T3 Code windows contribute to
 `alerts` and `alert_state`. Crossed thresholds on retained, outdated values are
 listed in `historical_alerts`. Polling such a provider returns the same

@@ -2199,3 +2199,76 @@ async def test_codex_browser_manual_retry_after_automatic_exchange_failure(db_se
         assert manual.json()["status"] == "completed"
         assert manual.json()["config"]["label"] == "retry"
         assert calls == 2
+
+
+async def _health_fixture(db_session, *, age: timedelta, metrics: list[dict], thresholds: list[dict] | None = None):
+    async with db_session() as session:
+        config = ProviderConfig(
+            provider="codex", label="main", encrypted_api_key="encrypted", alert_thresholds=thresholds or []
+        )
+        session.add(config)
+        await session.flush()
+        session.add(
+            UsageSnapshot(
+                provider_config_id=config.id,
+                provider="codex",
+                status="healthy",
+                summary="ok",
+                metrics=metrics,
+                raw={},
+                checked_at=datetime.now(UTC) - age,
+            )
+        )
+        await session.commit()
+    auth = {"Authorization": "Bearer test-admin-session-token-123"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=auth) as client:
+        (row,) = (await client.get("/api/v1/usage")).json()
+        return row, (await client.get("/api/v1/homepage")).json()
+
+
+@pytest.mark.asyncio
+async def test_old_successful_collection_does_not_stay_healthy(db_session):
+    metrics = [{"label": "weekly_remaining_percent", "value": 42, "unit": "%"}]
+    age = timedelta(minutes=2 * settings.auto_poll_interval_minutes + 1)
+    row, page = await _health_fixture(db_session, age=age, metrics=metrics)
+    assert (row["health"]["status"], row["health"]["is_stale"], row["health"]["fresh_until"]) == ("stale", True, None)
+    # The reading itself is kept.
+    assert row["last_good"]["metrics"][0]["value"] == 42
+    assert (page["healthy_providers"], page["degraded_providers"], page["list"][0]["status"]) == (0, 1, "stale")
+
+    # Pausing it is a choice, not a fault.
+    async with db_session() as session:
+        (await session.execute(select(ProviderConfig))).scalar_one().is_enabled = False
+        await session.commit()
+    auth = {"Authorization": "Bearer test-admin-session-token-123"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=auth) as client:
+        assert (await client.get("/api/v1/homepage")).json()["healthy_providers"] == 1
+
+
+@pytest.mark.asyncio
+async def test_recent_collection_reports_its_deadline(db_session):
+    row, page = await _health_fixture(db_session, age=timedelta(minutes=1), metrics=[])
+    assert row["health"]["status"] == "healthy"
+    left = datetime.fromisoformat(row["health"]["fresh_until"]) - datetime.now(UTC)
+    assert timedelta(0) < left < timedelta(minutes=2 * settings.auto_poll_interval_minutes)
+    assert page["healthy_providers"] == 1
+
+
+@pytest.mark.asyncio
+async def test_alert_of_a_reset_direct_window_becomes_historical(db_session):
+    now = datetime.now(UTC)
+    rule = {"direction": "decreasing", "critical": 10}
+    row, _ = await _health_fixture(
+        db_session,
+        age=timedelta(minutes=10),
+        metrics=[
+            {"label": "session_remaining_percent", "value": 0, "unit": "%"},
+            {"label": "session_reset_at", "value": (now - timedelta(minutes=5)).isoformat()},
+            {"label": "weekly_remaining_percent", "value": 5, "unit": "%"},
+            {"label": "weekly_reset_at", "value": (now + timedelta(days=1)).isoformat()},
+        ],
+        thresholds=[{"metric": f"{name}_remaining_percent", **rule} for name in ("session", "weekly")],
+    )
+    assert row["alert_state"] == "critical" and row["health"]["status"] == "healthy"
+    assert [alert["metric"] for alert in row["alerts"]] == ["weekly_remaining_percent"]
+    assert [alert["metric"] for alert in row["historical_alerts"]] == ["session_remaining_percent"]

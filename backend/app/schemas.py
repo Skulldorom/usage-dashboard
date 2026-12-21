@@ -347,6 +347,8 @@ class ProviderHealth(BaseModel):
     latest_error_details: dict | None = None
     age_seconds: float | None = None
     is_stale: bool = False
+    # When ``healthy`` ends unless newer data arrives; null in other states.
+    fresh_until: datetime | None = None
 
 
 class DashboardConfigUsage(BaseModel):

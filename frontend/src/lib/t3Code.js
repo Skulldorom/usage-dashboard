@@ -1,5 +1,5 @@
 // Pure helpers for T3 Code connections and the provider cards fed by them.
-import { formatDateTime, formatRelativeReset } from './usageFormat.js'
+import { formatDateTime, formatRelativeReset, t3WindowStatus } from './usageFormat.js'
 
 export const T3_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html'
 export function t3SessionCommands(baseDir) {
@@ -136,12 +136,13 @@ export function withT3Windows(sections, view, now = Date.now()) {
   const titles = { session: '5 hour usage limit', five_hour: '5-hour Usage', weekly: 'Weekly usage limit', monthly: 'Monthly usage limit', credit_limit: 'Monthly credit limit' }
   const byKey = new Map(sections.map((section) => [section.key, section]))
   return Object.entries(view.windows || {}).map(([key, window]) => {
-    const expired = window.status === 'expired' || (window.resets_at && new Date(window.resets_at).getTime() <= now)
+    const status = t3WindowStatus(window, now)
+    const expired = status === 'expired'
     const section = byKey.get(key)
     if (expired || !section) {
-      return { key, title: section?.title || titles[key] || key, remaining: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, note: NOTES.expired }
+      return { key, status: 'expired', title: section?.title || titles[key] || key, remaining: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, note: NOTES.expired }
     }
-    return { ...section, relativeLabel: formatRelativeReset(window.resets_at, now), note: NOTES[window.status] || null }
+    return { ...section, status, observedAt: window.observed_at, relativeLabel: formatRelativeReset(window.resets_at, now), note: NOTES[status] || null }
   })
 }
 

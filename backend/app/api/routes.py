@@ -35,7 +35,7 @@ from app.core.config import settings
 from app.core.crypto import CryptoError, CryptoService
 from app.core.thresholds import build_alerts, provider_alert_state
 from app.database import engine, get_session
-from app.health import default_max_stale_age, derive_health
+from app.health import default_max_stale_age, derive_health, reset_window_metrics
 from app.models import (
     ApiToken,
     ClaudeCodeCollector,
@@ -1777,13 +1777,19 @@ async def usage(session: AsyncSession = Depends(get_session)):
         alerts = (
             build_alerts(alert_source.metrics if alert_source else [], config.alert_thresholds) if alert_source else []
         )
-        historical_alerts = []
-        if config.source == t3_importer.SOURCE and alert_source is not None:
-            current = t3_importer.current_window_metrics(alert_source.raw["t3_code"])
-            historical_alerts = [
-                alert for alert in alerts if alert["metric"] not in current and alert["alert_state"] != "normal"
-            ]
-            alerts = [alert for alert in alerts if alert["metric"] in current]
+        # A threshold crossed by a value that no longer describes its window is
+        # listed as history, not raised as a current alert.
+        outdated: set[str] = set()
+        if alert_source is not None:
+            if config.source == t3_importer.SOURCE:
+                current = t3_importer.current_window_metrics(alert_source.raw["t3_code"])
+                outdated = {alert["metric"] for alert in alerts} - current
+            else:
+                outdated = reset_window_metrics(alert_source.metrics, alert_source.checked_at, datetime.now(UTC))
+        historical_alerts = [
+            alert for alert in alerts if alert["metric"] in outdated and alert["alert_state"] != "normal"
+        ]
+        alerts = [alert for alert in alerts if alert["metric"] not in outdated]
         payload.append(
             {
                 "config": _config_read(config),
@@ -1811,8 +1817,11 @@ async def homepage(session: AsyncSession = Depends(get_session)):
         if latest is None:
             degraded += 1
             continue
-        healthy += 1 if latest.status == "healthy" else 0
-        degraded += 0 if latest.status == "healthy" else 1
+        # An old successful snapshot keeps its status, so its health decides too.
+        # A paused provider ages on purpose, which is not a fault to count.
+        is_healthy = latest.status == "healthy" and (not cfg.is_enabled or row["health"]["status"] == "healthy")
+        healthy += is_healthy
+        degraded += not is_healthy
         # SQLite returns stored times without a zone; derived snapshots have one.
         checked_at = t3_importer.as_utc(latest.checked_at)
         latest_check = max(latest_check or checked_at, checked_at)

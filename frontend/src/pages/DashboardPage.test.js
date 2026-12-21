@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api.js";
 import DashboardPage from "./DashboardPage.jsx";
 
@@ -26,50 +26,59 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function provider(id, providerId, status, message, { source, raw, error } = {}) {
+const HOUR = 3_600_000;
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+
+function healthy() {
+  return { status: "healthy", last_success_at: ago(60_000), last_attempt_at: ago(60_000), fresh_until: ago(-HOUR) };
+}
+
+function provider(id, providerId, { health = healthy(), metrics = [{ label: "balance", value: 5 }], source = "direct", raw = {}, error = null, summary = null, ...rest } = {}) {
   return {
-    config: { id, provider: providerId, label: "", source, is_visible: true },
-    health: { status, is_stale: status === "stale", latest_error: message },
-    latest: { metrics: [], raw, error, summary: raw ? `${message} - Previous quota` : null },
+    config: { id, provider: providerId, label: "", source, is_visible: true, is_enabled: true },
+    health,
+    latest: { status: "healthy", metrics, raw, error, summary, checked_at: ago(60_000) },
+    ...rest,
   };
 }
 
-it("shows one health warning on each affected card and leaves healthy cards alone", async () => {
+const failing = (status, message, details) => ({
+  status, last_success_at: ago(HOUR), last_attempt_at: ago(1000), last_failure_at: ago(1000),
+  latest_error: message, latest_error_details: details ? { message, ...details } : null,
+});
+
+const render = () => act(async () => root.render(createElement(DashboardPage)));
+const cards = () => [...container.querySelectorAll(".provider-card")];
+const level = (card) => card.querySelector(".health-dot").className.split("health-dot-")[1];
+
+it("gives every card one dot and only shows warnings that need the user", async () => {
   vi.spyOn(api, "usage").mockResolvedValue([
-    provider(1, "deepseek", "stale", "Provider request timed out"),
-    provider(2, "codex", "stale", "T3 Code is not connected", {
-      source: "t3_code", raw: { t3_code: { message: "T3 Code is not connected" } },
-    }),
-    provider(3, "claude_code", "error", "Collector credential revoked", {
+    provider(1, "deepseek", { health: failing("stale", "Provider request timed out", { category: "timeout" }) }),
+    provider(2, "claude_code", {
+      metrics: [],
+      health: { status: "error", latest_error: "Collector credential revoked" },
       raw: { collector: { state: "disconnected", message: "Collector credential revoked" } },
     }),
-    provider(4, "openrouter", "healthy"),
-    provider(5, "openai", "never_connected"),
-    provider(6, "anthropic", "error", null, { error: "Authentication failed" }),
+    provider(3, "openrouter"),
+    provider(4, "openai", { health: { status: "never_connected" }, metrics: [] }),
+    provider(5, "anthropic", { health: failing("error", "HTTP 401", { category: "authentication" }), metrics: [], error: "HTTP 401" }),
+    provider(6, "firecrawl", { health: failing("error", "Could not resolve host", { category: "network" }), metrics: [] }),
   ]);
-  await act(async () => root.render(createElement(DashboardPage)));
+  await render();
 
-  const cards = [...container.querySelectorAll(".provider-card")];
-  const messages = [
-    "Provider request timed out",
-    "T3 Code is not connected",
-    "Collector credential revoked",
-    null,
-    "No successful connection yet",
-    "Authentication failed",
-  ];
-  expect(cards).toHaveLength(messages.length);
-  for (const [index, message] of messages.entries()) {
-    const alerts = cards[index].querySelectorAll('[role="alert"]');
-    expect(alerts).toHaveLength(message ? 1 : 0);
-    if (message) {
-      expect(alerts[0].textContent).toContain(message);
-      expect(cards[index].textContent.split(message)).toHaveLength(2);
-    }
+  expect(cards().map(level)).toEqual(["degraded", "unavailable", "live", "unavailable", "unavailable", "unavailable"]);
+  for (const card of cards()) {
+    expect(card.querySelectorAll(".health-indicator")).toHaveLength(1);
+    expect(card.querySelector(".provider-title .health-indicator")).not.toBeNull();
+    expect(card.querySelector(".provider-status, .health-line")).toBeNull();
   }
-  expect(cards[1].textContent).toContain("Previous quota");
-  expect(container.querySelectorAll('[role="alert"]')).toHaveLength(5);
-  expect(container.textContent).not.toContain("need attention");
+  expect(cards().map((card) => card.querySelector('[role="alert"]')?.textContent ?? null)).toEqual([
+    null, "Collector credential revoked", null, null, "Authentication rejected - reconnect provider.", null,
+  ]);
+  expect(cards()[0].textContent).not.toContain("timed out");
+  expect(cards()[1].textContent.split("Collector credential revoked")).toHaveLength(2);
+  expect(cards()[3].textContent).toContain("Poll the provider");
+  expect(cards()[5].textContent.split("Could not resolve host")).toHaveLength(2);
 });
 
 it("keeps a dashboard-wide warning when usage cannot be loaded", async () => {
@@ -81,27 +90,116 @@ it("keeps a dashboard-wide warning when usage cannot be loaded", async () => {
   expect(alert.closest(".provider-card")).toBeNull();
 });
 
-it("deduplicates formatted warning text and keeps quota and error details", async () => {
-  const item = provider(1, "codex", "stale", "T3 Code could not connect", {
+it("keeps usage alerts independent of the dot and repeats no status message", async () => {
+  const exhausted = provider(1, "openrouter");
+  exhausted.alerts = [{ metric: "usage", value: 100, unit: "%", alert_state: "exhausted" }];
+  exhausted.alert_state = "exhausted";
+  const offline = provider(2, "codex", {
     source: "t3_code",
-    raw: { t3_code: { message: "T3 Code could not connect." } },
+    health: { status: "stale", latest_error: "T3 Code could not connect" },
+    metrics: [{ label: "session_remaining_percent", value: 10, unit: "%" }],
+    raw: { t3_code: { state: "offline", message: "T3 Code could not connect.", windows: { session: { status: "stale", resets_at: ago(-HOUR) } } } },
+    summary: "T3 CODE  could not connect! — Previous quota",
+    historical_alerts: [{ metric: "session_remaining_percent", value: 10, unit: "%", alert_state: "critical" }],
   });
-  item.latest.summary = "T3 CODE  could not connect! — Previous quota";
-  item.historical_alerts = [{ metric: "session_remaining_percent", value: 10, unit: "%", alert_state: "critical" }];
-  const other = provider(2, "codex", "stale", "T3 Code could not connect", {
-    source: "t3_code",
-    raw: { t3_code: { message: "T3 Code could not connect." } },
-  });
-  other.health.latest_error_details = { message: "T3 Code could not connect: timed out after 10 seconds." };
-  vi.spyOn(api, "usage").mockResolvedValue([item, other]);
-  await act(async () => root.render(createElement(DashboardPage)));
+  vi.spyOn(api, "usage").mockResolvedValue([exhausted, offline]);
+  await render();
 
-  const [first, second] = container.querySelectorAll(".provider-card");
-  expect(first.textContent.match(/t3 code\s+could not connect/gi)).toHaveLength(1);
-  expect(first.textContent).toContain("Previous quota");
-  expect(first.textContent).toContain("Last known · Threshold critical");
-  expect(first.querySelectorAll('[role="alert"]')).toHaveLength(1);
-  expect(first.classList.contains("provider-alert-critical")).toBe(false);
-  expect(second.textContent).toContain("T3 Code could not connect: timed out after 10 seconds.");
-  expect(second.textContent.match(/T3 Code could not connect/g)).toHaveLength(1);
+  const [first, second] = cards();
+  expect(level(first)).toBe("live");
+  expect(first.querySelector('[role="alert"]').textContent).toContain("Threshold exhausted");
+  expect(level(second)).toBe("degraded");
+  expect(second.querySelector('[role="alert"]')).toBeNull();
+  expect(second.textContent).not.toMatch(/could not connect/i);
+  expect(second.textContent).toContain("Previous quota");
+  expect(second.textContent).toContain("Via T3 Code");
+  expect(second.textContent).toContain("Last known · Threshold critical");
+  expect(second.classList.contains("provider-alert-critical")).toBe(false);
+});
+
+it("replaces the value of a direct window that reset", async () => {
+  vi.spyOn(api, "usage").mockResolvedValue([provider(1, "codex", {
+    summary: "Plus - 40% session left",
+    metrics: [
+      { label: "session_remaining_percent", value: 40, unit: "%" },
+      { label: "session_reset_at", value: ago(1000) },
+      { label: "weekly_remaining_percent", value: 70, unit: "%" },
+      { label: "weekly_reset_at", value: ago(-HOUR) },
+    ],
+  })]);
+  await render();
+  expect(level(cards()[0])).toBe("degraded");
+  expect(cards()[0].textContent).toContain("70% remaining");
+  expect(container.textContent).not.toMatch(/40%/);
+});
+
+describe("while the page stays open", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const advance = (ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  it("ages without the server, then recovers without polling a provider", async () => {
+    const usage = vi.spyOn(api, "usage").mockResolvedValueOnce([
+      provider(1, "openrouter", { health: { ...healthy(), fresh_until: ago(-90_000) } }),
+    ]).mockRejectedValue(new Error("offline"));
+    const poll = vi.spyOn(api, "pollAll");
+    await render();
+    expect(level(cards()[0])).toBe("live");
+    await advance(120_000);
+    expect(level(cards()[0])).toBe("degraded");
+    expect(container.textContent).not.toContain("offline");
+
+    usage.mockResolvedValue([provider(1, "openrouter")]);
+    await advance(60_000);
+    expect(level(cards()[0])).toBe("live");
+    expect(poll).not.toHaveBeenCalled();
+    expect(usage).toHaveBeenCalledTimes(4);
+  });
+
+  it("never overlaps reads and lets a manual load win", async () => {
+    const usage = vi.spyOn(api, "usage").mockResolvedValueOnce([provider(1, "openrouter")]);
+    await render();
+    let finish;
+    usage.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await advance(180_000);
+    expect(usage).toHaveBeenCalledTimes(2);
+
+    vi.spyOn(api, "pollAll").mockResolvedValue([]);
+    usage.mockResolvedValue([provider(1, "openrouter")]);
+    await act(async () => container.querySelector(".page-heading button").click());
+    await act(async () => finish([provider(1, "openrouter", { metrics: [] })]));
+    expect(level(cards()[0])).toBe("live");
+  });
+
+  it("pauses while hidden, catches up when shown, and stops when closed", async () => {
+    const usage = vi.spyOn(api, "usage").mockResolvedValue([provider(1, "openrouter")]);
+    await render();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await advance(300_000);
+    expect(usage).toHaveBeenCalledTimes(1);
+    visibility.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(usage).toHaveBeenCalledTimes(2);
+    await act(async () => root.render(null));
+    await advance(300_000);
+    expect(usage).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears a failed load only once everything loads, but keeps a failed poll", async () => {
+    const usage = vi.spyOn(api, "usage").mockRejectedValueOnce(new Error("Backend unavailable")).mockResolvedValue([provider(1, "openrouter")]);
+    await render();
+    expect(container.textContent).toContain("Backend unavailable");
+    api.homepage.mockRejectedValueOnce(new Error("Homepage unavailable"));
+    await advance(60_000);
+    expect(level(cards()[0])).toBe("live");
+    expect(container.textContent).toContain("Homepage unavailable");
+    await advance(60_000);
+    expect(container.textContent).not.toContain("unavailable");
+    expect(usage).toHaveBeenCalledTimes(5);
+
+    vi.spyOn(api, "pollAll").mockRejectedValue(new Error("Poll refused"));
+    await act(async () => container.querySelector(".page-heading button").click());
+    await advance(60_000);
+    expect(container.textContent).toContain("Poll refused");
+  });
 });

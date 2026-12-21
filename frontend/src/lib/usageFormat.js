@@ -252,7 +252,36 @@ export function minimaxLimitSections(metrics) {
 }
 
 
-function displaySnapshot(item) {
+// Quota windows (by metric prefix) that reset after the reading was taken. Such
+// a reading says nothing about the window that followed. A reset time already
+// past when it was reported proves nothing, so it is ignored.
+export function resetWindowPrefixes(metrics, observedAt, now = Date.now()) {
+  const observed = observedAt ? Date.parse(observedAt) : NaN
+  return (metrics || []).filter(({ label, value }) => {
+    if (!label?.endsWith('_reset_at') || typeof value !== 'string') return false
+    const resetAt = Date.parse(value)
+    return resetAt <= now && !(observed >= resetAt)
+  }).map(({ label }) => label.slice(0, -'reset_at'.length))
+}
+
+// The same labels as ``reset_window_metrics`` in the backend, which decides
+// whether their alerts are current. A fixed limit outlives its window.
+const WINDOW_VALUE_SUFFIXES = ['remaining_percent', 'used_percent', 'remaining', 'usage']
+export const inResetWindow = (label, prefixes) => prefixes.some((prefix) => WINDOW_VALUE_SUFFIXES.some((suffix) => label === prefix + suffix))
+
+// A T3 Code window can reset or grow old while the page stays open.
+export function t3WindowStatus(window, now = Date.now()) {
+  if (window.status === 'expired' || (window.resets_at && Date.parse(window.resets_at) <= now)) return 'expired'
+  if (window.status === 'current' && window.fresh_until && Date.parse(window.fresh_until) <= now) return 'stale'
+  return window.status
+}
+
+// The health contract carries an explicit zone; SQLite snapshot times do not.
+export function readingTime(item) {
+  return item?.health?.last_success_at || displaySnapshot(item)?.checked_at || null
+}
+
+export function displaySnapshot(item) {
   return item?.last_good || item?.latest || null
 }
 
@@ -265,7 +294,7 @@ function metricTooltip({ providerLabel, metricLabel, value }) {
   return `${providerLabel} · ${metricLabel}: ${value}`
 }
 
-export function overallUsageGroups(items) {
+export function overallUsageGroups(items, now = Date.now()) {
   const percentMetrics = []
   const unitMetrics = []
 
@@ -281,15 +310,17 @@ export function overallUsageGroups(items) {
       const snapshot = displaySnapshot(item)
       const provider = item.config.provider
       const providerLabel = displayProviderLabel(item, providerCounts)
+      const resetPrefixes = resetWindowPrefixes(snapshot?.metrics, readingTime(item), now)
 
       ;(snapshot?.metrics || []).forEach((metric) => {
-        if (typeof metric.value !== 'number') return
+        if (typeof metric.value !== 'number' || inResetWindow(metric.label, resetPrefixes)) return
 
         const windowName = metric.label.replace(/_(remaining|used)_percent$/, '')
         const window = item.config.source === 't3_code' ? snapshot.raw?.t3_code?.windows?.[windowName] : null
-        if (window?.status === 'expired' || (window?.resets_at && Date.parse(window.resets_at) <= Date.now())) return
+        const windowStatus = window ? t3WindowStatus(window, now) : null
+        if (windowStatus === 'expired') return
         const metricLabel = formatMetricLabel(metric.label, provider)
-        const label = window?.status === 'stale' ? `${metricLabel} (last known)` : metricLabel
+        const label = windowStatus === 'stale' ? `${metricLabel} (last known)` : metricLabel
         const percent = metricPercent(metric, provider)
         const value = formatMetricValue(metric, provider, percent)
         const entry = {

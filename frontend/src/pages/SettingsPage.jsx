@@ -1590,6 +1590,8 @@ export default function SettingsPage() {
                     const health = healthByConfigId[config.id];
                     const errSummary = providerErrorSummary(health);
                     if (!health || health.status === "healthy") return null;
+                    // A paused provider ages on purpose; that is not a fault to retry.
+                    if (!config.is_enabled && health.status === "stale" && !health.latest_error) return null;
                     return (
                       <div className="config-health">
                         <Alert

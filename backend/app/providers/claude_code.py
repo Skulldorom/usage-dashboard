@@ -213,6 +213,7 @@ def _window_view(window: dict | None, now: datetime) -> dict[str, Any]:
             "resets_at": None,
             "last_used_percent": None,
             "last_changed_at": None,
+            "fresh_until": None,
             "conflict": None,
         }
     age = now.timestamp() - window["changed_at"]
@@ -230,6 +231,8 @@ def _window_view(window: dict | None, now: datetime) -> dict[str, Any]:
         "resets_at": _iso(_epoch(window["resets_at"])),
         "last_used_percent": window["used"],
         "last_changed_at": _iso(_epoch(window["changed_at"])),
+        # When "recently changed" ends unless the value moves again.
+        "fresh_until": _iso(_epoch(window["changed_at"]) + RECENT_FOR),
         "conflict": {"used_percent": conflict["used"], "reported_at": _iso(_epoch(conflict["reported_at"]))}
         if conflict
         else None,
@@ -322,6 +325,15 @@ def health_for_view(view: dict[str, Any], now: datetime | None = None) -> dict[s
     status = _STATE_STATUS[view["state"]][1]
     changed = datetime.fromisoformat(view["last_changed_at"]) if view["last_changed_at"] else None
     heartbeat = datetime.fromisoformat(view["last_heartbeat_at"]) if view["last_heartbeat_at"] else None
+    fresh_until = None
+    if status == "healthy":
+        # The collector going silent, or any window resetting or growing old.
+        deadlines = [heartbeat + COLLECTOR_OFFLINE_AFTER]
+        for window in view["windows"].values():
+            if window["status"] != UNAVAILABLE:
+                deadlines.append(datetime.fromisoformat(window["resets_at"]))
+                deadlines.append(datetime.fromisoformat(window["last_changed_at"]) + STALE_AFTER)
+        fresh_until = min(deadlines)
     return {
         "status": status,
         "last_attempt_at": heartbeat,
@@ -332,6 +344,7 @@ def health_for_view(view: dict[str, Any], now: datetime | None = None) -> dict[s
         "latest_error_details": None,
         "age_seconds": max((now - changed).total_seconds(), 0.0) if changed else None,
         "is_stale": status == "stale",
+        "fresh_until": fresh_until,
     }
 
 

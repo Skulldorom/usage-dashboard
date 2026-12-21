@@ -133,6 +133,24 @@ describe('overallUsageGroups', () => {
     expect(groups.percent.metrics.find((metric) => metric.numericValue === 80).label).not.toContain('(last known)')
   })
 
+  it('ages and drops windows by the clock, for every source', () => {
+    const now = Date.parse('2026-06-01T12:00:00Z')
+    const at = (minutes) => new Date(now + minutes * 60_000).toISOString()
+    const metrics = [
+      { label: 'five_hour_used_percent', value: 60, unit: '%' },
+      { label: 'five_hour_limit', value: 12, unit: 'USD' },
+      { label: 'five_hour_reset_at', value: at(30) },
+    ]
+    const labels = (config, raw, time) => {
+      const groups = overallUsageGroups([{ config: { id: 1, provider: 'opencode-go', is_visible: true, ...config }, health: { last_success_at: at(-5) }, latest: { metrics, raw } }], time)
+      return [...groups.percent.metrics, ...groups.units.metrics].map((entry) => entry.label)
+    }
+    const raw = { t3_code: { windows: { five_hour: { status: 'current', resets_at: at(30), fresh_until: at(10) } } } }
+    expect(labels({ source: 't3_code' }, raw, now + 11 * 60_000)[0]).toContain('(last known)')
+    expect(labels({ source: 'direct' }, {}, now)).toEqual(['five hour used percent', 'five hour limit'])
+    expect(labels({ source: 'direct' }, {}, now + 31 * 60_000)).toEqual(['five hour limit'])
+  })
+
   const items = [
     {
       config: { id: 1, provider: 'codex', label: 'main', is_visible: true },

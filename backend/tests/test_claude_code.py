@@ -792,3 +792,32 @@ async def test_downward_correction_is_shown_as_uncertain(client, db):
     assert (row["latest"]["status"], row["alert_state"]) == ("healthy", "normal")
     (window_row,) = (await client.get("/api/v1/analytics/overview")).json()["providers"][0]["quota_windows"]
     assert window_row["used_pct"] == 10 and "is_uncertain" not in window_row
+
+
+@pytest.mark.asyncio
+async def test_health_deadline_follows_heartbeat_windows_and_resets(client, db):
+    config_id, token = await connect(client)
+    await send(client, token, payload(snapshot(window(10), window(20, 24 * HOUR))))
+
+    async def deadline(**fields):
+        await edit_collector(db, config_id, **fields)
+        health = (await usage(client, config_id))["health"]
+        assert health["status"] == ("healthy" if health["fresh_until"] else "stale")
+        return health["fresh_until"] and datetime.fromisoformat(health["fresh_until"])
+
+    heartbeat = datetime.now(UTC)
+    assert await deadline(last_heartbeat_at=heartbeat) == heartbeat + timedelta(minutes=15)
+
+    # A new heartbeat does not extend a window that resets or grows old sooner.
+    reset = int(time.time()) + 60
+    changed = time.time()
+    state = {"used": 10, "resets_at": reset, "changed_at": changed, "recorded": 10, "conflict": None}
+    assert await deadline(windows={"five_hour": state}) == datetime.fromtimestamp(reset, UTC)
+    changed -= 6 * HOUR - 120
+    state |= {"changed_at": changed, "resets_at": reset + HOUR}
+    aged = await deadline(windows={"weekly": state})
+    assert aged == pytest.approx(datetime.fromtimestamp(changed + 6 * HOUR, UTC), abs=timedelta(seconds=1))
+    assert await deadline(last_heartbeat_at=heartbeat - timedelta(minutes=16)) is None
+
+    view = (await usage(client, config_id))["latest"]["raw"]["collector"]["windows"]
+    assert view["weekly"]["fresh_until"] and view["five_hour"]["fresh_until"] is None

@@ -31,8 +31,9 @@ has its own used percentage, status, optional remaining percentage, provenance,
 and reset time.
 
 PAYG connections without quotas show the selected spend source. Subscription
-providers without a quota say so rather than displaying 0%. Stale or unavailable
-provider readings are labelled on the card.
+providers without a quota say so rather than displaying 0%. The dot beside the name
+is the connection's [current status](./provider-health.md#the-status-dot); a **Range
+data incomplete** or **No data in range** label is about the selected range only.
 
 See [Understanding quotas](./quotas.md) and
 [Provider health & errors](./provider-health.md).

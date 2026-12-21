@@ -113,7 +113,7 @@ export const api = {
   issueClaudeCodeCollectorToken: (id) => request(`/configs/${id}/collector/token`, { method: 'POST' }),
   revokeClaudeCodeCollectorToken: (id) => request(`/configs/${id}/collector/token`, { method: 'DELETE' }),
   resetClaudeCodeCollector: (id) => request(`/configs/${id}/collector/reset`, { method: 'POST' }),
-  usage: () => request('/usage'),
+  usage: (options) => request('/usage', options),
   history: (id, params = {}) => request(`/configs/${id}/history?${new URLSearchParams(params)}`),
   pollAll: () => request('/poll', { method: 'POST' }),
   pollConfig: (id) => request(`/configs/${id}/poll`, { method: 'POST' }),

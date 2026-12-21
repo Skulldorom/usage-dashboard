@@ -397,6 +397,9 @@ async def test_copying_again_does_not_make_a_reading_fresh(api, t3, db):
     assert view["imported_at"] == before["latest"]["raw"]["t3_code"]["imported_at"]
     assert datetime.fromisoformat(after["latest"]["checked_at"]) == checked
     assert after["health"]["age_seconds"] >= 600
+    # Neither does importing it again extend how long it counts as fresh.
+    assert datetime.fromisoformat(after["health"]["fresh_until"]) == checked + timedelta(minutes=15)
+    assert datetime.fromisoformat(view["windows"]["session"]["fresh_until"]) == checked + timedelta(minutes=15)
     assert len(await rows(db, UsageSnapshot)) == 1
 
 
@@ -406,6 +409,7 @@ async def test_old_reading_is_stale_from_the_start(api, t3):
     config = await bind(api, await connect(api, t3))
     row = await usage(api, config["id"])
     assert row["health"]["status"] == "stale" and row["health"]["is_stale"]
+    assert row["health"]["fresh_until"] is None
     assert metrics(row)["session_remaining_percent"] == 60  # last known, not zero
     assert "(stale)" in (await api.get("/api/v1/homepage")).json()["list"][0]["value"]
 
@@ -711,6 +715,7 @@ async def test_deleting_the_connection_keeps_history(api, t3, db):
     await eventually(lambda: not t3.sockets)
     row = await usage(api, config["id"])
     assert row["health"]["status"] == "error" and "removed" in row["latest"]["summary"]
+    assert row["latest"]["raw"]["t3_code"]["needs_action"] is True
     assert metrics(row)["session_remaining_percent"] == 60
     assert len(await rows(db, UsageSnapshot)) == 1
     # The same account can be picked up again by the provider that has its history.
@@ -1125,6 +1130,7 @@ async def test_a_problem_is_never_reported_as_healthy(api, t3, db, problem, stat
     # The reading itself is seconds old: only the problem makes the difference.
     assert view["windows"]["session"]["status"] == "stale"
     assert (view["problem"], view["state"]) == (problem, state)
+    assert view["needs_action"] is (problem == "needs_usage_access")
     assert row["latest"]["status"] != "healthy" and metrics(row)["session_remaining_percent"] == 60
     assert (row["health"]["status"], row["health"]["is_stale"]) == ("stale", True)
     assert row["health"]["latest_error"] == view["message"]
@@ -1675,3 +1681,32 @@ async def test_connection_read_hides_superseded_session(api, t3, monkeypatch):
     finally:
         release.set()
         assert (await edit).status_code == 200
+
+
+@pytest.mark.parametrize(("error", "needs_action"), [("auth_failed", True), ("unreachable", False), (None, False)])
+def test_only_lasting_connection_errors_need_action(error, needs_action):
+    seen = now()
+    window_state = {"used": 40, "resets_at": None, "observed_at": seen.timestamp(), "changed_at": seen.timestamp()}
+    binding = T3Binding(driver="codex", observed_at=seen, imported_at=seen, windows={"session": window_state})
+    connection = T3Connection(name="home", is_enabled=True, stale_after_minutes=15, latest_error=error)
+    view = importer.binding_view(binding, connection, seen)
+    assert (view["state"], view["needs_action"]) == ("offline" if error else "current", needs_action)
+
+
+def test_the_first_window_to_end_decides_how_long_a_reading_is_healthy():
+    seen = now()
+    base = {"used": 40, "observed_at": seen.timestamp(), "changed_at": seen.timestamp()}
+    reset = seen + timedelta(minutes=5)
+    windows = {"session": base | {"resets_at": reset.timestamp()}, "weekly": base | {"resets_at": None}}
+    binding = T3Binding(driver="codex", observed_at=seen, imported_at=seen, windows=windows)
+    connection = T3Connection(name="home", is_enabled=True, stale_after_minutes=15)
+    health = importer.health_for_view(importer.binding_view(binding, connection, seen), connection, seen)
+    assert (health["status"], health["fresh_until"]) == ("healthy", reset)
+    later = reset + timedelta(seconds=1)
+    assert importer.health_for_view(importer.binding_view(binding, connection, later), connection, later) == health | {
+        "status": "stale",
+        "is_stale": True,
+        "fresh_until": None,
+        "latest_error": "Some quota windows have reset or are out of date",
+        "age_seconds": pytest.approx(301),
+    }

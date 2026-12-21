@@ -11,8 +11,8 @@ const RAW_BASE = 'https://raw.githubusercontent.com/Skulldorom/usage-dashboard'
 export const COLLECTOR_STATES = {
   awaiting_collector: { severity: 'info', label: 'Waiting for the collector', detail: 'No collector has connected with the current credential yet.' },
   awaiting_data: { severity: 'info', label: 'Connected, waiting for quota', detail: 'The collector is connected. Quota arrives after Claude Code next receives a response in your normal use.' },
-  connected: { severity: 'success', label: 'Quota changed recently', detail: 'Every reported window changed recently. Claude Code does not say when Anthropic measured it.', chip: 'Reporting' },
-  last_known: { severity: 'success', label: 'Last known quota', detail: 'The collector is online. At least one window has not changed recently, for example because Claude Code is idle.', chip: 'Last known' },
+  connected: { severity: 'success', label: 'Quota changed recently', detail: 'Every reported window changed recently. Claude Code does not say when Anthropic measured it.' },
+  last_known: { severity: 'success', label: 'Last known quota', detail: 'The collector is online. At least one window has not changed recently, for example because Claude Code is idle.' },
   partly_stale: { severity: 'warning', label: 'One window is out of date', detail: 'The collector is online, but only one of the two windows changed recently.' },
   stale: { severity: 'warning', label: 'Stale quota', detail: 'The collector is online, but quota has not changed for several hours. Usage on other devices may be missing.' },
   expired: { severity: 'warning', label: 'Window reset, waiting for new quota', detail: 'The last reported window has reset. New values arrive with your next Claude Code response.' },
@@ -29,13 +29,6 @@ export function collectorStateMeta(view) {
 export function collectorNotice(view) {
   const useful = view?.state === 'partly_stale' || view?.uncertain || (view?.state === 'awaiting_data' && view.quota_reset_at)
   return useful && view.message ? `${view.message}.` : null
-}
-
-// Chip text for the dashboard card. "Healthy" would claim more than the CLI proves.
-export function claudeCodeChip(view) {
-  if (view?.uncertain) return { color: 'warning', label: 'Uncertain', status: 'stale' }
-  const { chip } = collectorStateMeta(view)
-  return chip ? { color: 'success', label: chip, status: 'healthy' } : null
 }
 
 // Pins the download to the installed release when this is a release build.
@@ -101,11 +94,13 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
     // The page can stay open past a reset, so re-check against the clock here.
     const expired = view.status === 'expired' || (resetAt !== null && new Date(resetAt).getTime() <= now)
     const open = !expired && typeof used === 'number'
-    const status = expired ? 'expired' : open ? view.status : 'unavailable'
+    const aged = view.status === 'recently_changed' && view.fresh_until && Date.parse(view.fresh_until) <= now
+    const status = expired ? 'expired' : !open ? 'unavailable' : aged ? 'last_known' : view.status
     return {
       key: prefix,
       title,
       status,
+      observedAt: view.last_changed_at || null,
       remaining: open ? 100 - used : null,
       remainingLabel: open ? `${trimPercent(used)} used / ${trimPercent(100 - used)} remaining` : 'Unavailable',
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,
