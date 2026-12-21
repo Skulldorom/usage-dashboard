@@ -167,6 +167,18 @@ class CodexAdapter(ProviderAdapter):
         {"metric": "session_remaining_percent", "label": "Session remaining", "unit": "%", "direction": "decreasing"},
         {"metric": "weekly_remaining_percent", "label": "Weekly remaining", "unit": "%", "direction": "decreasing"},
         {
+            "metric": "monthly_remaining_percent",
+            "label": "Monthly remaining (via T3 Code)",
+            "unit": "%",
+            "direction": "decreasing",
+        },
+        {
+            "metric": "credit_limit_remaining_percent",
+            "label": "Credit limit remaining (via T3 Code)",
+            "unit": "%",
+            "direction": "decreasing",
+        },
+        {
             "metric": "review_session_remaining_percent",
             "label": "Review session remaining",
             "unit": "%",
@@ -224,6 +236,19 @@ class CodexAdapter(ProviderAdapter):
                 reset_metric="review_weekly_reset_at",
                 window="week",
             ),
+            # Reported through T3 Code for plans that have these windows.
+            **{
+                f"{name}_remaining_percent": metric_spec(
+                    type_="remaining",
+                    unit="%",
+                    direction="decreasing",
+                    maximum=100,
+                    reset_metric=f"{name}_reset_at",
+                    window="month",
+                    utilization=True,
+                )
+                for name in ("monthly", "credit_limit")
+            },
             "reset_credits_available": metric_spec(type_="balance", unit="credits", direction="decreasing"),
         },
     )

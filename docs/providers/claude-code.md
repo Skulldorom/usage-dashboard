@@ -18,6 +18,9 @@ It is separate from the [Anthropic / Claude](/providers/anthropic) provider,
 which reads organization API usage and cost with an Admin key. Neither adds to
 the other.
 
+T3 Code also shows Claude quota, but it cannot be imported from there. See
+[why](/integrations/t3-code).
+
 ## Requirements
 
 | | |

@@ -65,6 +65,11 @@ over reads `reset`, and a missing one is left out. `(collector offline)` or
 `(disconnected)` at the end applies to the whole row. When neither window is
 available, the row shows the status text instead of a percentage.
 
+Rows of providers sourced [via T3 Code](/integrations/t3-code) work the same way:
+`(stale)` and `reset` per window, and `(T3 Code offline)`, `(paused)`,
+`(no new reading)`, `(import failed)`, `(account changed)`,
+`(account unconfirmed)`, or `(disconnected)` for the row.
+
 The existing scalar fields (`summary`, `configured_providers`,
 `healthy_providers`, `degraded_providers`) and flattened `metrics` object remain
 in the response for use with Option B or extra mappings.

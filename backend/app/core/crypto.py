@@ -20,14 +20,18 @@ class CryptoService:
         try:
             encoded_key = key.encode() if isinstance(key, str) else key
             self._fernet = Fernet(encoded_key)
-            self._codex_fingerprint_key = hmac.digest(
-                base64.urlsafe_b64decode(encoded_key), b"usage-dashboard/codex-refresh-owner/v1", "sha256"
-            )
+            raw_key = base64.urlsafe_b64decode(encoded_key)
+            self._codex_fingerprint_key = hmac.digest(raw_key, b"usage-dashboard/codex-refresh-owner/v1", "sha256")
+            self._t3_account_key = hmac.digest(raw_key, b"usage-dashboard/t3-account/v1", "sha256")
         except Exception as exc:
             raise CryptoError("Invalid ENCRYPTION_KEY; generate one with Fernet.generate_key()") from exc
 
     def codex_refresh_fingerprint(self, refresh_token: str) -> bytes:
         return hmac.digest(self._codex_fingerprint_key, refresh_token.encode(), "sha256")
+
+    def t3_account_hash(self, kind: str, value: str) -> str:
+        """Keyed hash of an account identifier, so it can be compared but not read back."""
+        return hmac.digest(self._t3_account_key, f"{kind}\0{value}".encode(), "sha256").hex()
 
     def encrypt(self, plaintext: str) -> str:
         if not plaintext:

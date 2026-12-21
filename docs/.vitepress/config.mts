@@ -96,6 +96,7 @@ export default defineConfig({
         text: 'Integrations',
         collapsed: false,
         items: [
+          { text: 'T3 Code', link: '/integrations/t3-code' },
           { text: 'Homepage Dashboard', link: '/integrations/homepage' },
           { text: 'Browser Extension', link: '/integrations/browser-extension' },
         ],

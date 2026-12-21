@@ -17,6 +17,9 @@ and Homepage widget stay current without manual refreshes.
 - Each poll snapshots usage into history, subject to `SNAPSHOT_RETENTION_DAYS`.
 - [Claude Code](/providers/claude-code) is the exception: its collector pushes
   readings, so a poll only returns the latest one and adds no history.
+- Providers sourced [via T3 Code](/integrations/t3-code) follow the sync interval of
+  their connection instead. A poll returns the last imported reading and contacts
+  nothing.
 
 ## Manual polling
 

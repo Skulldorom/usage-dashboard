@@ -89,6 +89,7 @@ from app.schemas import (
     HermesTotal,
     ProviderConfigRead,
 )
+from app.t3code import importer as t3_importer
 
 router = APIRouter()
 
@@ -102,9 +103,9 @@ _WINDOW_DURATIONS = {
 }
 
 
-def _capabilities_for(provider: str) -> dict:
-    adapter_cls = get_adapter_class(provider)
-    return adapter_cls.analytics or {}
+def _capabilities_for(config: ProviderConfig) -> dict:
+    capabilities = get_adapter_class(config.provider).analytics or {}
+    return t3_importer.capabilities(capabilities) if config.source == t3_importer.SOURCE else capabilities
 
 
 def _config_read(config: ProviderConfig) -> ProviderConfigRead:
@@ -248,6 +249,18 @@ def _window_expired(spec: dict | None, latest: Observation | None, now: datetime
     return latest.reset_at is not None and _as_aware(latest.reset_at) <= now
 
 
+async def _outdated_check(session: AsyncSession, config: ProviderConfig, now: datetime):
+    """Return ``check(metric, spec, latest)``: may the last point not pass as the present value?
+
+    Imported history is sparser than the readings themselves, so for T3 Code the
+    live state of the binding decides, not the age of the last point.
+    """
+    if config.source != t3_importer.SOURCE:
+        return lambda metric, spec, latest: _window_stale(spec, latest, now)
+    current = await t3_importer.current_metrics(session, config, now)
+    return lambda metric, spec, latest: latest is not None and metric not in current
+
+
 def _window_stale(spec: dict | None, latest: Observation | None, now: datetime) -> bool:
     """Whether a push-fed reading is open but has not moved for a long time."""
     hours = (spec or {}).get("stale_after_hours")
@@ -256,7 +269,7 @@ def _window_stale(spec: dict | None, latest: Observation | None, now: datetime) 
 
 async def _uncertain_windows(session: AsyncSession, config: ProviderConfig) -> dict[str, dict]:
     """Conflicting live readings per metric; recorded history holds none of them."""
-    if config.provider != claude_code.PROVIDER_ID:
+    if config.provider != claude_code.PROVIDER_ID or config.source != t3_importer.DIRECT:
         return {}
     view = claude_code.collector_view(await session.get(ClaudeCodeCollector, config.id))
     return {
@@ -318,7 +331,7 @@ async def _observed_metrics(session: AsyncSession, config_id: int) -> set[str]:
 )
 async def provider_analytics(config_id: int, session: AsyncSession = Depends(get_session)):
     config = await _get_config(session, config_id)
-    capabilities = _capabilities_for(config.provider)
+    capabilities = _capabilities_for(config)
     metrics_spec = capabilities.get("metrics") or {}
     observed = await _observed_metrics(session, config_id)
 
@@ -501,7 +514,7 @@ async def provider_capacity(
     if interval not in aggregation.INTERVALS:
         raise HTTPException(status_code=400, detail=f"Unsupported interval: {interval}")
     config = await _get_config(session, config_id)
-    capabilities = _capabilities_for(config.provider)
+    capabilities = _capabilities_for(config)
     observations = await _load_observations(session, config_id)
     now = datetime.now(UTC)
 
@@ -592,7 +605,7 @@ async def provider_capacity(
         capacity_remaining_pct=remaining_pct,
         overage_pct=overage_pct,
         reset_at=reset_at,
-        is_stale=_window_stale(util_spec, latest, now),
+        is_stale=(await _outdated_check(session, config, now))(util_metric_name, util_spec, latest),
         window_start=window_start,
         window_end=window_end,
         source=source,
@@ -622,7 +635,7 @@ async def timeseries(
     if interval not in aggregation.INTERVALS:
         raise HTTPException(status_code=400, detail=f"Unsupported interval: {interval}")
     config = await _get_config(session, config_id)
-    capabilities = _capabilities_for(config.provider)
+    capabilities = _capabilities_for(config)
     observations = await _load_observations(session, config_id)
     resolved, spec = _resolve_metric(capabilities, observations, metric)
     if resolved is None:
@@ -682,7 +695,7 @@ async def daily_breakdown(
     session: AsyncSession = Depends(get_session),
 ):
     config = await _get_config(session, config_id)
-    capabilities = _capabilities_for(config.provider)
+    capabilities = _capabilities_for(config)
     observations = await _load_observations(session, config_id)
     resolved, spec = _resolve_metric(capabilities, observations, metric)
     if resolved is None:
@@ -740,7 +753,7 @@ async def hourly_breakdown(
     session: AsyncSession = Depends(get_session),
 ):
     config = await _get_config(session, config_id)
-    capabilities = _capabilities_for(config.provider)
+    capabilities = _capabilities_for(config)
     observations = await _load_observations(session, config_id)
     resolved, spec = _resolve_metric(capabilities, observations, metric)
     if resolved is None:
@@ -790,7 +803,7 @@ async def forecast(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     config = await _get_config(session, config_id)
-    capabilities = _capabilities_for(config.provider)
+    capabilities = _capabilities_for(config)
     observations = await _load_observations(session, config_id)
     resolved, spec = _resolve_metric(capabilities, observations, metric)
     if resolved is None:
@@ -833,7 +846,7 @@ async def comparison(
     session: AsyncSession = Depends(get_session),
 ):
     config = await _get_config(session, config_id)
-    capabilities = _capabilities_for(config.provider)
+    capabilities = _capabilities_for(config)
     observations = await _load_observations(session, config_id)
     resolved, spec = _resolve_metric(capabilities, observations, metric)
     if resolved is None:
@@ -890,7 +903,7 @@ async def summary(session: AsyncSession = Depends(get_session)):
     now = datetime.now(UTC)
     cards: list[AnalyticsSummaryCard] = []
     for config in configs:
-        capabilities = _capabilities_for(config.provider)
+        capabilities = _capabilities_for(config)
         observations = await _load_observations(session, config.id)
         resolved, spec = _resolve_metric(capabilities, observations, None)
         if resolved is None:
@@ -1257,7 +1270,7 @@ async def overview(
     activity_rows: list[tuple[ProviderConfig, list[Observation], dict[str, list[str]]]] = []
 
     for config in configs:
-        capabilities = _capabilities_for(config.provider)
+        capabilities = _capabilities_for(config)
         observations = await _load_observations(session, config.id)
         activity_labels = activity_metric_labels(activity_dimensions(capabilities))
         if activity_labels:
@@ -1301,6 +1314,10 @@ async def overview(
         reset_at: datetime | None = None
         latest_util_source: str | None = None
         forecast_pct: float | None = None
+        is_outdated = await _outdated_check(session, config, now)
+        # Last known imported quota: shown as stale, and left out of what is
+        # derived from present values. Direct sources keep their own rules.
+        last_known = False
         util = utilization_metric(capabilities) if capabilities else None
         all_utils = utilization_metrics(capabilities) if capabilities else []
         quota_windows: list[dict] = []
@@ -1322,11 +1339,14 @@ async def overview(
                 remaining_pct = round(max(0.0, 100.0 - util_pct), 4)
                 overage_pct = round(max(0.0, util_pct - 100.0), 4)
                 reset_at = latest.reset_at or _latest_reset_at(point_obs)
-                current_utilizations.append(util_pct)
+                last_known = config.source == t3_importer.SOURCE and is_outdated(util_metric_name, util_spec, latest)
+                if not last_known:
+                    current_utilizations.append(util_pct)
                 previous_points = [obs for obs in util_obs if start - span <= obs.observed_at < start]
                 if previous_points:
                     previous_util_pct = max(previous_points, key=lambda obs: obs.observed_at).value
-                    previous_utilizations.append(previous_util_pct)
+                    if not last_known:
+                        previous_utilizations.append(previous_util_pct)
                 # Quota-impact correlation over long history (not the 30d range).
                 impact_hermes = await _load_mapped_hermes_observations(
                     session,
@@ -1357,6 +1377,8 @@ async def overview(
             supported=bool(capabilities.get("supported")),
             coverage=cov["coverage"],
         )
+        if last_known:
+            quality, data_state, exclusion_reason = "stale", "stale", "The last imported reading is not current"
         if quality in {"stale", "unavailable"}:
             stale_or_unavailable += 1
 
@@ -1405,7 +1427,7 @@ async def overview(
             forecast_pct=forecast_pct,
             quality=quality,
             data_state=data_state,
-            exclusion_reason=exclusion_reason if util_pct is None else None,
+            exclusion_reason=exclusion_reason if util_pct is None or last_known else None,
             coverage=cov["coverage"],
             confidence=conf,
             authoritative_source=authoritative,
@@ -1448,7 +1470,7 @@ async def overview(
         )
         providers.append(provider)
 
-        if util_pct is not None:
+        if util_pct is not None and not last_known:
             state = _risk_state(util_pct)
             if state != "normal":
                 reason = f"{round(util_pct, 1)}% used"
@@ -1512,7 +1534,7 @@ async def overview(
                     "is_expired": True,
                 }
             else:
-                if _window_stale(capacity_spec, capacity_latest, now):
+                if is_outdated(capacity_metric_name, capacity_spec, capacity_latest):
                     window_row["is_stale"] = True
                 if conflict := uncertain_windows.get(capacity_metric_name):
                     window_row |= {"is_uncertain": True, "conflicting_used_pct": conflict["used_percent"]}
@@ -1545,7 +1567,7 @@ async def overview(
                 provider.share_pct = round(provider.value / total * 100, 2)
 
     highest = max(
-        (provider for provider in providers if provider.utilization_pct is not None),
+        (row for row in providers if row.utilization_pct is not None and row.data_state != "stale"),
         key=lambda row: row.utilization_pct,
         default=None,
     )

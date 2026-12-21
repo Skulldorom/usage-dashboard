@@ -26,6 +26,7 @@ import {
   claudeCodeStatusLines,
   subscriptionCommitment,
 } from "../lib/claudeCodeCollector.js";
+import { isT3Source, t3StatusLines, withT3Windows } from "../lib/t3Code.js";
 import {
   CODEX_LIMIT_METRIC_LABELS,
   MINIMAX_LIMIT_METRIC_LABELS,
@@ -456,7 +457,9 @@ export function UsageCard({ item, icon, disambiguate }) {
   const isCodex = config.provider === "codex";
   const isOpenCodeGo = config.provider === "opencode-go";
   const isMiniMax = config.provider === "minimax";
-  const isClaudeCode = config.provider === "claude_code";
+  const isT3 = isT3Source(config);
+  const t3View = isT3 ? display?.raw?.t3_code : null;
+  const isClaudeCode = config.provider === "claude_code" && !isT3;
   const collector = isClaudeCode ? display?.raw?.collector : null;
   const chip = (isClaudeCode && claudeCodeChip(collector)) || {
     color: healthState.severity,
@@ -465,11 +468,13 @@ export function UsageCard({ item, icon, disambiguate }) {
   };
   const commitment = isClaudeCode ? subscriptionCommitment(config) : null;
   const codexSections = isCodex
-    ? codexLimitSections(metrics)
+    ? withT3Windows(codexLimitSections(metrics), t3View)
     : isClaudeCode
       ? claudeCodeLimitSections(display)
       : [];
-  const opencodeGoSections = isOpenCodeGo ? opencodeGoLimitSections(metrics) : [];
+  const opencodeGoSections = isOpenCodeGo
+    ? withT3Windows(opencodeGoLimitSections(metrics), t3View)
+    : [];
   const minimaxSections = isMiniMax ? minimaxLimitSections(metrics) : [];
   const sectionLabels = new Set(
     isClaudeCode
@@ -518,6 +523,7 @@ export function UsageCard({ item, icon, disambiguate }) {
                 Usage <span aria-hidden="true">↗</span>
               </a>
             )}
+            {isT3 && <Chip label="Via T3 Code" size="small" variant="outlined" />}
             <Chip
               className={`provider-status health-${chip.status}`}
               color={chip.color}
@@ -539,14 +545,14 @@ export function UsageCard({ item, icon, disambiguate }) {
           <Typography variant="caption" color="text.secondary">
             {isClaudeCode
               ? collector?.message || "Quota changed recently"
-              : healthText(health)}
+              : t3View?.message || healthText(health)}
           </Typography>
         </Stack>
         <Typography className="provider-summary" variant="body2">
           {display?.summary ||
             "No usage snapshot yet. Poll the provider to invite some data in."}
         </Typography>
-        {isStale && !isClaudeCode && (
+        {isStale && !isClaudeCode && !isT3 && (
           <Alert severity="warning" sx={{ mt: 1.5 }}>
             Using last-known data - the latest refresh failed.
           </Alert>
@@ -634,6 +640,20 @@ export function UsageCard({ item, icon, disambiguate }) {
                   )}
                 </Box>
               ))}
+              {t3View && (
+                <Box className="metric-row">
+                  {t3StatusLines(t3View).map((line) => (
+                    <Typography
+                      key={line.label}
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block" }}
+                    >
+                      {line.label}: {line.value}
+                    </Typography>
+                  ))}
+                </Box>
+              )}
               {isClaudeCode && (
                 <Box className="metric-row">
                   {claudeCodeStatusLines(collector).map((line) => (
@@ -725,6 +745,15 @@ export function UsageCard({ item, icon, disambiguate }) {
                     >
                       Resets {section.resetLabel}
                       {section.relativeLabel ? ` · ${section.relativeLabel}` : ""}
+                    </Typography>
+                  )}
+                  {section.note && (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block", mt: 0.75 }}
+                    >
+                      {section.note}
                     </Typography>
                   )}
                 </Box>

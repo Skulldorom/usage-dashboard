@@ -54,6 +54,18 @@ Provider integrations are registry-driven:
 - Preserve provider-specific credential modes, units, limits, reset windows, billing semantics, error categories, degraded states, and unsupported/unavailable metrics. Do not normalize distinct provider meanings into generic zeroes.
 - Data sources are separate from providers. Hermes uses `backend/app/datasources/registry.py`, `base.py`, `service.py`, and its scheduler; its raw observations and provider mappings must remain editable without rewriting stored source identifiers.
 
+## T3 Code source
+
+T3 Code is a source for existing providers (`ProviderConfig.source`), not a provider or a data source. `backend/app/t3code/client.py` is the only code that contacts it, `importer.py` turns readings into usage, `manager.py` holds one subscription per connection, and `backend/app/api/t3_code.py` has the admin routes.
+
+- Synchronization must stay passive. Never add an RPC to `ALLOWED_RPCS` or a version to `AUDITED_VERSIONS` without tracing its complete server path in the T3 Code source at a pinned commit, and do not add a setting that bypasses the list. Never call `server.refreshProviders` or `server.reportClientActivity`.
+- `POLICY_BLOCKED` keeps Claude disabled for the reasons in issue #287. Do not remove an entry without written permission from the provider and explicit approval.
+- T3's `checkedAt` is the observation time. The import time must never renew it.
+- Write a binding only under `lock_connection`, then the provider lock, after checking the connection revision and the provider's `usage_revision`. An address and its token change together.
+- A problem with the newest reading is never healthy, and a differing credential never proves a different account.
+- Keep account bindings explicit, exactly one source per provider, and a new `usage_revision` on every source or account switch.
+- See [T3 Code](docs/integrations/t3-code.md).
+
 ## Polling and asynchronous refresh
 
 - Backend polling is coordinated in `backend/app/api/routes.py`, including the shared auto-poll lock, manual poll routes, status reporting, and the `AUTO_POLL_ENABLED`/`AUTO_POLL_INTERVAL_MINUTES` settings.

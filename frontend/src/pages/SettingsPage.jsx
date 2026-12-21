@@ -38,6 +38,7 @@ import NotificationsActiveRoundedIcon from "@mui/icons-material/NotificationsAct
 import { api } from "../api.js";
 import ClaudeCodeCollectorDialog from "../components/ClaudeCodeCollectorDialog.jsx";
 import DataSourcesSection from "../components/DataSourcesSection.jsx";
+import T3ConnectionsSection from "../components/T3ConnectionsSection.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
 import {
   formatDateTime,
@@ -53,6 +54,10 @@ import {
 } from "../lib/extensionBridge.js";
 import { homepageYaml } from "../lib/homepageYaml.js";
 import { providerDisplayName } from "../lib/analyticsFormat.js";
+import { isT3Source } from "../lib/t3Code.js";
+
+const usesCollector = (config) =>
+  config.provider === "claude_code" && !isT3Source(config);
 
 const PROVIDER_SETUP = {
   firecrawl: {
@@ -687,7 +692,7 @@ export default function SettingsPage() {
   }
 
   function openCredentialDialog(config) {
-    if (config.provider === "claude_code") {
+    if (usesCollector(config)) {
       setCollectorTarget(config);
       return;
     }
@@ -1594,7 +1599,7 @@ export default function SettingsPage() {
                               : "warning"
                           }
                           action={
-                            config.provider === "claude_code" ? (
+                            usesCollector(config) ? (
                               <Button
                                 size="small"
                                 variant="outlined"
@@ -1619,7 +1624,7 @@ export default function SettingsPage() {
                           <Typography variant="body2">
                             {errSummary
                               ? providerErrorActionLabel(errSummary)
-                              : config.provider === "claude_code"
+                              : usesCollector(config) || isT3Source(config)
                                 ? health.latest_error || healthText(health)
                                 : healthText(health)}
                           </Typography>
@@ -1671,7 +1676,7 @@ export default function SettingsPage() {
                   </div>
                   <div className="config-detail config-endpoint">
                     <span>Endpoint</span>
-                    {config.provider === "claude_code" ? "Local collector" : config.base_url || "Provider default"}
+                    {isT3Source(config) ? "Via T3 Code" : usesCollector(config) ? "Local collector" : config.base_url || "Provider default"}
                   </div>
                   <div className="config-detail config-billing">
                     <span>Billing</span>
@@ -1720,16 +1725,18 @@ export default function SettingsPage() {
                     </label>
                     <Tooltip
                       title={
-                        config.provider === "claude_code"
+                        usesCollector(config)
                           ? "Collector setup and credential"
-                          : "Replace credential"
+                          : isT3Source(config)
+                            ? "Use a direct credential instead of T3 Code"
+                            : "Replace credential"
                       }
                     >
                       <IconButton
                         size="small"
                         onClick={() => openCredentialDialog(config)}
                         aria-label={
-                          config.provider === "claude_code"
+                          usesCollector(config)
                             ? `Collector setup for ${config.label}`
                             : `Replace credential for ${config.label}`
                         }
@@ -1772,6 +1779,7 @@ export default function SettingsPage() {
         )}
       </Paper>
       <DataSourcesSection />
+      <T3ConnectionsSection configs={configs} onProvidersChanged={load} />
       <Paper
         id="integrations"
         className="settings-panel integrations-panel glass-panel"

@@ -4,6 +4,9 @@ The Codex provider reads your ChatGPT Codex rate-limit windows through the
 official ChatGPT OAuth flow. Because there is no personal usage API key, the
 provider authenticates with OAuth tokens instead.
 
+To reuse the quota that a T3 Code server already collects instead of signing in
+here, see [T3 Code](/integrations/t3-code).
+
 ## Endpoint
 
 Usage Dashboard queries `GET /chatgpt.com/backend-api/wham/usage` with the OAuth
@@ -39,6 +42,8 @@ OAuth credentials but does not write usage history.
 - `reset_credits_available` - credits available for a rate-limit reset.
 - `limit_reached` - whether the current window is exhausted.
 - `review_session_remaining_percent` / `review_weekly_remaining_percent` - code review windows, when present.
+- `monthly_*` / `credit_limit_*` - remaining and reset of the monthly window and the
+  monthly credit limit. Only [via T3 Code](/integrations/t3-code).
 
 The provider card groups the session (5-hour) and weekly limits into usage-window
 sections that show the remaining percentage, a progress bar, and a "Resets …"

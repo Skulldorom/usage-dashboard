@@ -1,0 +1,172 @@
+import React from 'react'
+import { renderToString } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../api.js'
+import { ConnectionCard, ConnectionForm } from '../components/T3ConnectionsSection.jsx'
+import { UsageCard } from '../pages/DashboardPage.jsx'
+import { codexLimitSections } from './usageFormat.js'
+import { connectionPayload, connectionProblem, connectionToForm, emptyConnectionForm, importTargets, syncNotice, tokenExpiry, withT3Windows } from './t3Code.js'
+
+const text = (html) => html.replaceAll('<!-- -->', '').replaceAll(/<[^>]+>/g, ' ').replaceAll(/\s+/g, ' ')
+const render = (component, props) => renderToString(React.createElement(component, props))
+const FUTURE = '2099-01-01T00:00:00+00:00'
+const PAST = '2020-01-01T00:00:00+00:00'
+
+const connection = (extra = {}) => ({
+  id: 1, name: 'home', base_url: 'https://t3.example.com', trusted_private: false,
+  is_enabled: true, sync_interval_seconds: 60, stale_after_minutes: 15, status: 'connected', error_message: null,
+  server_version: '0.1.17', failed_imports: 0, token_expires_at: FUTURE, last_success_at: PAST, accounts: [], bindings: [], ...extra,
+})
+const card = (extra) => render(ConnectionCard, { connection: connection(extra), configs: [{ id: 7, label: 'main' }] })
+
+describe('connection form', () => {
+  const valid = { ...emptyConnectionForm(), base_url: 'https://t3.example.com', token: ' secret ' }
+
+  it('sends a token only when one was entered', () => {
+    expect(connectionPayload(valid).token).toBe('secret')
+    const form = connectionToForm(connection())
+    expect(form.token).toBe('')
+    expect(connectionPayload(form)).not.toHaveProperty('token')
+    expect(connectionPayload(form)).not.toHaveProperty('status')
+  })
+
+  it('asks for the token again when the address changes', () => {
+    const saved = connection()
+    expect(connectionProblem(connectionToForm(saved), saved)).toBeNull()
+    expect(connectionProblem({ ...connectionToForm(saved), base_url: 'https://other.example.com' }, saved)).toContain('token again')
+  })
+
+  it('checks transport and limits before sending', () => {
+    expect(connectionProblem(valid)).toBeNull()
+    expect(connectionProblem({ ...valid, base_url: 'http://10.0.0.5:3773' })).toContain('trusted private')
+    expect(connectionProblem({ ...valid, base_url: 'http://10.0.0.5:3773', trusted_private: true })).toBeNull()
+    expect(connectionProblem({ ...valid, sync_interval_seconds: 5 })).toContain('30 to 3600')
+    expect(connectionProblem({ ...valid, stale_after_minutes: '' })).toContain('5 to 1440')
+  })
+
+  it('states what the token can read', () => {
+    const output = text(render(ConnectionForm, { form: valid, onChange: () => {} }))
+    expect(output).toContain('can also read your threads')
+    expect(output).toContain('--scope orchestration:read')
+  })
+})
+
+describe('connection card', () => {
+  const account = (extra) => ({ instance_id: 'codex', name: 'Codex', plan: 'Pro', hint: 'a•••@e•••', provider: 'codex', windows: ['session'], unsupported_reason: null, config_id: null, ...extra })
+
+  it('explains why an account cannot be imported', () => {
+    const html = card({ accounts: [account({ unsupported_reason: 'Not importable: policy' })] })
+    expect(text(html)).toContain('Not importable: policy')
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Import/)
+    expect(card({ accounts: [account()] })).not.toMatch(/<button[^>]*disabled[^>]*>Import/)
+  })
+
+  it('offers a bound account again only after an account change', () => {
+    const binding = { config_id: 7, provider: 'codex', label: 'main', instance_id: 'codex', state: 'current', message: null, observed_at: PAST, possible_duplicates: [7] }
+    const html = card({ accounts: [account()], bindings: [binding] })
+    expect(html).not.toContain('>Import<')
+    expect(text(html)).toContain('May be the same account as main')
+    for (const state of ['account_changed', 'unconfirmed']) {
+      expect(card({ accounts: [account()], bindings: [{ ...binding, state }] })).toContain('>Import<')
+    }
+  })
+
+  it('reports a sync by its outcome instead of always as success', () => {
+    const notice = (outcome, extra) => syncNotice({ outcome, failed_imports: 1, bindings: [{}, {}], error_message: null, ...extra })
+    expect(notice('complete').severity).toBe('success')
+    expect(notice('partial')).toEqual({ severity: 'warning', text: expect.stringContaining('1 of 2') })
+    expect(notice('unconfirmed').severity).toBe('warning')
+    expect(notice('failed', { error_message: 'Rejected.' })).toEqual({ severity: 'error', text: 'Rejected.' })
+    expect(notice('failed').text).toBeTruthy()
+  })
+
+  it('offers every provider the backend may ask to switch', () => {
+    const configs = [
+      { id: 1, provider: 'opencode-go', source: 'direct' },
+      { id: 2, provider: 'opencode-go', source: 't3_code' }, // its connection was removed
+      { id: 3, provider: 'opencode-go', source: 't3_code' }, // fed by another connection
+      { id: 4, provider: 'codex', source: 'direct' },
+    ]
+    const target = { instance_id: 'opencode', provider: 'opencode-go', config_id: null }
+    const ids = (named) => importTargets(configs, target, connection(), new Set([3]), named).map((config) => config.id)
+    expect(ids()).toEqual([1, 2])
+    expect(ids([3])).toEqual([1, 2, 3])
+  })
+
+  it('separates a working connection from failed imports', () => {
+    expect(text(card({ failed_imports: 1 }))).toContain('1 import(s) failed')
+    expect(text(card())).not.toContain('import(s) failed')
+  })
+
+  it('has no way around the list of checked versions', () => {
+    expect(text(render(ConnectionForm, { form: emptyConnectionForm(), onChange: () => {} }))).not.toMatch(/unaudited/i)
+    expect(Object.keys(emptyConnectionForm())).not.toContain('allow_unaudited_version')
+  })
+
+  it('shows errors and an expiring token', () => {
+    expect(text(card({ status: 'error', error_message: 'T3 Code rejected the token.' }))).toContain('T3 Code rejected the token.')
+    const now = Date.parse('2030-01-01T00:00:00Z')
+    expect(tokenExpiry({ token_expires_at: '2030-01-03T00:00:00Z' }, now).warning).toBe(true)
+    expect(tokenExpiry({ token_expires_at: '2030-03-01T00:00:00Z' }, now).warning).toBe(false)
+    expect(tokenExpiry({ token_expires_at: '2029-01-03T00:00:00Z' }, now).text).toContain('expired')
+    expect(tokenExpiry({ token_expires_at: null })).toBeNull()
+  })
+})
+
+describe('provider card', () => {
+  const window = (status, resets_at = FUTURE) => ({ status, resets_at, last_used_percent: 40 })
+  const item = (windows, metrics, extra = {}) => ({
+    config: { id: 7, provider: 'codex', label: 'main', source: 't3_code' },
+    latest: { status: 'healthy', summary: 'summary', metrics, raw: { t3_code: { message: null, connection_name: 'home', observed_at: PAST, imported_at: PAST, windows, ...extra } } },
+    health: { status: 'healthy', is_stale: false }, alerts: [], alert_state: 'normal',
+  })
+  const metrics = [
+    { label: 'session_remaining_percent', value: 60, unit: '%', maximum: 100 },
+    { label: 'session_reset_at', value: FUTURE },
+  ]
+
+  it('names T3 Code as the source and separates both times', () => {
+    const output = text(render(UsageCard, { item: item({ session: window('current') }, metrics) }))
+    expect(output).toContain('Via T3 Code')
+    expect(output).toContain('60% remaining')
+    expect(output).toContain('Updated by T3 Code')
+    expect(output).toContain('Imported')
+  })
+
+  it('leaves direct providers unlabelled', () => {
+    const direct = item({}, metrics)
+    direct.config.source = 'direct'
+    direct.latest.raw = {}
+    expect(text(render(UsageCard, { item: direct }))).not.toContain('T3 Code')
+  })
+
+  it('shows a stale value as stale without blaming a failed refresh', () => {
+    const stale = item({ session: window('stale') }, metrics, { message: 'Stale: not updated recently' })
+    stale.health = { status: 'stale', is_stale: true }
+    const output = text(render(UsageCard, { item: stale }))
+    expect(output).toContain('Stale: last known value.')
+    expect(output).toContain('60% remaining')
+    expect(output).not.toContain('latest refresh failed')
+  })
+
+  it('never shows a reset window as a value, even when the page stayed open', () => {
+    const view = { windows: { session: window('current', PAST), weekly: window('expired', PAST) } }
+    const sections = withT3Windows(codexLimitSections(metrics), view)
+    expect(sections.map((section) => [section.key, section.remaining, section.remainingLabel])).toEqual([
+      ['session', null, 'Unavailable'],
+      ['weekly', null, 'Unavailable'],
+    ])
+    expect(text(render(UsageCard, { item: item(view.windows, metrics) }))).not.toMatch(/\d+% remaining/)
+  })
+})
+
+describe('structured API errors', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('keeps the code next to a readable message', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => null })
+    const body = JSON.stringify({ detail: { code: 'possible_duplicate', message: 'Same account?', config_ids: [3] } })
+    vi.stubGlobal('fetch', async () => new Response(body, { status: 409, headers: { 'content-type': 'application/json' } }))
+    await expect(api.importT3Account(1, {})).rejects.toMatchObject({ message: 'Same account?', code: 'possible_duplicate' })
+  })
+})

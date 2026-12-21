@@ -211,6 +211,7 @@ class ProviderConfigRead(BaseModel):
     is_enabled: bool
     is_visible: bool
     display_order: int
+    source: str = "direct"
     pricing_model: str = "payg"
     subscription_amount: float | None = None
     subscription_currency: str = "USD"
@@ -225,7 +226,7 @@ class ProviderConfigRead(BaseModel):
     def _remove_legacy_codex_tokens_from_extra(self):
         if self.provider == "codex":
             self.extra = codex_public_extra(self.extra)
-        elif self.provider == "claude_code":
+        if self.provider == "claude_code" or self.source == "t3_code":
             self.api_key_masked = "Not required"
         return self
 

@@ -18,6 +18,9 @@ provider API authoritatively reports.
 | [MiniMax Token Plan](/providers/minimax) | Token Plan `general` 5-hour and weekly percentage quota | No | Subscription | Requires a Token Plan Subscription Key, not PAYG; monthly marketing allowances are not live quota telemetry. |
 | [Custom HTTP](/providers/custom-http) | Operator-defined JSON metrics | Only when compatible monetary deltas are returned | Match upstream | Generic point history; advanced semantics are limited. |
 
+OpenAI Codex and OpenCode Go can also be read
+[through a T3 Code server](/integrations/t3-code) without a credential of their own.
+
 Credentials are encrypted at rest with Fernet before being written to the
 database.
 

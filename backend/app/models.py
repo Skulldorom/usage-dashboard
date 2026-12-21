@@ -75,6 +75,9 @@ class ProviderConfig(Base):
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     is_visible: Mapped[bool] = mapped_column(Boolean, default=True)
     display_order: Mapped[int] = mapped_column(Integer, default=0)
+    # Where measurements come from: "direct" (this provider's own adapter or
+    # collector) or "t3_code" (see T3Binding). Changing it starts a new revision.
+    source: Mapped[str] = mapped_column(String(16), default="direct", server_default="direct", nullable=False)
     pricing_model: Mapped[str] = mapped_column(String(16), default="payg", server_default="payg")
     subscription_amount: Mapped[float | None] = mapped_column(Numeric(12, 4), nullable=True)
     subscription_currency: Mapped[str] = mapped_column(String(3), default="USD", server_default="USD")
@@ -125,6 +128,69 @@ class ClaudeCodeCollector(Base):
     quota_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Per-window merged state; see app.providers.claude_code.merge_window.
     windows: Mapped[dict] = mapped_column(json_type(), default=dict, server_default="{}")
+
+
+class T3Connection(Base):
+    """A T3 Code server whose already collected quota snapshots may be imported.
+
+    A connection source, not a provider: accounts found on it are bound to
+    ordinary provider configs through ``T3Binding``.
+    """
+
+    __tablename__ = "t3_connections"
+    # A removed connection's id is never given to another one, whose settings a
+    # session that is still ending could then write to.
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    base_url: Mapped[str] = mapped_column(String(255))
+    encrypted_token: Mapped[str] = mapped_column(Text)
+    trusted_private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    allow_unaudited_version: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    sync_interval_seconds: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
+    stale_after_minutes: Mapped[int] = mapped_column(Integer, default=15, server_default="15")
+    # Incremented on every settings change so a sync that started under the old
+    # settings can never write its result.
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # Pinned on first contact and checked before the token is ever sent.
+    environment_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    server_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # A code from app.t3code.client.ERROR_MESSAGES, never upstream text.
+    latest_error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class T3Binding(Base):
+    """Ties one provider config to one account on one T3 Code provider instance."""
+
+    __tablename__ = "t3_bindings"
+    __table_args__ = (UniqueConstraint("connection_id", "instance_id", name="uq_t3_binding_instance"),)
+    provider_config_id: Mapped[int] = mapped_column(
+        ForeignKey("provider_configs.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    # NULL after the connection was removed: history stays, nothing is imported.
+    connection_id: Mapped[int | None] = mapped_column(ForeignKey("t3_connections.id", ondelete="SET NULL"))
+    instance_id: Mapped[str] = mapped_column(String(64))
+    driver: Mapped[str] = mapped_column(String(64))
+    # Keyed hashes "<login>:<workspace>"; the email address itself is never stored.
+    account_key: Mapped[str] = mapped_column(String(140), unique=True)
+    # Per-window last known state; see app.t3code.importer.merge_windows.
+    windows: Mapped[dict] = mapped_column(json_type(), default=dict, server_default="{}")
+    # T3's own timestamp for the reading, kept apart from when it was imported.
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    problem: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class UsageSnapshot(Base):

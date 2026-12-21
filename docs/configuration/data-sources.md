@@ -16,6 +16,9 @@ cost) for the portion of your AI usage that passes through it - which is
 especially useful for providers that expose little or no detailed usage
 information on their own.
 
+[T3 Code](/integrations/t3-code) is different and is configured separately: it does
+not add observed telemetry, but replaces how a provider's own quota is read.
+
 ## How it works
 
 Usage Dashboard polls a read-only Hermes usage endpoint on an interval,
