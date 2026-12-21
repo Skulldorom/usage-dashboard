@@ -34,6 +34,8 @@ PAYG connections without quotas show the selected spend source. Subscription
 providers without a quota say so rather than displaying 0%. The dot beside the name
 is the connection's [current status](./provider-health.md#the-status-dot); a **Range
 data incomplete** or **No data in range** label is about the selected range only.
+Quota windows show the latest stored reading, not the range, and update every minute
+together with the dot.
 
 See [Understanding quotas](./quotas.md) and
 [Provider health & errors](./provider-health.md).

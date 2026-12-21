@@ -11,7 +11,7 @@ import { api } from '../api.js'
 import ProviderHealthDot from '../components/ProviderHealthDot.jsx'
 import ProviderIcon from '../components/ProviderIcon.jsx'
 import { DEFAULT_RANGE, RANGE_OPTIONS, compactNumber, formatMoney, providerNameWithLabel, rangeToParams } from '../lib/analyticsFormat.js'
-import { providerHealth } from '../lib/providerHealth.js'
+import { currentQuotaWindows, nextExpiry, providerHealth } from '../lib/providerHealth.js'
 import { USAGE_READ_TIMEOUT_MS, USAGE_REFRESH_MS, useNow, useVisibleInterval } from '../lib/useClock.js'
 import {
   WORKLOAD_METRICS, economicsRows, metricDisplay, pricingQuality, providerUsageRows,
@@ -58,10 +58,10 @@ export function Overview({ hermes, economics, overview, selectedProvider }) {
   )
 }
 
-export function QuotaWindow({ window, quality }) {
-  const status = quotaStatus(window, quality)
+export function QuotaWindow({ window }) {
+  const status = quotaStatus(window)
   const used = window.used_pct
-  const tooltip = quotaTooltipLabel(window, quality)
+  const tooltip = quotaTooltipLabel(window)
   const conflict = quotaConflictNote(window)
   return (
     <Box className="usage-quota-window">
@@ -110,7 +110,7 @@ export function ProviderCard({ row, icon, health }) {
         {row.attributionAmbiguous && <Alert severity="info" sx={{ mt: 1.5 }}>Workload is shared across multiple {row.displayName.split(' - ')[0]} configs and is not guessed per config.</Alert>}
         {row.quotaWindows.length > 0 ? (
           <Grid container spacing={1.5} sx={{ mt: 0.5 }}>
-            {row.quotaWindows.map((window) => <Grid key={window.metric} size={{ xs: 12, md: row.quotaWindows.length > 1 ? 6 : 12 }}><QuotaWindow window={window} quality={row.quality} /></Grid>)}
+            {row.quotaWindows.map((window) => <Grid key={window.metric} size={{ xs: 12, md: row.quotaWindows.length > 1 ? 6 : 12 }}><QuotaWindow window={window} /></Grid>)}
           </Grid>
         ) : row.pricingModel === 'payg' ? (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>{row.cost.value === null ? 'Provider spend is unavailable for this range.' : `${costValue} · ${row.cost.label}${row.cost.coverage != null ? ` · ${row.cost.coverage}% pricing coverage` : ''}.`}</Typography>
@@ -236,12 +236,11 @@ function Breakdown({ hermes }) {
   )
 }
 
-function DataQuality({ hermes, overview }) {
+function DataQuality({ hermes, notCurrent }) {
   const [open, setOpen] = useState(false)
   const quality = pricingQuality(hermes)
   const healthy = (hermes?.sources || []).filter((source) => source.status === 'healthy').length
-  const stale = overview?.coverage?.stale_or_unavailable_provider_count || 0
-  const summary = [`${healthy}/${hermes?.sources?.length || 0} Hermes sources healthy`, stale ? `${stale} stale/unavailable providers` : 'provider snapshots current', quality.coverage === null ? 'pricing coverage unavailable' : `${Math.round(quality.coverage)}% priced`, `${quality.unpricedModels.length} unpriced models`].join(' · ')
+  const summary = [`${healthy}/${hermes?.sources?.length || 0} Hermes sources healthy`, notCurrent ? `${notCurrent} ${notCurrent === 1 ? 'provider' : 'providers'} not current` : 'provider readings current', quality.coverage === null ? 'pricing coverage unavailable' : `${Math.round(quality.coverage)}% priced`, `${quality.unpricedModels.length} unpriced models`].join(' · ')
   return (
     <Card component="section" variant="outlined" className="glass-panel"><CardContent>
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }} onClick={() => setOpen(!open)} role="button" aria-expanded={open}><Box><Typography variant="h6">Data sources & quality</Typography><Typography variant="body2" color="text.secondary">{summary}</Typography></Box><ExpandMoreRoundedIcon sx={{ transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .2s' }} /></Stack>
@@ -264,7 +263,7 @@ export default function UsageDashboardPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const loadGeneration = useRef(0)
-  const now = useNow()
+  const now = useNow((time) => nextExpiry(data.configs, time))
 
   useEffect(() => {
     let cancelled = false
@@ -309,7 +308,13 @@ export default function UsageDashboardPage() {
     scrolledNavigation.current = navigationKey
   }, [hash, navigationKey, loading])
 
-  const providerRows = useMemo(() => providerUsageRows(data.overview, data.economics, data.hermes), [data.overview, data.economics, data.hermes])
+  const historicalRows = useMemo(() => providerUsageRows(data.overview, data.economics, data.hermes), [data.overview, data.economics, data.hermes])
+  // Quota is a present value: it follows the stored reading the dot follows. All
+  // else on the page belongs to the selected range and keeps its loaded state.
+  const providerRows = useMemo(() => {
+    const items = new Map(data.configs.map((item) => [item.config.id, item]))
+    return historicalRows.map((row) => ({ ...row, quotaWindows: currentQuotaWindows(items.get(row.config_id), row.quotaWindows, now) }))
+  }, [historicalRows, data.configs, now])
   const healthById = useMemo(() => new Map(data.configs.map((item) => [item.config.id, providerHealth(item, now)])), [data.configs, now])
   const visibleRows = selectedId === 'all' ? providerRows : providerRows.filter((row) => String(row.config_id) === selectedId)
   const selectedProvider = visibleRows.length === 1 && selectedId !== 'all' ? visibleRows[0] : null
@@ -331,7 +336,7 @@ export default function UsageDashboardPage() {
       <UsageOverTime hermes={data.hermes} />
       <ValueTable economics={data.economics} hermes={data.hermes} />
       <Breakdown hermes={data.hermes} />
-      <DataQuality hermes={data.hermes} overview={data.overview} />
+      <DataQuality hermes={data.hermes} notCurrent={historicalRows.filter((row) => healthById.get(row.config_id)?.level !== 'live').length} />
     </Stack>}
   </>
 }

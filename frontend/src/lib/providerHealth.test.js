@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { providerHealth, quotaDisplay } from './providerHealth.js'
+import { currentAlerts, currentQuotaWindows, nextExpiry, providerHealth, quotaDisplay } from './providerHealth.js'
 
 const NOW = Date.parse('2026-06-01T12:00:00Z')
 const MINUTE = 60_000
@@ -84,8 +84,7 @@ describe('directly polled providers', () => {
   })
 
   it('reports a partial answer as incomplete', () => {
-    const item = direct('firecrawl', READINGS.firecrawl)
-    item.latest.status = 'degraded'
+    const item = direct('firecrawl', READINGS.firecrawl, { health: health('healthy', { is_partial: true }) })
     expect(providerHealth(item, NOW)).toMatchObject({ level: 'degraded', title: 'Incomplete' })
   })
 
@@ -94,8 +93,7 @@ describe('directly polled providers', () => {
   })
 
   it('has nothing usable when a successful response held no usage', () => {
-    const custom = direct('custom_http', [metric('Balance', null)])
-    custom.latest.status = 'degraded'
+    const custom = direct('custom_http', [metric('Balance', null)], { health: health('healthy', { is_partial: true }) })
     expect(providerHealth(custom, NOW)).toMatchObject({ level: 'unavailable' })
     expect(providerHealth(custom, NOW).guidance).toContain('Check the connection')
     expect(providerHealth(direct('codex', [metric('plan_type', 'plus'), metric('limit_reached', false)]), NOW).level).toBe('unavailable')
@@ -163,6 +161,139 @@ describe('direct quota windows', () => {
     const item = codex()
     item.latest.metrics[1].value = at(-HOUR)
     expect(providerHealth(item, NOW).level).toBe('live')
+  })
+})
+
+describe('missing quota windows', () => {
+  const session = [metric('session_remaining_percent', 40, '%'), metric('session_reset_at', at(HOUR))]
+  const partial = { health: health('healthy', { is_partial: true }) }
+
+  it.each([
+    ['a null percentage', [metric('weekly_remaining_percent', null, '%')]],
+    ['only a reset time', [metric('weekly_reset_at', at(48 * HOUR))]],
+  ])('is not live when a reported window has %s', (_, weekly) => {
+    const item = direct('codex', [...session, ...weekly], partial)
+    const result = providerHealth(item, NOW)
+    expect(result).toMatchObject({ level: 'degraded', title: 'Incomplete' })
+    expect(result.windows).toEqual([{ title: 'Weekly usage limit', note: 'Expected, but its usage is missing' }])
+    expect(quotaDisplay(item, NOW).sections[1]).toMatchObject({ status: 'missing', remaining: null, remainingLabel: 'Unavailable' })
+  })
+
+  it('does not warn about a window the account does not have', () => {
+    expect(providerHealth(direct('codex', session), NOW)).toMatchObject({ level: 'live', windows: [] })
+  })
+
+  it.each([['opencode-go'], ['minimax']])('covers %s', (provider) => {
+    const metrics = [metric('five_hour_used_percent', 10, '%'), metric('weekly_used_percent', null, '%')]
+    expect(providerHealth(direct(provider, metrics, partial), NOW)).toMatchObject({ level: 'degraded', title: 'Incomplete' })
+  })
+
+  it('covers windows without a section, and has nothing usable when all are missing', () => {
+    const review = direct('codex', [...session, metric('review_weekly_remaining_percent', null, '%')], partial)
+    expect(providerHealth(review, NOW).windows).toEqual([{ title: 'Review weekly', note: 'Expected, but its usage is missing' }])
+    expect(providerHealth(direct('codex', [metric('weekly_remaining_percent', null, '%')], partial), NOW).level).toBe('unavailable')
+  })
+})
+
+it('accepts usage per model as a reading when an account reports nothing else', () => {
+  expect(providerHealth(direct('opencode-go', [metric('models_used', [{ model: 'a', used: 1 }]), metric('exhausted', false)]), NOW).level).toBe('live')
+})
+
+describe('what expires between two reads', () => {
+  const metrics = [
+    metric('session_remaining_percent', 0, '%'), metric('session_reset_at', at(10 * MINUTE)),
+    metric('weekly_remaining_percent', 20, '%'), metric('weekly_reset_at', at(48 * HOUR)),
+  ]
+  const alert = (name, state) => ({ metric: name, value: 1, unit: '%', alert_state: state })
+  const alerts = [alert('session_remaining_percent', 'exhausted'), alert('weekly_remaining_percent', 'warning')]
+
+  it('lowers the severity when the window behind an alert resets', () => {
+    const item = direct('codex', metrics, { alerts, historical_alerts: [], alert_state: 'exhausted' })
+    expect(currentAlerts(item, NOW)).toEqual({ alerts, state: 'exhausted', historical: [] })
+    expect(currentAlerts(item, NOW + 10 * MINUTE)).toEqual({ alerts: [alerts[1]], state: 'warning', historical: [alerts[0]] })
+    expect(currentAlerts(item, NOW + 49 * HOUR).state).toBe('normal')
+  })
+
+  it('never lists a normal state as history', () => {
+    const item = direct('codex', metrics, { alerts: [alert('session_remaining_percent', 'normal')] })
+    expect(currentAlerts(item, NOW + 10 * MINUTE)).toEqual({ alerts: [], state: 'normal', historical: [] })
+  })
+
+  it('ends billing alerts with the billing period', () => {
+    const item = direct('firecrawl', [metric('usage_percent', 99, '%'), metric('plan_credits', 500), metric('billing_period_end', at(MINUTE))], { alerts: [alert('usage_percent', 'critical')] })
+    expect(currentAlerts(item, NOW).state).toBe('critical')
+    expect(currentAlerts(item, NOW + MINUTE).state).toBe('normal')
+    expect(providerHealth(item, NOW + MINUTE).level).toBe('unavailable')
+  })
+
+  it('follows each source: T3 Code readings also age, Claude Code quota only resets', () => {
+    const windows = { session: { status: 'current', resets_at: at(HOUR), observed_at: at(-MINUTE), fresh_until: at(5 * MINUTE) } }
+    const t3 = direct('codex', metrics.slice(0, 2), { alerts: alerts.slice(0, 1) })
+    t3.config.source = 't3_code'
+    t3.latest.raw = { t3_code: { state: 'current', windows } }
+    expect(currentAlerts(t3, NOW).state).toBe('exhausted')
+    expect(currentAlerts(t3, NOW + 5 * MINUTE)).toMatchObject({ state: 'normal', historical: [alerts[0]] })
+
+    const five = { status: 'recently_changed', resets_at: at(HOUR), last_changed_at: at(-MINUTE), fresh_until: at(20 * MINUTE) }
+    const claude = direct('claude_code', [metric('five_hour_used_percent', 95, '%'), metric('five_hour_reset_at', at(HOUR))], { alerts: [alert('five_hour_used_percent', 'critical')] })
+    claude.latest.raw = { collector: { state: 'connected', windows: { five_hour: five } } }
+    expect(currentAlerts(claude, NOW + 30 * MINUTE).state).toBe('critical')
+    expect(currentAlerts(claude, NOW + HOUR).state).toBe('normal')
+  })
+
+  it('knows the next moment something expires', () => {
+    expect(nextExpiry([direct('codex', metrics)], NOW)).toBe(NOW + 10 * MINUTE)
+    expect(nextExpiry([direct('codex', metrics)], NOW + 10 * MINUTE)).toBe(NOW + 115 * MINUTE)
+    expect(nextExpiry([{ config: {}, latest: null }], NOW)).toBeNull()
+    expect(nextExpiry(undefined, NOW)).toBeNull()
+  })
+})
+
+describe('current quota windows for the usage page', () => {
+  const rows = [
+    { metric: 'session_remaining_percent', label: 'session', used_pct: 10, source: 'snapshot', reset_at: at(-HOUR) },
+    { metric: 'weekly_remaining_percent', label: 'weekly', used_pct: 20, source: 'snapshot' },
+  ]
+  const metrics = [
+    metric('session_remaining_percent', 40, '%'), metric('session_reset_at', at(10 * MINUTE)),
+    metric('weekly_remaining_percent', 0, '%'), metric('weekly_reset_at', at(48 * HOUR)),
+  ]
+
+  it('takes values, resets and freshness from the latest reading', () => {
+    const item = direct('codex', metrics)
+    const [session, weekly] = currentQuotaWindows(item, rows, NOW)
+    expect(session).toMatchObject({ label: 'session', source: 'snapshot', used_pct: 60, remaining_pct: 40, reset_at: at(10 * MINUTE), is_expired: false, is_stale: false })
+    expect(weekly).toMatchObject({ used_pct: 100, remaining_pct: 0 })
+    expect(currentQuotaWindows(item, rows, NOW + 11 * MINUTE)[0]).toMatchObject({ used_pct: null, reset_at: null, is_expired: true, is_stale: false })
+    expect(currentQuotaWindows(item, rows, NOW + 116 * MINUTE)[1]).toMatchObject({ used_pct: 100, is_stale: true })
+  })
+
+  it('shows a window that appeared since, and no old value for one that is gone', () => {
+    const windows = currentQuotaWindows(direct('codex', metrics.slice(2)), rows.slice(0, 1), NOW)
+    expect(windows.map(({ label, used_pct }) => [label, used_pct])).toEqual([['session', null], ['weekly', 100]])
+  })
+
+  it('reads windows that have no section, and quotas in money or credits', () => {
+    const one = (provider, metrics, name) => currentQuotaWindows(direct(provider, metrics), [{ metric: name, label: 'x' }], NOW)[0].used_pct
+    expect(one('firecrawl', [metric('usage_percent', 12.5, '%')], 'usage_percent')).toBe(12.5)
+    expect(one('openrouter', [metric('limit_remaining', 5, 'credits'), metric('limit', 20, 'credits')], 'limit_remaining')).toBe(75)
+    expect(one('openrouter', [metric('limit_remaining', null, 'credits')], 'limit_remaining')).toBeNull()
+    expect(one('opencode-go', [{ ...metric('weekly_remaining', 15, 'USD'), maximum: 60 }], 'weekly_remaining')).toBe(75)
+  })
+
+  it('keeps the loaded windows when the provider is not in the stored state', () => {
+    expect(currentQuotaWindows(undefined, rows, NOW)).toBe(rows)
+  })
+
+  it('keeps conflicts, idle values and an offline collector apart', () => {
+    const window = { status: 'last_known', resets_at: at(3 * HOUR), last_changed_at: at(-HOUR), fresh_until: at(-MINUTE), conflict: { used_percent: 20 } }
+    const claude = (view, healthy) => {
+      const item = direct('claude_code', [metric('five_hour_used_percent', 30, '%'), metric('five_hour_reset_at', at(3 * HOUR))], { health: healthy })
+      item.latest.raw = { collector: { state: 'last_known', connection: 'connected', uncertain: true, windows: { five_hour: window }, ...view } }
+      return currentQuotaWindows(item, [], NOW)
+    }
+    expect(claude({}, health())).toEqual([expect.objectContaining({ label: '5h', used_pct: 30, is_stale: false, is_uncertain: true, conflicting_used_pct: 20 })])
+    expect(claude({ state: 'collector_offline', connection: 'offline' }, health('stale'))[0].is_stale).toBe(true)
   })
 })
 
@@ -243,12 +374,31 @@ describe('Claude Code collector', () => {
     expect(result.windows).toEqual([{ title: 'Weekly usage limit', note: 'Not reported' }])
   })
 
-  it('does not take a heartbeat for fresh quota', () => {
-    const item = claude('last_known', { five_hour: window('recently_changed'), weekly: window('last_known') })
-    expect(providerHealth(item, NOW)).toMatchObject({ level: 'degraded', title: 'Last known quota' })
-    const aging = claude('connected', { five_hour: window('recently_changed') })
-    aging.health.fresh_until = at(2 * HOUR)
-    expect(providerHealth(aging, NOW + 21 * MINUTE)).toMatchObject({ level: 'degraded', title: 'Last known' })
+  it('neither warns about a normal pause nor takes a heartbeat for fresh quota', () => {
+    const item = claude('last_known', { five_hour: window('recently_changed'), weekly: window('last_known') }, { view: { connection: 'connected' } })
+    const active = providerHealth(item, NOW)
+    expect(active).toMatchObject({ level: 'live', steady: true, title: 'Unchanged', problem: null })
+    item.latest.raw.collector.last_payload_at = at(-2 * HOUR)
+    const idle = providerHealth(item, NOW)
+    expect(idle).toMatchObject({ level: 'live', steady: true, title: 'Idle', problem: null })
+    expect(idle.guidance).toContain('does not prove that the quota is current')
+    expect(fact(idle, 'Collector')).toBe('Connected')
+    expect(fact(idle, 'Last Claude Code report')).not.toBe(fact(idle, 'Weekly quota last changed'))
+    expect(idle.windows).toEqual([{ title: 'Weekly usage limit', note: 'No recent change, last changed 10 minutes ago' }])
+  })
+
+  it('goes from live to idle to stale on an open page, and back with a new value', () => {
+    const item = claude('connected', { five_hour: window('recently_changed', { resets_at: at(20 * HOUR) }) })
+    item.health.fresh_until = at(350 * MINUTE)
+    expect(providerHealth(item, NOW)).toMatchObject({ level: 'live', steady: false, title: 'Live' })
+    expect(providerHealth(item, NOW + 21 * MINUTE)).toMatchObject({ level: 'live', steady: true, title: 'Idle' })
+    expect(providerHealth(item, NOW + 351 * MINUTE)).toMatchObject({ level: 'degraded', steady: false, title: 'Stale' })
+    expect(providerHealth(claude('connected', { five_hour: window('recently_changed') }), NOW).steady).toBe(false)
+  })
+
+  it('warns when the newest report could not be fully used', () => {
+    const item = claude('connected', { five_hour: window('recently_changed') }, { view: { incomplete: true, message: 'Not fully used' } })
+    expect(providerHealth(item, NOW)).toMatchObject({ level: 'degraded', title: 'Incomplete', problem: 'Not fully used' })
   })
 
   it('stops being live when the collector goes silent on an open page', () => {

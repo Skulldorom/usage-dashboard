@@ -6,7 +6,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.health import default_max_stale_age, derive_health, is_success, reset_window_metrics
+from app.health import (
+    is_current,
+    is_partial_reading,
+    missing_windows,
+    default_max_stale_age,
+    derive_health,
+    is_success,
+    reset_window_metrics,
+)
 
 NOW = datetime(2026, 8, 22, 12, 0, 0, tzinfo=UTC)
 STALE = timedelta(hours=4)
@@ -176,3 +184,63 @@ def test_reset_window_metrics_only_name_windows_that_ended_since_the_reading():
     # Reported as already reset: the reading may well be about the new window.
     assert reset_window_metrics(metrics, NOW, NOW) == set()
     assert reset_window_metrics(None, None, NOW) == set()
+
+
+def test_reset_covers_billing_periods_and_combined_flags():
+    past = (NOW - timedelta(minutes=1)).isoformat()
+    observed = NOW - timedelta(minutes=30)
+    names = ("usage_percent", "credits_used", "credits_remaining", "plan_credits")
+    billing = [{"label": name, "value": 5} for name in names] + [{"label": "billing_period_end", "value": past}]
+    assert reset_window_metrics(billing, observed, NOW) == {"usage_percent", "credits_used", "credits_remaining"}
+    window = [{"label": "weekly_used_percent", "value": 100}, {"label": "exhausted", "value": True}]
+    assert reset_window_metrics(window + [{"label": "weekly_reset_at", "value": past}], observed, NOW) == {
+        "weekly_used_percent",
+        "exhausted",
+    }
+
+
+def test_missing_windows_are_told_apart_from_windows_that_do_not_apply():
+    later = (NOW + timedelta(hours=1)).isoformat()
+    metrics = [
+        {"label": "five_hour_reset_at", "value": later},
+        {"label": "weekly_used_percent", "value": None},
+        {"label": "weekly_remaining_percent", "value": None},
+        {"label": "monthly_remaining", "value": 0},
+        {"label": "monthly_reset_at", "value": later},
+        {"label": "limit_remaining", "value": None},
+        {"label": "usage_percent", "value": None},
+    ]
+    assert missing_windows(metrics) == {"five_hour", "weekly"}
+    assert missing_windows([{"label": "weekly_used_percent", "value": 0}]) == set()
+    assert missing_windows(None) == set()
+
+
+@pytest.mark.parametrize(
+    ("status", "metrics", "custom", "partial"),
+    [
+        ("healthy", {"weekly_used_percent": 0}, False, False),
+        ("degraded", {"weekly_used_percent": 100, "exhausted": True}, False, False),
+        ("degraded", {"available": False, "total_balance": 0}, False, False),
+        ("degraded", {"credits_remaining": 5}, False, True),
+        ("degraded", {"weekly_used_percent": None, "session_used_percent": 100, "exhausted": True}, False, True),
+        ("healthy", {"plan_type": "plus", "limit_reached": False}, False, True),
+        ("healthy", {"available": False}, True, False),
+        ("healthy", {"note_reset_at": "tomorrow"}, True, False),
+        ("degraded", {"balance": None}, True, True),
+        ("error", {}, False, False),
+    ],
+)
+def test_partial_reading(status, metrics, custom, partial):
+    rows = [{"label": label, "value": value} for label, value in metrics.items()]
+    assert is_partial_reading(status, rows, custom=custom) is partial
+
+
+def test_is_current_needs_a_recent_complete_reading_of_the_present_window():
+    metrics = [
+        {"label": "weekly_used_percent", "value": 100},
+        {"label": "weekly_reset_at", "value": (NOW + timedelta(minutes=5)).isoformat()},
+    ]
+    assert is_current(_health(), metrics, NOW, NOW) is True
+    assert is_current(_health(), metrics, NOW, NOW + timedelta(minutes=5)) is False
+    assert is_current(_health(is_partial=True), metrics, NOW, NOW) is False
+    assert is_current(_health(latest_status="error"), metrics, NOW, NOW) is False

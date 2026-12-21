@@ -23,8 +23,18 @@ export function useVisibleInterval(callback, intervalMs) {
 }
 
 // The current time for ages and expiry. Ticking costs a render, not a request.
-export function useNow(intervalMs = 15_000) {
+// ``nextChange(now)`` may name the next moment something on the page expires, so
+// that it expires then and not at the following tick.
+export function useNow(nextChange, intervalMs = 15_000) {
   const [now, setNow] = useState(() => Date.now())
   useVisibleInterval(() => setNow(Date.now()), intervalMs)
+  const next = nextChange?.(now)
+  useEffect(() => {
+    // Anything later is covered by a tick, which runs this again.
+    const wait = next - Date.now()
+    if (!(wait <= intervalMs)) return undefined
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, wait))
+    return () => window.clearTimeout(timer)
+  }, [next, now, intervalMs])
   return now
 }

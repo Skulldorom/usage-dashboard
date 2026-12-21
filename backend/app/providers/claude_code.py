@@ -83,6 +83,7 @@ _STATE_MESSAGE = {
 
 
 _CONFLICT_MESSAGE = "Conflicting readings; showing the highest"
+_REJECTED_MESSAGE = "The latest report from Claude Code could not be fully used"
 
 
 def as_utc(value: datetime | None) -> datetime | None:
@@ -299,12 +300,19 @@ def collector_view(collector: Any | None, now: datetime | None = None) -> dict[s
     else:
         state = {"invalid": INVALID_DATA, "awaiting": AWAITING_DATA, RECENTLY_CHANGED: CONNECTED}.get(quota, quota)
 
+    # The values shown are older than the report that was rejected.
+    incomplete = bool(known and error)
+    message = _quota_message(state, window_views, reset_at)
+    if incomplete and connection == "connected":
+        message = f"{message}. {_REJECTED_MESSAGE}" if message else _REJECTED_MESSAGE
+
     return {
         "state": state,
-        "message": _quota_message(state, window_views, reset_at),
+        "message": message,
         "connection": connection,
         "quota": quota,
         "uncertain": any(view["conflict"] for view in window_views.values()),
+        "incomplete": incomplete,
         "windows": window_views,
         "last_heartbeat_at": _iso(heartbeat),
         "last_delivery_at": _iso(getattr(collector, "last_delivery_at", None)),
@@ -345,6 +353,9 @@ def health_for_view(view: dict[str, Any], now: datetime | None = None) -> dict[s
         "age_seconds": max((now - changed).total_seconds(), 0.0) if changed else None,
         "is_stale": status == "stale",
         "fresh_until": fresh_until,
+        # Conflicting reports, or a newest report that was not fully usable, leave
+        # doubt about values that are otherwise recent enough.
+        "is_partial": view["uncertain"] or view["incomplete"],
     }
 
 

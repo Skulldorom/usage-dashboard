@@ -68,8 +68,12 @@ def test_parser_skips_missing_percent_windows_without_fabricating_dates():
     assert by_label["five_hour_used_percent"].value == 33
     assert by_label["five_hour_remaining_percent"].value == 67
     assert "five_hour_reset_at" not in by_label
-    assert "weekly_used_percent" not in by_label
+    # Reported without a percentage: unknown, not zero and not inapplicable.
+    assert by_label["weekly_used_percent"].value is None
+    assert by_label["weekly_remaining_percent"].value is None
+    # Not reported at all: the window does not apply.
     assert "monthly_used_percent" not in by_label
+    assert usage.status == "healthy" and usage.summary == "OpenCode Go - 33% 5h"
 
 
 def test_parser_extracts_all_three_windows():

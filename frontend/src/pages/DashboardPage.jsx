@@ -21,7 +21,7 @@ import ProviderHealthDot from "../components/ProviderHealthDot.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
 import { providerNameWithLabel } from "../lib/analyticsFormat.js";
 import { subscriptionCommitment } from "../lib/claudeCodeCollector.js";
-import { providerHealth, quotaDisplay } from "../lib/providerHealth.js";
+import { currentAlerts, nextExpiry, providerHealth, quotaDisplay } from "../lib/providerHealth.js";
 import { isT3Source } from "../lib/t3Code.js";
 import { USAGE_READ_TIMEOUT_MS, USAGE_REFRESH_MS, useNow, useVisibleInterval } from "../lib/useClock.js";
 import {
@@ -501,14 +501,13 @@ function QuotaSection({ section, displayName }) {
 }
 
 export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
-  const { config, latest, last_good, alerts, alert_state, historical_alerts } = item;
+  const { config, latest, last_good } = item;
   const health = providerHealth(item, now);
+  const { alerts, state: alertState, historical } = currentAlerts(item, now);
   const display = last_good || latest;
   const displayName = providerNameWithLabel(config.provider, config.label, { disambiguate });
   const alertClass =
-    alert_state && alert_state !== "normal"
-      ? `provider-alert-${alert_state}`
-      : "";
+    alertState !== "normal" ? `provider-alert-${alertState}` : "";
   const providerUsageUrl = PROVIDER_USAGE_URLS[config.provider];
   const metrics = display?.metrics || [];
   const firecrawlComposite =
@@ -578,18 +577,18 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
             {summary}
           </Typography>
         )}
-        {alertSeverity(alert_state) && (
-          <Alert severity={alertSeverity(alert_state)} sx={{ mt: 1.5 }}>
-            {alertMessage(alerts, alert_state)}
+        {alertSeverity(alertState) && (
+          <Alert severity={alertSeverity(alertState)} sx={{ mt: 1.5 }}>
+            {alertMessage(alerts, alertState)}
           </Alert>
         )}
-        {historical_alerts?.map((alert, index) => (
+        {historical.map((alert, index) => (
           <Typography key={index} variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
             Last known · {alertMessage([alert], alert.alert_state)}
           </Typography>
         ))}
         <Stack>
-          {firecrawlComposite ? (
+          {firecrawlComposite && resetPrefixes.length === 0 ? (
             <Box className="metric-row">
               <Stack
                 className="metric-header"
@@ -626,7 +625,8 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
                   </Typography>
                 </Box>
               )}
-              {listMetrics.map((metric) => {
+              {/* A breakdown, such as usage per model, is not a single value. */}
+              {listMetrics.filter(({ value }) => value === null || typeof value !== "object").map((metric) => {
                 const reset = inResetWindow(metric.label, resetPrefixes);
                 const percent = reset ? null : metricPercent(metric, config.provider);
                 const value = reset ? "Unavailable" : formatMetricValue(metric, config.provider, percent);
@@ -680,7 +680,7 @@ export default function DashboardPage() {
   const refreshExpiredBatch = useRef(null);
   const manualLoading = useRef(false);
   const readFailed = useRef(false);
-  const now = useNow();
+  const now = useNow((time) => nextExpiry(items, time));
 
   // Reads what the server already holds; it never contacts a provider. A manual
   // load wins over it, and only one background read runs at a time.

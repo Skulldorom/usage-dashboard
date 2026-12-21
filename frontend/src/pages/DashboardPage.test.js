@@ -81,6 +81,14 @@ it("gives every card one dot and only shows warnings that need the user", async 
   expect(cards()[5].textContent.split("Could not resolve host")).toHaveLength(2);
 });
 
+it("does not print a breakdown as a value", async () => {
+  vi.spyOn(api, "usage").mockResolvedValue([provider(1, "opencode-go", { metrics: [{ label: "models_used", value: [{ model: "a" }] }, { label: "exhausted", value: false }] })]);
+  await render();
+  expect(level(cards()[0])).toBe("live");
+  expect(cards()[0].textContent).toContain("exhausted");
+  expect(cards()[0].textContent).not.toMatch(/models used|object/);
+});
+
 it("keeps a dashboard-wide warning when usage cannot be loaded", async () => {
   vi.spyOn(api, "usage").mockRejectedValue(new Error("Backend unavailable"));
   await act(async () => root.render(createElement(DashboardPage)));
@@ -154,6 +162,31 @@ describe("while the page stays open", () => {
     expect(level(cards()[0])).toBe("live");
     expect(poll).not.toHaveBeenCalled();
     expect(usage).toHaveBeenCalledTimes(4);
+  });
+
+  it("ends an alert and its highlight the moment the window resets, until a new reading", async () => {
+    const codex = (used, resetsIn, state) => provider(1, "codex", {
+      metrics: [{ label: "session_remaining_percent", value: 100 - used, unit: "%" }, { label: "session_reset_at", value: ago(-resetsIn) }],
+      alerts: [{ metric: "session_remaining_percent", value: 100 - used, unit: "%", alert_state: state }],
+      alert_state: state,
+    });
+    const usage = vi.spyOn(api, "usage").mockResolvedValue([codex(97, 20_000, "critical")]);
+    await render();
+    const highlighted = () => cards()[0].classList.contains("provider-alert-critical");
+    expect(highlighted()).toBe(true);
+    await advance(19_000);
+    expect(highlighted()).toBe(true);
+    await advance(1_100);
+    expect(usage).toHaveBeenCalledTimes(1);
+    expect(highlighted()).toBe(false);
+    expect(cards()[0].querySelector('[role="alert"]')).toBeNull();
+    expect(cards()[0].textContent).toContain("Last known · Threshold critical");
+    expect(level(cards()[0])).toBe("unavailable");
+
+    usage.mockResolvedValue([codex(95, HOUR, "critical")]);
+    await advance(60_000);
+    expect(highlighted()).toBe(true);
+    expect(cards()[0].textContent).not.toContain("Last known");
   });
 
   it("never overlaps reads and lets a manual load win", async () => {

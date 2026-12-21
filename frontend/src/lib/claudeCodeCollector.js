@@ -12,8 +12,8 @@ export const COLLECTOR_STATES = {
   awaiting_collector: { severity: 'info', label: 'Waiting for the collector', detail: 'No collector has connected with the current credential yet.' },
   awaiting_data: { severity: 'info', label: 'Connected, waiting for quota', detail: 'The collector is connected. Quota arrives after Claude Code next receives a response in your normal use.' },
   connected: { severity: 'success', label: 'Quota changed recently', detail: 'Every reported window changed recently. Claude Code does not say when Anthropic measured it.' },
-  last_known: { severity: 'success', label: 'Last known quota', detail: 'The collector is online. At least one window has not changed recently, for example because Claude Code is idle.' },
-  partly_stale: { severity: 'warning', label: 'One window is out of date', detail: 'The collector is online, but only one of the two windows changed recently.' },
+  last_known: { severity: 'success', label: 'No recent quota change', detail: 'The collector is online and no window is out of date. A percentage stays the same while Claude Code is idle.' },
+  partly_stale: { severity: 'warning', label: 'One window is out of date', detail: 'The collector is online, but one of the two windows has reset or has not changed for several hours. New values arrive with your next Claude Code response.' },
   stale: { severity: 'warning', label: 'Stale quota', detail: 'The collector is online, but quota has not changed for several hours. Usage on other devices may be missing.' },
   expired: { severity: 'warning', label: 'Window reset, waiting for new quota', detail: 'The last reported window has reset. New values arrive with your next Claude Code response.' },
   collector_offline: { severity: 'warning', label: 'Collector offline', detail: 'The collector stopped reporting. Check its service on the Claude Code machine.' },
@@ -71,11 +71,20 @@ const CLAUDE_CODE_WINDOWS = [
 export const CLAUDE_CODE_LIMIT_METRIC_LABELS = CLAUDE_CODE_WINDOWS.flatMap(({ prefix }) =>
   ['remaining_percent', 'used_percent', 'reset_at'].map((suffix) => `${prefix}_${suffix}`))
 
+// Whether the collector reports says nothing about the age of the quota.
+const CONNECTIONS = {
+  connected: 'Connected',
+  offline: 'Offline',
+  awaiting: 'Waiting for the first connection',
+  not_configured: 'Not set up',
+  revoked: 'Credential revoked',
+}
+
 const WINDOW_NOTES = {
   unavailable: 'Not reported by Claude Code yet.',
   expired: 'This window has reset. Waiting for new data from Claude Code.',
   stale: 'Stale: no change reported for several hours.',
-  last_known: 'Last known value.',
+  last_known: 'Last known value: no recent change.',
 }
 
 function trimPercent(value) {
@@ -116,7 +125,7 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
 export function claudeCodeStatusLines(view) {
   const when = (value) => (value ? formatDateTime(value) : 'Never')
   return [
-    { label: 'Collector', value: collectorStateMeta(view).label },
+    { label: 'Collector', value: CONNECTIONS[view?.connection] || collectorStateMeta(view).label },
     { label: 'Collector last seen', value: when(view?.last_heartbeat_at) },
     { label: 'Last Claude Code report', value: when(view?.last_payload_at) },
     ...CLAUDE_CODE_WINDOWS.map(({ prefix, name }) => ({

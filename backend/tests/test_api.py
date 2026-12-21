@@ -2247,7 +2247,9 @@ async def test_old_successful_collection_does_not_stay_healthy(db_session):
 
 @pytest.mark.asyncio
 async def test_recent_collection_reports_its_deadline(db_session):
-    row, page = await _health_fixture(db_session, age=timedelta(minutes=1), metrics=[])
+    row, page = await _health_fixture(
+        db_session, age=timedelta(minutes=1), metrics=[{"label": "weekly_remaining_percent", "value": 0, "unit": "%"}]
+    )
     assert row["health"]["status"] == "healthy"
     left = datetime.fromisoformat(row["health"]["fresh_until"]) - datetime.now(UTC)
     assert timedelta(0) < left < timedelta(minutes=2 * settings.auto_poll_interval_minutes)
@@ -2272,3 +2274,112 @@ async def test_alert_of_a_reset_direct_window_becomes_historical(db_session):
     assert row["alert_state"] == "critical" and row["health"]["status"] == "healthy"
     assert [alert["metric"] for alert in row["alerts"]] == ["weekly_remaining_percent"]
     assert [alert["metric"] for alert in row["historical_alerts"]] == ["session_remaining_percent"]
+
+
+async def _homepage_fixture(db_session, provider, metrics, *, status="healthy", age=timedelta(minutes=10), error=None):
+    async with db_session() as session:
+        config = ProviderConfig(provider=provider, label="main", encrypted_api_key="encrypted")
+        session.add(config)
+        await session.flush()
+        checked_at = datetime.now(UTC) - age
+        rows = [(status, metrics, None, checked_at)]
+        if error:
+            rows.append(("error", {}, error, checked_at + timedelta(minutes=1)))
+        for state, values, message, when in rows:
+            session.add(
+                UsageSnapshot(
+                    provider_config_id=config.id,
+                    provider=provider,
+                    status=state,
+                    summary="42% session left",
+                    metrics=[{"label": label, "value": value} for label, value in values.items()],
+                    raw={},
+                    error=message,
+                    checked_at=when,
+                )
+            )
+        await session.commit()
+    auth = {"Authorization": "Bearer test-admin-session-token-123"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=auth) as client:
+        response = await client.get("/api/v1/homepage")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+
+def _soon(minutes):
+    return (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [None, "Provider request timed out"])
+async def test_homepage_drops_a_percentage_when_its_window_resets(db_session, error):
+    metrics = {
+        "session_remaining_percent": 42,
+        "session_reset_at": _soon(-5),
+        "weekly_remaining_percent": 80,
+        "weekly_reset_at": _soon(600),
+    }
+    page = await _homepage_fixture(db_session, "codex", metrics, error=error)
+    (row,) = page["list"]
+    assert row["value"] == "Session reset • Weekly 80%"
+    assert row["status"] == ("stale" if error else "degraded")
+    assert (page["healthy_providers"], page["degraded_providers"]) == (0, 1)
+    assert "codex_main_session_remaining_percent" not in page["metrics"]
+    if not error:
+        assert page["metrics"]["codex_main_weekly_remaining_percent"] == 80
+    assert "42" not in row["value"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "metrics", "value"),
+    [
+        ("codex", {"session_remaining_percent": 42, "session_reset_at": -5}, "Session reset"),
+        (
+            "firecrawl",
+            {"credits_remaining": 42, "usage_percent": 42, "plan_credits": 100, "billing_period_end": -5},
+            "Quota reset; waiting for a new reading",
+        ),
+        (
+            "codex",
+            {"review_weekly_remaining_percent": 42, "review_weekly_reset_at": -5},
+            "Quota reset; waiting for a new reading",
+        ),
+    ],
+)
+async def test_homepage_never_falls_back_to_a_summary_from_before_a_reset(db_session, provider, metrics, value):
+    metrics = {key: _soon(entry) if entry == -5 else entry for key, entry in metrics.items()}
+    page = await _homepage_fixture(db_session, provider, metrics)
+    assert page["list"][0]["value"] == value
+    assert 42 not in page["metrics"].values()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "status", "metrics", "healthy"),
+    [
+        ("opencode-go", "degraded", {"five_hour_used_percent": 100, "exhausted": True}, 1),
+        ("minimax", "degraded", {"weekly_used_percent": 100, "exhausted": True}, 1),
+        ("deepseek", "degraded", {"available": False, "total_balance": 0}, 1),
+        ("firecrawl", "degraded", {"credits_remaining": 5}, 0),
+        ("codex", "healthy", {"session_remaining_percent": 50, "weekly_remaining_percent": None}, 0),
+        ("codex", "healthy", {"weekly_remaining_percent": 0}, 1),
+    ],
+)
+async def test_homepage_counts_follow_the_reading_not_the_usage(db_session, provider, status, metrics, healthy):
+    page = await _homepage_fixture(db_session, provider, metrics, status=status)
+    assert (page["healthy_providers"], page["degraded_providers"]) == (healthy, 1 - healthy)
+    assert page["list"][0]["status"] == ("healthy" if healthy else "degraded")
+    assert "None" not in page["list"][0]["value"]
+
+
+@pytest.mark.asyncio
+async def test_homepage_leaves_nested_provider_details_out_of_flat_metrics(db_session):
+    groups = [{"model": "general", "weekly_used_percent": 42}]
+    page = await _homepage_fixture(db_session, "minimax", {"resource_groups": groups, "weekly_used_percent": 42})
+    auth = {"Authorization": "Bearer test-admin-session-token-123"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=auth) as client:
+        response = await client.get("/api/v1/usage")
+    assert response.status_code == 200
+    assert response.json()[0]["latest"]["metrics"][0]["value"] == groups
+    assert page["metrics"] == {"minimax_main_weekly_used_percent": 42}

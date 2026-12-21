@@ -3,6 +3,7 @@ import errno
 import html
 import logging
 import threading
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -35,7 +36,16 @@ from app.core.config import settings
 from app.core.crypto import CryptoError, CryptoService
 from app.core.thresholds import build_alerts, provider_alert_state
 from app.database import engine, get_session
-from app.health import default_max_stale_age, derive_health, reset_window_metrics
+from app.health import (
+    DEGRADED,
+    HEALTHY,
+    default_max_stale_age,
+    derive_health,
+    is_current,
+    is_partial_reading,
+    is_success,
+    reset_window_metrics,
+)
 from app.models import (
     ApiToken,
     ClaudeCodeCollector,
@@ -350,7 +360,11 @@ def _format_homepage_number(value: float | int | str | bool | None) -> str:
     return str(value)
 
 
-def _homepage_usage_text(metrics: list[dict], summary: str | None, provider: str | None = None) -> str:
+def _homepage_usage_text(
+    metrics: list[dict], summary: str | None, provider: str | None = None, reset: Collection[str] = ()
+) -> str:
+    """Quota or balance text. ``reset`` names metrics whose window has reset since."""
+    metrics = [metric for metric in metrics if metric.get("value") is not None]
     labeled_metrics = {
         str(metric.get("label") or "").lower().replace("-", "_").replace(" ", "_"): metric for metric in metrics
     }
@@ -371,12 +385,19 @@ def _homepage_usage_text(metrics: list[dict], summary: str | None, provider: str
         ),
     }.get(provider, ())
     window_parts = [
-        f"{title} {_format_homepage_number(labeled_metrics[metric_name].get('value'))}%"
+        f"{title} reset"
+        if metric_name in reset
+        else f"{title} {_format_homepage_number(labeled_metrics[metric_name].get('value'))}%"
         for title, metric_name in quota_windows
-        if metric_name in labeled_metrics and labeled_metrics[metric_name].get("value") is not None
+        if metric_name in labeled_metrics
     ]
     if window_parts:
         return " • ".join(window_parts)
+    if reset:
+        # The summary was written for the old window, so it cannot be used either.
+        metrics = [metric for metric in metrics if metric.get("label") not in reset]
+        labeled_metrics = {label: metric for label, metric in labeled_metrics.items() if label not in reset}
+        summary = "Quota reset; waiting for a new reading"
 
     usage_percent = labeled_metrics.get("usage_percent")
     credits_remaining = labeled_metrics.get("credits_remaining")
@@ -412,6 +433,12 @@ def _provider_display_name(provider: str) -> str:
         return provider.replace("_", " ").replace("-", " ").title() or "Provider"
 
 
+def _reset_metrics(row: dict) -> set[str]:
+    """Metrics of a ``usage`` row whose window has reset since they were read."""
+    display = row.get("last_good") or row["latest"]
+    return reset_window_metrics(display.metrics, display.checked_at, datetime.now(UTC)) if display else set()
+
+
 def _homepage_provider_rows(rows: list[dict]) -> list[HomepageProviderRow]:
     provider_rows = []
     provider_counts = {
@@ -425,12 +452,12 @@ def _homepage_provider_rows(rows: list[dict]) -> list[HomepageProviderRow]:
         latest = row["latest"]
         last_good = row.get("last_good")
         health = row.get("health") or {}
-        status = health.get("status") or (latest.status if latest else "unknown")
-        # Health collapses a provider-level "degraded" (successful but partial)
-        # into "healthy"; surface the provider's own signal when present.
-        if status == "healthy" and latest is not None and latest.status == "degraded":
-            status = "degraded"
         display = last_good if last_good is not None else latest
+        reset = _reset_metrics(row)
+        status = health.get("status") or "unknown"
+        # A recent collection can still be incomplete or describe a past window.
+        if status == HEALTHY and (reset or health.get("is_partial")):
+            status = DEGRADED
         provider_name = _provider_display_name(cfg.provider)
         provider_rows.append(
             HomepageProviderRow(
@@ -442,7 +469,7 @@ def _homepage_provider_rows(rows: list[dict]) -> list[HomepageProviderRow]:
                     if display and cfg.source == t3_importer.SOURCE
                     else _claude_code_homepage_text(display)
                     if display and cfg.provider == claude_code.PROVIDER_ID
-                    else _homepage_usage_text(display.metrics, display.summary, cfg.provider)
+                    else _homepage_usage_text(display.metrics, display.summary, cfg.provider, reset)
                     if display
                     else "No usage snapshot yet"
                 ),
@@ -1758,6 +1785,8 @@ async def _health_for_config(
         latest_error_details=last_failure.error_details if (latest_is_error and last_failure is not None) else None,
         now=datetime.now(UTC),
         max_stale_age=default_max_stale_age(settings.auto_poll_interval_minutes),
+        is_partial=last_success is not None
+        and is_partial_reading(last_success.status, last_success.metrics, custom=config.provider == "custom_http"),
     )
 
     # Preserve last-known-good only while it is still within policy (stale).
@@ -1817,15 +1846,25 @@ async def homepage(session: AsyncSession = Depends(get_session)):
         if latest is None:
             degraded += 1
             continue
-        # An old successful snapshot keeps its status, so its health decides too.
-        # A paused provider ages on purpose, which is not a fault to count.
-        is_healthy = latest.status == "healthy" and (not cfg.is_enabled or row["health"]["status"] == "healthy")
+        health = row["health"]
+        # The snapshot status says nothing here: an exhausted quota is "degraded"
+        # but complete, and an old success keeps the status it was stored with.
+        if cfg.is_enabled:
+            is_healthy = is_current(health, latest.metrics, latest.checked_at)
+        else:
+            # A paused provider ages on purpose, which is not a fault to count.
+            is_healthy = is_success(latest.status) and not health["is_partial"]
         healthy += is_healthy
         degraded += not is_healthy
         # SQLite returns stored times without a zone; derived snapshots have one.
         checked_at = t3_importer.as_utc(latest.checked_at)
         latest_check = max(latest_check or checked_at, checked_at)
+        reset = reset_window_metrics(latest.metrics, latest.checked_at, datetime.now(UTC))
         for metric in latest.metrics:
+            # A percentage from before a reset is gone, not zero. Nested provider
+            # details have no place in a flat payload.
+            if metric.get("label") in reset or isinstance(metric.get("value"), (dict, list)):
+                continue
             key = f"{cfg.provider}_{cfg.label}_{metric.get('label')}".lower().replace(" ", "_")
             metrics[key] = metric.get("value")
     checked = latest_check.astimezone(UTC).isoformat() if latest_check else None

@@ -150,7 +150,9 @@ export function codexLimitSections(metrics) {
         : null
     const resetValue =
       typeof resetAt?.value === 'string' && resetAt.value ? resetAt.value : null
-    if (remainingValue === null && resetValue === null) return null
+    // A null percentage means "reported without a value", which is not the same
+    // as a window the account does not have.
+    if (!remaining && resetValue === null) return null
     return {
       key: prefix,
       title,
@@ -193,7 +195,7 @@ export function opencodeGoLimitSections(metrics) {
       typeof limit?.value === 'number' && limit.value > 0 ? limit.value : null
     const resetValue =
       typeof resetAt?.value === 'string' && resetAt.value ? resetAt.value : null
-    if (usedValue === null && percentRemainingValue === null && usdRemainingValue === null && limitValue === null && resetValue === null) return null
+    if (!usedPercent && !remainingPercent && usdRemainingValue === null && limitValue === null && resetValue === null) return null
     const fallbackPercent =
       usdRemainingValue !== null && limitValue !== null && limitValue > 0
         ? Math.min(100, Math.max(0, (usdRemainingValue / limitValue) * 100))
@@ -233,7 +235,7 @@ export function minimaxLimitSections(metrics) {
       ? Math.min(100, Math.max(0, remaining.value))
       : usedValue === null ? null : 100 - usedValue
     const resetValue = typeof resetAt?.value === 'string' && resetAt.value ? resetAt.value : null
-    if (usedValue === null && remainingValue === null && resetValue === null) return null
+    if (!used && !remaining && resetValue === null) return null
     const usageLabel = usedValue !== null && remainingValue !== null
       ? `${formatPercent(usedValue)} used / ${formatPercent(remainingValue)} remaining`
       : usedValue === null ? null : `${formatPercent(usedValue)} used`
@@ -252,22 +254,31 @@ export function minimaxLimitSections(metrics) {
 }
 
 
+const BILLING_PERIOD_END = 'billing_period_end'
+export const isWindowEnd = (label) => Boolean(label?.endsWith('_reset_at')) || label === BILLING_PERIOD_END
+
 // Quota windows (by metric prefix) that reset after the reading was taken. Such
 // a reading says nothing about the window that followed. A reset time already
 // past when it was reported proves nothing, so it is ignored.
 export function resetWindowPrefixes(metrics, observedAt, now = Date.now()) {
   const observed = observedAt ? Date.parse(observedAt) : NaN
   return (metrics || []).filter(({ label, value }) => {
-    if (!label?.endsWith('_reset_at') || typeof value !== 'string') return false
+    if (!isWindowEnd(label) || typeof value !== 'string') return false
     const resetAt = Date.parse(value)
     return resetAt <= now && !(observed >= resetAt)
-  }).map(({ label }) => label.slice(0, -'reset_at'.length))
+  }).map(({ label }) => (label === BILLING_PERIOD_END ? 'billing_period_' : label.slice(0, -'reset_at'.length)))
 }
 
 // The same labels as ``reset_window_metrics`` in the backend, which decides
 // whether their alerts are current. A fixed limit outlives its window.
 const WINDOW_VALUE_SUFFIXES = ['remaining_percent', 'used_percent', 'remaining', 'usage']
-export const inResetWindow = (label, prefixes) => prefixes.some((prefix) => WINDOW_VALUE_SUFFIXES.some((suffix) => label === prefix + suffix))
+const BILLING_PERIOD_METRICS = ['usage_percent', 'credits_used', 'credits_remaining']
+export const inResetWindow = (label, prefixes) => prefixes.some((prefix) => {
+  if (WINDOW_VALUE_SUFFIXES.some((suffix) => label === prefix + suffix)) return true
+  if (prefix === 'billing_period_') return BILLING_PERIOD_METRICS.includes(label)
+  // Flags that summarize several windows are unknown once one of them reset.
+  return prefix.startsWith('review_') ? label === 'review_limit_reached' : ['exhausted', 'limit_reached'].includes(label)
+})
 
 // A T3 Code window can reset or grow old while the page stays open.
 export function t3WindowStatus(window, now = Date.now()) {
@@ -394,6 +405,13 @@ export const ALERT_SEVERITY = {
   warning: 'warning',
   critical: 'error',
   exhausted: 'error',
+}
+
+const ALERT_ORDER = ['normal', 'warning', 'critical', 'exhausted']
+
+export function mostSevereAlert(alerts) {
+  return (alerts || []).reduce((worst, { alert_state: state }) => (
+    ALERT_ORDER.indexOf(state) > ALERT_ORDER.indexOf(worst) ? state : worst), 'normal')
 }
 
 export function alertSeverity(alertState) {

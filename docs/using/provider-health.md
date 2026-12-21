@@ -8,6 +8,7 @@ usage on the card can be trusted, not how much of a quota is used.
 | Dot | Meaning |
 | --- | --- |
 | Green, pulsing | Every reported reading is current. |
+| Green, still | Nothing is wrong, but no new reading is arriving. Only Claude Code, for example while it is idle. |
 | Yellow | A usable reading remains, but something is stale, partial, uncertain, or failing. |
 | Red | No usable reading remains, or none has arrived yet. |
 
@@ -19,15 +20,23 @@ does not pulse when your system asks for reduced motion.
 - A provider at 0% or 100% can be green. Usage limits have their own alerts.
 - A successful import or a heartbeat is not a new reading. T3 Code readings age from
   the time T3 Code measured them, and Claude Code quota from when it last changed.
-  Claude Code is therefore often yellow (**Last known quota**) while it is idle.
+- An idle Claude Code is normal, so its dot stays green but stops pulsing (**Idle**, or
+  **Unchanged** when Claude Code did report). The details list the collector, the last
+  Claude Code report, and the last quota change separately. It turns yellow when
+  quota has not changed for 6 hours, a window resets, or the collector goes offline.
+- A window that the provider reports without its usage is missing, and makes the dot
+  yellow (**Incomplete**). A window that the provider does not report at all is taken as
+  not part of your plan, because nothing tells the two apart.
 - A quota window that has reset loses its value until a new reading arrives, for
   every source. When all windows have reset, the dot is red. An alert for such a
-  window is listed as last known.
+  window is listed as last known and no longer highlights the card.
 - Problems that need you, such as a rejected credential or a changed account, also
   stay visible on the card.
 
 An open page re-reads stored usage every minute while it is visible, and ages what it
-shows in between. This never contacts a provider.
+shows in between: a window, its alert, and the dot change at the moment it resets. This
+never contacts a provider. On **Usage**, quota windows follow the same readings; the
+other figures keep the state they had when the range was loaded.
 
 ## Health states
 

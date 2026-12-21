@@ -566,6 +566,7 @@ def health_for_view(view: dict, connection: T3Connection | None = None, now: dat
         "age_seconds": max((now - observed).total_seconds(), 0.0) if observed else None,
         "is_stale": status == "stale",
         "fresh_until": min(deadlines) if status == "healthy" and deadlines else None,
+        "is_partial": False,
     }
 
 

@@ -610,6 +610,9 @@ input {
   background: #38e6a1;
   animation: health-pulse 2.4s ease-in-out infinite;
 }
+.health-dot-steady {
+  animation: none;
+}
 .health-dot-degraded {
   background: #ffbf69;
 }

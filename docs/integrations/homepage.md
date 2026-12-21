@@ -70,6 +70,17 @@ Rows of providers sourced [via T3 Code](/integrations/t3-code) work the same way
 `(no new reading)`, `(import failed)`, `(account changed)`,
 `(account unconfirmed)`, or `(disconnected)` for the row.
 
+For directly polled providers, a quota window that has reset since the last poll reads
+`reset` too, or `Quota reset; waiting for a new reading` when nothing else is left. Its
+old percentage is also removed from `metrics` until the next successful poll.
+
+`healthy_providers` counts providers whose reading is recent and complete and whose
+quota windows are still open, like a green [status dot](/using/provider-health#the-status-dot).
+An exhausted quota is still healthy. All others count as `degraded_providers`, except
+that a paused provider is not counted as degraded for its age. A row's `status` follows
+the same rule: `healthy`, `degraded` (incomplete or reset), `stale`, `error`, or
+`never_connected`.
+
 The existing scalar fields (`summary`, `configured_providers`,
 `healthy_providers`, `degraded_providers`) and flattened `metrics` object remain
 in the response for use with Option B or extra mappings.

@@ -118,3 +118,12 @@ it('pulses only when live, and never with reduced motion', () => {
   expect(animated).toEqual(['.health-dot-live'])
   expect(styles).toMatch(/prefers-reduced-motion: reduce\) \{\s*\.health-dot-live \{\s*animation: none;/)
 })
+
+it('does not pulse for a reading that is fine but not moving', async () => {
+  await render({ health: { ...health, level: 'live', steady: true, title: 'Idle' } })
+  expect(dot().querySelector('.health-dot').className).toBe('health-dot health-dot-live health-dot-steady')
+  expect(dot().getAttribute('aria-label')).toBe('DeepSeek status: Idle')
+  const css = readFileSync('src/styles.css', 'utf8')
+  expect(css).toMatch(/\.health-dot-steady \{\s*animation: none;/)
+  expect(css.indexOf('.health-dot-steady')).toBeGreaterThan(css.indexOf('.health-dot-live'))
+})

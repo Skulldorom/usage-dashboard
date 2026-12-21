@@ -821,3 +821,40 @@ async def test_health_deadline_follows_heartbeat_windows_and_resets(client, db):
 
     view = (await usage(client, config_id))["latest"]["raw"]["collector"]["windows"]
     assert view["weekly"]["fresh_until"] and view["five_hour"]["fresh_until"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_partly_unusable_report_is_not_healthy_until_a_usable_one(client):
+    config_id, token = await connect(client)
+    await send(client, token, payload(snapshot(five=window(30), week=window(120, 90 * HOUR))))
+    row = await usage(client, config_id)
+    assert row["latest"]["raw"]["collector"]["state"] == "connected"
+    assert (row["health"]["status"], row["health"]["is_partial"]) == ("healthy", True)
+    assert "could not be fully used" in row["latest"]["raw"]["collector"]["message"]
+    page = (await client.get("/api/v1/homepage")).json()
+    assert (page["healthy_providers"], page["list"][0]["status"]) == (0, "degraded")
+
+    # A window that was simply not part of the report is no gap.
+    await send(client, token, payload(snapshot(five=window(31))))
+    assert (await usage(client, config_id))["health"]["is_partial"] is False
+    assert (await client.get("/api/v1/homepage")).json()["healthy_providers"] == 1
+
+
+@pytest.mark.asyncio
+async def test_idle_quota_is_healthy_until_it_is_stale(client, db):
+    config_id, token = await connect(client)
+    await send(client, token, payload(snapshot(five=window(30, 4 * HOUR))))
+    for hours, expected in ((2, ("last_known", "healthy", 1)), (7, ("stale", "stale", 0))):
+        async with db() as session:
+            collector = await session.get(ClaudeCodeCollector, config_id)
+            windows = json.loads(json.dumps(collector.windows))
+            windows["five_hour"]["changed_at"] = time.time() - hours * HOUR
+            collector.windows = windows
+            await session.commit()
+        row = await usage(client, config_id)
+        page = (await client.get("/api/v1/homepage")).json()
+        assert (
+            row["latest"]["raw"]["collector"]["state"],
+            row["health"]["status"],
+            page["healthy_providers"],
+        ) == expected

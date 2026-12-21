@@ -72,7 +72,7 @@ export default function ProviderHealthDot({ health, name, shownMessage }) {
               }
             }}
           >
-            <span className={`health-dot health-dot-${health.level}`} aria-hidden="true" />
+            <span className={`health-dot health-dot-${health.level}${health.steady ? ' health-dot-steady' : ''}`} aria-hidden="true" />
           </button>
         </Tooltip>
       </span>

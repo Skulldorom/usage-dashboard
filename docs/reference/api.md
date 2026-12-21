@@ -50,7 +50,11 @@ are `401`, `403` (provider disabled), `413`, `422` (`invalid_payload` or
 
 In `GET /usage`, `health.fresh_until` is when a `healthy` state ends unless newer data
 arrives. It is null in every other state. For directly polled providers it is two polling
-intervals, and at least five minutes, after the last success. Thresholds crossed by a value whose quota window has
+intervals, and at least five minutes, after the last success. `health.is_partial` is true
+when the reading lacks something the provider should have reported, or when Claude Code
+reports conflict or could not be used. An exhausted quota is not partial. A quota
+percentage that is `null` was expected but not reported; a window that does not apply has
+no metric. Thresholds crossed by a value whose quota window has
 reset since the reading are listed in `historical_alerts`, not in `alerts`.
 
 For `claude_code`, `GET /usage` returns a snapshot derived at read time: its `id`
@@ -61,6 +65,7 @@ is `0`, its `status` is one of `healthy`, `uncertain`, `partly stale`, `stale`,
 (when `recently_changed` ends), and `conflict`. `healthy` means that the collector is online and no window is known to
 be old, not that Anthropic confirmed the value. A window that is missing or has
 reset has no metrics.
+`raw.collector.incomplete` is true when the newest report could not be fully used.
 `POST /configs/{id}/poll` returns the same snapshot without contacting Anthropic.
 
 ## T3 Code connections

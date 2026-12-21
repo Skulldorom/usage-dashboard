@@ -243,10 +243,14 @@ def _provider_display_name(provider: str | None) -> str:
 
 
 def _window_expired(spec: dict | None, latest: Observation | None, now: datetime) -> bool:
-    """Whether a push-fed reading describes a window that has already reset."""
-    if latest is None or not (spec or {}).get("expires_at_reset"):
+    """Whether a quota reading describes a window that has already reset."""
+    if latest is None or latest.reset_at is None or _as_aware(latest.reset_at) > now:
         return False
-    return latest.reset_at is not None and _as_aware(latest.reset_at) <= now
+    if (spec or {}).get("expires_at_reset"):
+        return True
+    # A polled provider may report a reset time that was already past, which
+    # proves nothing about the reading.
+    return bool((spec or {}).get("utilization")) and _as_aware(latest.observed_at) < _as_aware(latest.reset_at)
 
 
 async def _outdated_check(session: AsyncSession, config: ProviderConfig, now: datetime):
@@ -1302,7 +1306,10 @@ async def overview(
             headline_metric_name, headline_spec = headline
             headline_unit = headline_spec.get("unit")
             headline_value = _overview_value(observations, headline_metric_name, headline_spec, start, end)
-            if _window_expired(headline_spec, _latest_point(observations, headline_metric_name, end=end), now):
+            # A counter is summed over the range, so no single window can end it.
+            is_total = headline_spec.get("type") in ("counter", "rate_limit")
+            latest_headline = _latest_point(observations, headline_metric_name, end=end)
+            if not is_total and _window_expired(headline_spec, latest_headline, now):
                 headline_value = None
             if headline_unit and headline_unit != "%" and headline_value is not None:
                 totals[headline_unit] = totals.get(headline_unit, 0.0) + headline_value
