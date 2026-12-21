@@ -203,6 +203,29 @@ async def test_rejected_token():
         assert not server.rpcs
 
 
+@pytest.mark.asyncio
+async def test_auth_errors_explain_environment_and_distinguish_socket_rejection():
+    async with FakeT3() as server:
+        server.foreign_environment = True
+        foreign_token = "some-other-environment-token"
+        with pytest.raises(T3Error) as caught:
+            await first(server, token=foreign_token)
+        assert caught.value.code == "auth_failed"
+        assert "--base-dir" in str(caught.value)
+        assert foreign_token not in str(caught.value)
+        assert [path for path, _ in server.http] == ["/.well-known/t3/environment", "/api/auth/session"]
+
+        server.socket_status = 403
+        with pytest.raises(T3Error) as caught:
+            await first(server)
+        assert caught.value.code == "socket_auth_failed"
+        assert "HTTP session check passed" in str(caught.value)
+        assert TOKEN not in str(caught.value)
+        assert "SENTINEL-PROVIDER-MESSAGE" not in str(caught.value)
+        assert not server.rpcs
+        assert server.upstream_requests == 0
+
+
 @pytest.mark.parametrize(
     ("permissions", "code"),
     [

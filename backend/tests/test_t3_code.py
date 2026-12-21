@@ -340,7 +340,10 @@ async def test_claude_is_listed_but_not_importable(api, t3, db):
     connection = await connect(api, t3)
     claude, _, cursor = connection["accounts"]
     assert "Anthropic" in claude["unsupported_reason"] and cursor["unsupported_reason"]
+    requests = (list(t3.http), list(t3.rpcs))
     assert (await bind(api, connection, 0, 422))["detail"]["code"] == "unsupported_account"
+    assert (t3.http, t3.rpcs) == requests
+    assert t3.upstream_requests == 0
     await bind(api, connection, 1)  # the block does not affect other providers
     assert [item.provider for item in await rows(db, ProviderConfig)] == ["codex"]
 

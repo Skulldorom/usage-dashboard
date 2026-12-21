@@ -30,7 +30,7 @@ import { providerDisplayName } from '../lib/analyticsFormat.js'
 import { formatDateTime } from '../lib/usageFormat.js'
 import {
   T3_DOCS_URL,
-  T3_TOKEN_COMMAND,
+  t3SessionCommands,
   accountTitle,
   bindingState,
   connectionPayload,
@@ -55,6 +55,61 @@ function TestResult({ result }) {
   )
 }
 
+function TokenSetup({ rotating }) {
+  const [baseDir, setBaseDir] = useState('')
+  const [copyStatus, setCopyStatus] = useState('')
+  const commands = t3SessionCommands(baseDir)
+
+  async function copyCommand() {
+    try {
+      await navigator.clipboard.writeText(commands.issue)
+      setCopyStatus('Command copied.')
+    } catch {
+      setCopyStatus('Select the command text and copy it manually.')
+    }
+  }
+
+  return (
+    <Box component="details" open={!rotating} sx={{ minWidth: 0 }}>
+      <Typography component="summary" variant="body2" sx={{ cursor: 'pointer' }}>
+        {rotating ? 'Generate a replacement token' : 'Generate a read-only token'}
+      </Typography>
+      <Stack spacing={1.5} sx={{ mt: 1 }}>
+        <Typography variant="body2">
+          Use a private terminal in the same environment and as the same user that runs T3 Code.
+        </Typography>
+        <Typography variant="body2" component="div">
+          <ul>
+            <li>Standard install: leave the field empty if the server and your terminal both use the same default directory (usually the service user's .t3 directory).</li>
+            <li>systemd: run <code>systemctl cat t3code.service</code> with your actual unit name. For a user service, add <code>--user</code>. Check the service user, <code>--base-dir</code>, and <code>T3CODE_HOME</code> (including environment files or the launch script).</li>
+            <li>Container: check its launch arguments, <code>T3CODE_HOME</code>, and mounted data directory. Run the command inside the T3 Code container as its service user, using the path inside the container.</li>
+          </ul>
+        </Typography>
+        <TextField
+          label="T3 Code base directory"
+          value={baseDir}
+          fullWidth
+          onChange={(event) => {
+            setBaseDir(event.target.value)
+            setCopyStatus('')
+          }}
+          helperText="Enter the server's resolved path for a custom install. This field only changes the POSIX shell commands here."
+        />
+        <Box component="pre" sx={{ m: 0, p: 1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12, bgcolor: 'action.hover', borderRadius: 1 }}>{commands.issue}</Box>
+        <Box>
+          <Button onClick={copyCommand}>Copy token command</Button>
+          <Typography variant="caption" role="status">{copyStatus}</Typography>
+        </Box>
+        <Typography variant="body2">
+          Paste the output into Token. To rotate, test and save the replacement before revoking the old session.
+          List sessions in the same environment, identify the old session by label and creation time, then replace SESSION_ID with its ID.
+        </Typography>
+        <Box component="pre" sx={{ m: 0, p: 1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12, bgcolor: 'action.hover', borderRadius: 1 }}>{commands.list}{'\n'}{commands.revoke}</Box>
+      </Stack>
+    </Box>
+  )
+}
+
 export function ConnectionForm({ form, saved, onChange }) {
   const set = (name) => (event) => onChange({ ...form, [name]: event.target.value })
   const check = (name) => (event) => onChange({ ...form, [name]: event.target.checked })
@@ -68,10 +123,7 @@ export function ConnectionForm({ form, saved, onChange }) {
         T3 Code to refresh its providers. It is stored encrypted and only ever sent to this server.{' '}
         <a href={T3_DOCS_URL} target="_blank" rel="noreferrer">What the token can do</a>
       </Alert>
-      <Box>
-        <Typography variant="body2">Create a read-only token on the T3 Code machine:</Typography>
-        <Box component="pre" sx={{ m: 0, mt: 0.5, p: 1, overflowX: 'auto', fontSize: 12, bgcolor: 'action.hover', borderRadius: 1 }}>{T3_TOKEN_COMMAND}</Box>
-      </Box>
+      <TokenSetup rotating={Boolean(saved)} />
       <TextField label="Name" value={form.name} onChange={set('name')} required />
       <TextField label="Server address" value={form.base_url} onChange={set('base_url')} placeholder="https://t3.example.com" required />
       <TextField
