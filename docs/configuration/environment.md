@@ -87,7 +87,7 @@ are defined in the frontend service. See [update notifications](/getting-started
 
 | Variable | Description |
 | --- | --- |
-| `EXTENSION_TARGET_CHROME_ID` | Optional runtime Chrome extension ID used by one-click setup. |
+| `EXTENSION_TARGET_CHROME_ID` | Optional runtime Chrome extension ID used by extension pairing. |
 | `EXTENSION_TARGET_EDGE_ID` | Optional runtime Edge extension ID. |
 | `EXTENSION_TARGET_OPERA_ID` | Optional runtime Opera extension ID. |
 | `EXTENSION_TARGET_FIREFOX_ID` | Optional runtime Firefox extension ID. |

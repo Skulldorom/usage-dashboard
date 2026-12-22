@@ -20,7 +20,7 @@ Dashboard endpoint.
 - See current balances, usage, and polling health at a glance.
 - Configure alert thresholds and automatic polling.
 - Serve a flat JSON payload to a Homepage Dashboard widget.
-- Connect the Chrome/Brave browser extension for one-click, always-visible usage.
+- Pair the Chrome/Brave browser extension for always-visible usage.
 
 ## Next steps
 

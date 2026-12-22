@@ -1,4 +1,11 @@
+/** Legacy one-shot messaging protocol (extension 1.4.2 and earlier). */
 export const EXTENSION_PROTOCOL_VERSION = 1
+/** Secure pairing protocol: extension-armed, document-bound port, extension confirmation. */
+export const EXTENSION_SECURE_PROTOCOL_VERSION = 2
+export const EXTENSION_PAIRING_PORT = 'usage-dashboard:pairing-v2'
+export const EXTENSION_V2_CAPABILITIES = ['pairing-v2', 'extension-initiated', 'pairing-port']
+/** Scopes the extension needs: /usage (usage:read), /poll and /poll/status (poll:write). /providers is public. */
+export const EXTENSION_TOKEN_SCOPES = ['usage:read', 'poll:write']
 
 export const EXTENSION_MESSAGE_TYPES = {
   ping: 'usage-dashboard:ping',

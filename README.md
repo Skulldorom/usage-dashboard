@@ -53,7 +53,7 @@ See the complete [Docker Compose guide](https://skulldorom.github.io/usage-dashb
 - 🧭 Hermes workload attribution by provider, model, profile, request, and session.
 - 🔌 Optional [T3 Code](https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html) source: reuse the Codex, OpenCode Go, and Claude Code quota your T3 Code server already collects.
 - 🏠 Homepage Dashboard widget with dynamic per-provider rows.
-- 🧩 Chrome/Brave browser extension with one-click setup.
+- 🧩 Chrome/Brave browser extension with secure pairing.
 - 🔔 Alert thresholds and automatic background polling.
 
 ## Stack

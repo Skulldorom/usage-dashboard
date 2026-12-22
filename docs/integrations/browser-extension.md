@@ -9,20 +9,144 @@ provider usage in your toolbar. It talks only to your own self-hosted instance.
 - **Privacy**: the extension stores data locally and sends it only to your own
   instance - see the [privacy policy](/extension-privacy).
 
-## One-click setup
+## Connecting the extension
 
-Before using one-click setup, copy the dashboard URL from **Settings →
-Integrations → Browser extension** and paste it into the extension Options page.
-That saved URL tells the extension which self-hosted instance may configure it.
+**Settings → Integrations → Browser extension** connects the extension with a
+dedicated [API token](/configuration/api-tokens) that has only the scopes the
+extension uses: `usage:read` and `poll:write`. The dashboard supports two
+protocols and always prefers the secure one.
 
-A signed-in dashboard page can then hand off a connection to the extension through
-a minimal, write-only external API:
+### Secure pairing (protocol v2)
 
-- `usage-dashboard:ping` - check protocol compatibility before creating credentials.
-- `usage-dashboard:configure` - send a bearer token for the page's own origin.
+Extension versions with secure pairing only accept a connection that you start
+and confirm in the extension:
 
-The extension derives the dashboard URL from the sending page's browser-provided
-origin and never trusts a URL supplied in the message body.
+1. In the extension, open **Options → Pair from dashboard**, enter the dashboard
+   URL shown in Settings (exactly, including any port) and choose **Enable
+   pairing**. Keep that tab open.
+2. Return to the dashboard within two minutes and choose **Connect extension**.
+3. Switch to the extension's **Connect Usage Dashboard** tab and confirm. When it
+   replaces an existing connection, the tab shows both addresses. The browser asks
+   for access to the dashboard the first time.
+
+The dashboard opens a messaging port bound to its own tab and asks the extension
+for a single-use challenge. It creates the token only after it gets that
+challenge, and sends it once, on the same port. The extension checks the token
+with read-only `GET /api/v1/usage` and `GET /api/v1/poll/status` requests (no
+provider poll) before saving it, then confirms the save.
+
+### Legacy pairing (protocol v1)
+
+Extension 1.4.2 and earlier have no **Pair from dashboard** option. With them,
+first save the dashboard URL in the extension **Options** and allow access when
+the browser asks. **Connect extension** then sends the token directly, without a
+confirmation step in the extension. The dashboard
+labels this **Legacy pairing**. Update the extension to use secure pairing.
+Legacy pairing is used only when the extension explicitly identifies itself as a
+v1 extension that supports it. An extension that supports secure pairing, or
+gives an unclear answer, is never sent legacy setup messages. If the extension
+is connected to another dashboard, the dashboard asks before replacing it. The
+legacy extension refreshes usage immediately after saving the token, which may
+poll providers when its automatic polling is on.
+
+### Results and the new token
+
+Each attempt creates one token named after the extension preset plus a unique
+suffix, such as `Chrome / Brave extension · pairing K7Q2M9`, so you can recognize
+it under **API tokens**.
+
+| Result | What happens to the new token |
+| --- | --- |
+| Connected | Kept. The extension confirmed that it saved the token. |
+| Declined, cancelled, expired, verification failed, or not enabled | The extension did not save it, so the dashboard revokes it. If revoking fails, Settings keeps offering **Retry revocation** or **Leave it under API tokens**. |
+| No confirmation (timeout, extension restart, connection closed, **Stop waiting**) | Kept, because the extension may have saved it. See [Unconfirmed tokens](#unconfirmed-tokens). |
+| Token creation interrupted (server error, gateway timeout, lost response) | The dashboard cannot tell whether the token exists. It was never sent to the extension, so **Find and revoke** looks it up by its name and revokes it. |
+
+Until an unconfirmed, unrevoked or interrupted token is resolved, Settings shows
+it in every tab of the dashboard, including after a reload or a browser restart,
+and **Connect extension** stays disabled. The browser keeps only the attempt's
+token ID, its name, and a timestamp from the dashboard; never the token itself. The
+dashboard acts on a recorded token only while it still has the attempt's name.
+
+Pairing needs site storage (`localStorage`) for this record. If the browser
+cannot save it, because storage is blocked, full or disabled, Settings stops before
+creating a token; use **Manual setup** instead. The token is also never sent
+unless the record saying so was saved. If a later update cannot be saved,
+Settings warns that the latest state is shown only in that tab. Reloads and
+other tabs then see the earlier, more cautious state of the same token.
+
+The dashboard never revokes or changes any other token, including the one a
+previous connection uses. Revoke an old token under **API tokens** when you no
+longer need it. Pairing and recovery run one at a time across all tabs of the
+dashboard. While another tab is pairing, the others show that it is running and
+offer no recovery actions until it finishes. Browsers provide this coordination
+(Web Locks) only on HTTPS or `localhost`.
+
+On a plain-HTTP address, such as a LAN IP, pairing still works, but tabs cannot
+reliably stop each other. If you choose **Connect extension** in two tabs at the
+same moment, both may create a token. Each attempt keeps its own record, so
+neither can overwrite or remove the other's, and every token that needs a
+decision is shown in turn. While an attempt runs, its tab refreshes its record
+every 15 seconds, and other tabs offer no actions for it. If that tab closes
+or crashes mid-attempt, other tabs offer recovery about a minute later.
+
+The same happens when the browser suspends the attempt's tab, for example a
+background tab or a sleeping laptop. Before it saves anything or sends the token,
+a resumed attempt checks whether another tab has since revoked, resolved or
+updated its token's record. If so, it stops and leaves that record alone. A token
+the extension does not hold (never sent, or rejected) is revoked, even if the
+other tab chose to leave it under API tokens. One that was sent stays as the
+other tab recorded it. Revoking from another tab marks the record first, so an
+attempt that resumes while the revocation is in progress also stops, and other
+tabs offer no actions on that token until the revocation finishes (or for about
+a minute, if that tab closes meanwhile).
+
+Tabs see each other's updates only after the browser shares them, usually within
+milliseconds. An attempt that resumes in that moment can still send a token that
+another tab is revoking. The dashboard then refuses the extension's requests until
+you pair it again with **Connect extension**. Tokens that may already be with the
+extension are revoked only when you choose to.
+
+Every recovery action applies only to the token it was shown for. If another tab
+resolved or changed that token first, the action does nothing and Settings
+shows the current state.
+
+HTTPS remains the recommended setup: plain HTTP sends the token and your admin
+session unencrypted over the network. Diagnostics
+never include token values, prefixes, challenges, server error details or raw
+extension messages.
+
+#### Unconfirmed tokens
+
+The extension shows only the dashboard address, not which token it holds, so a
+matching address does not prove that it uses the new token. This matters most
+when the attempt replaced a connection to the same dashboard. To check, open the
+extension popup, choose **Refresh**, wait for fresh data, then choose **Check
+again** in Settings:
+
+- If the token was used after pairing ended, that strongly suggests the extension
+  saved it. Settings shows this and recommends **Keep token**. It is not proof: a
+  request from the pairing attempt that was delayed in transit could also count.
+  To reduce this, the dashboard notes the token's last use ten seconds after the
+  attempt ends, longer than the extension allows for its own check of the token.
+- If it has still not been used after the extension refreshed, the extension is
+  probably not using it, and you can choose **Revoke token**.
+
+When you are unsure, choose **Keep token**. Revoking a token the extension uses
+disconnects the extension until you pair again.
+
+**Manual setup** remains available for any extension version: create a token in
+the dialog and paste it with the dashboard URL into the extension **Options**.
+
+The protocol is defined by the extension's
+[pairing protocol](https://github.com/Skulldorom/usage-dashboard-extension/blob/580294dbff56b27ebe8325a217845d8a62767e27/docs/pairing-protocol.md)
+(pinned to the reviewed revision of extension PR #81; the extension repository
+may require access, so this page summarizes the parts the dashboard relies on).
+Its messages are `usage-dashboard:ping`, `usage-dashboard:authorize-origin` and
+`usage-dashboard:configure`. The secure protocol sends them with
+`protocolVersion: 2`, on a `usage-dashboard:pairing-v2` port. The extension
+derives the dashboard address from the browser-reported sender. It never uses an
+address supplied in a message.
 
 ## Claude Code
 

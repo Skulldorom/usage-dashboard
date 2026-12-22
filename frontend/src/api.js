@@ -80,7 +80,12 @@ async function request(path, options = {}) {
     clearAdminToken()
     window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
   }
-  if (!res.ok) throw toError(await parseErrorResponse(res))
+  if (!res.ok) {
+    // ``status`` tells callers the server answered, as opposed to a lost response.
+    const error = toError(await parseErrorResponse(res))
+    error.status = res.status
+    throw error
+  }
   if (res.status === 204) return null
   return parseJsonResponse(res, path)
 }
