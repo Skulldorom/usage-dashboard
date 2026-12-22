@@ -1,5 +1,22 @@
 // Pure formatting/data-shaping helpers for the Usage analytics page, extracted
 // so filter/format logic is unit-testable without rendering React components.
+import { parseTimestamp } from './quotaPacing.js'
+
+// A server time in the viewer's local time, or null when it cannot be read. A
+// time without a zone is UTC, as the server means it.
+export function formatLocalTime(value) {
+  const time = parseTimestamp(value)
+  return time === null ? null : new Date(time).toLocaleString()
+}
+
+// A calendar date from the server ("2026-12-22"), shown as that date in every
+// time zone rather than as the local day of its UTC midnight.
+export function formatCalendarDate(value) {
+  const time = parseTimestamp(value)
+  if (time === null) return null
+  const dateOnly = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())
+  return new Date(time).toLocaleDateString(undefined, dateOnly ? { timeZone: 'UTC' } : undefined)
+}
 
 
 export const PROVIDER_DISPLAY_NAMES = {
@@ -253,7 +270,7 @@ export function pressureSummaryCards(overview) {
       key: 'highest',
       label: 'Highest Utilization',
       value: highest ? providerNameWithLabel(highest.provider, highest.label, { disambiguate: highest.disambiguate }) : '-',
-      detail: highest ? `${formatPercent(highest.utilization_pct)} used${highest.reset_at ? ` · resets ${new Date(highest.reset_at).toLocaleString()}` : ''}` : 'No measurable providers',
+      detail: highest ? `${formatPercent(highest.utilization_pct)} used${formatLocalTime(highest.reset_at) ? ` · resets ${formatLocalTime(highest.reset_at)}` : ''}` : 'No measurable providers',
     },
     {
       key: 'burn',

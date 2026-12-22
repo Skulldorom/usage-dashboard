@@ -1,4 +1,5 @@
 import { quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
+import { parseTimestamp } from './quotaPacing.js'
 // Pure formatting/metric helpers extracted from DashboardPage so they can be
 // unit-tested in isolation without rendering React components.
 import { providerNameWithLabel } from './analyticsFormat.js'
@@ -126,21 +127,21 @@ export function isPercentBasedMetric(metric) {
   return metric?.unit === '%' && typeof metric.value === 'number'
 }
 
+// Server times go through parseTimestamp: a time without a zone is UTC, and
+// one that cannot be read is no time. Only the display is local.
 export function formatResetTime(value, { includeDate = true } = {}) {
-  if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
+  const time = parseTimestamp(value)
+  if (time === null) return null
   const options = includeDate
     ? { dateStyle: 'medium', timeStyle: 'short' }
     : { timeStyle: 'short' }
-  return new Intl.DateTimeFormat(undefined, options).format(date)
+  return new Intl.DateTimeFormat(undefined, options).format(new Date(time))
 }
 
 export function formatRelativeReset(value, now = Date.now()) {
-  if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  const diffMs = date.getTime() - now
+  const time = parseTimestamp(value)
+  if (time === null || !Number.isFinite(now)) return null
+  const diffMs = time - now
   if (diffMs <= 0) return null
   const totalMinutes = Math.round(diffMs / 60000)
   if (totalMinutes < 60) return `in ${totalMinutes}m`
@@ -265,11 +266,12 @@ export const isWindowEnd = (label) => Boolean(label?.endsWith('_reset_at')) || l
 // a reading says nothing about the window that followed. A reset time already
 // past when it was reported proves nothing, so it is ignored.
 export function resetWindowPrefixes(metrics, observedAt, now = Date.now()) {
-  const observed = observedAt ? Date.parse(observedAt) : NaN
+  const observed = parseTimestamp(observedAt)
   return (metrics || []).filter(({ label, value }) => {
     if (!isWindowEnd(label) || typeof value !== 'string') return false
-    const resetAt = Date.parse(value)
-    return resetAt <= now && !(observed >= resetAt)
+    // An unreadable reset time says nothing, so the window is not taken as reset.
+    const resetAt = parseTimestamp(value)
+    return resetAt !== null && resetAt <= now && !(observed !== null && observed >= resetAt)
   }).map(({ label }) => (label === BILLING_PERIOD_END ? 'billing_period_' : label.slice(0, -'reset_at'.length)))
 }
 
@@ -285,10 +287,14 @@ export const inResetWindow = (label, prefixes) => prefixes.some((prefix) => {
 })
 
 // A T3 Code window can reset or grow old while the page stays open.
+// A reset or deadline that cannot be read is no reset and no deadline; the
+// server's own status stands for it.
 export function t3WindowStatus(window, now = Date.now()) {
-  if (window.status === 'expired' || (window.resets_at && Date.parse(window.resets_at) <= now)) return 'expired'
-  if (window.status === 'current' && window.fresh_until && Date.parse(window.fresh_until) <= now) return 'stale'
-  return window.status
+  const resetsAt = parseTimestamp(window?.resets_at)
+  const freshUntil = parseTimestamp(window?.fresh_until)
+  if (window?.status === 'expired' || (resetsAt !== null && resetsAt <= now)) return 'expired'
+  if (window?.status === 'current' && freshUntil !== null && freshUntil <= now) return 'stale'
+  return window?.status
 }
 
 // The health contract carries an explicit zone; SQLite snapshot times do not.
@@ -331,7 +337,14 @@ export function overallUsageGroups(items, now = Date.now()) {
         if (typeof metric.value !== 'number' || inResetWindow(metric.label, resetPrefixes)) return
 
         const windowName = metric.label.replace(/_(remaining|used)_percent$/, '')
-        const window = item.config.source === 't3_code' ? snapshot.raw?.t3_code?.windows?.[windowName] : null
+        const t3 = item.config.source === 't3_code' ? snapshot.raw?.t3_code : null
+        // Imported reset credits age like a window that has no reset; a passed grant expiry is last known.
+        const credits = metric.label === 'reset_credits_available' && t3 ? t3.reset_credits : undefined
+        const expiresAt = parseTimestamp(credits?.expires_at)
+        const window = credits !== undefined
+          ? credits && { status: expiresAt !== null && expiresAt <= now ? 'stale' : credits.status, fresh_until: credits.fresh_until }
+          : t3?.windows?.[windowName]
+        if (metric.label === 'reset_credits_available' && t3 && !window) return
         const windowStatus = window ? t3WindowStatus(window, now) : null
         if (windowStatus === 'expired') return
         const metricLabel = formatMetricLabel(metric.label, provider)
@@ -376,9 +389,9 @@ export function overallUsageGroups(items, now = Date.now()) {
 
 export function formatDateTime(value) {
   if (!value) return 'Not scheduled'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+  const time = parseTimestamp(value)
+  if (time === null) return typeof value === 'string' ? value : 'Unknown time'
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(time))
 }
 
 export function numericMetric(metrics, label) {

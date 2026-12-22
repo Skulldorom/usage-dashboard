@@ -59,6 +59,9 @@ class DriverSupport:
     titles: dict[str, str]
     # Whether the provider's direct adapter also reports the used percentage.
     used_metric: bool
+    # Whether T3 Code reports this driver's banked manual resets
+    # (``usageLimits.resetCredits``); traced in both audited versions.
+    reset_credits: bool = False
 
 
 SUPPORTED_DRIVERS: dict[str, DriverSupport] = {
@@ -66,11 +69,14 @@ SUPPORTED_DRIVERS: dict[str, DriverSupport] = {
         "codex",
         {"session": "session", "weekly": "weekly", "monthly": "monthly", "credit_limit": "monthly credit limit"},
         used_metric=False,
+        reset_credits=True,
     ),
     "opencode": DriverSupport(
         "opencode-go", {"five_hour": "5-hour", "weekly": "weekly", "monthly": "monthly"}, used_metric=True
     ),
-    "claudeAgent": DriverSupport("claude_code", {"five_hour": "5-hour", "weekly": "weekly"}, used_metric=True),
+    "claudeAgent": DriverSupport(
+        "claude_code", {"five_hour": "5-hour", "weekly": "weekly"}, used_metric=True, reset_credits=True
+    ),
 }
 
 # Provider-specific restrictions may apply to otherwise supported accounts.
@@ -275,6 +281,26 @@ def window_summary(driver: str, windows: dict[str, dict], at: float) -> str:
     )
 
 
+# The metric shared with the direct Codex adapter. A balance, not usage.
+RESET_CREDITS_METRIC = "reset_credits_available"
+
+
+def apply_credits(binding: T3Binding, account: T3Account) -> None:
+    """Keep the reset credits of an accepted reading, and nothing older.
+
+    Called only once the reading is known to be the bound account's and not
+    older than the last one. A reading without credits (or with credits that
+    could not be read) clears them: T3 leaves them out when it does not know,
+    so an earlier count is not carried forward as if it still held.
+    """
+    credits = account.reset_credits if SUPPORTED_DRIVERS[binding.driver].reset_credits else None
+    binding.reset_credits = (
+        None
+        if credits is None
+        else {"available": credits.available, "expires_at": credits.expires_at, "observed_at": account.observed_at}
+    )
+
+
 def apply_reading(binding: T3Binding, account: T3Account | None, now: datetime) -> bool:
     """Update a binding from T3's current state. Returns whether to add history."""
     if account is None:
@@ -308,6 +334,7 @@ def apply_reading(binding: T3Binding, account: T3Account | None, now: datetime) 
     # Microsecond storage would otherwise make an equal time look newer.
     if previous is not None and account.observed_at < previous.timestamp() - 0.001:
         return False  # an older reading arriving late
+    apply_credits(binding, account)
     windows = merge_windows(binding.windows or {}, account)
     if windows == binding.windows:
         return False
@@ -558,6 +585,7 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
         for window in windows.values():
             if window["status"] == CURRENT:
                 window["status"] = STALE
+    credits = _credits_view(binding, state, stale_after, now)
 
     if state == "offline":
         message = f"T3 Code is not connected. {ERROR_MESSAGES.get(connection.latest_error, '')}".strip()
@@ -578,10 +606,49 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
         or (state == "unavailable" and problem == "needs_usage_access"),
         "connection_name": connection.name if connection else None,
         "windows": windows,
+        "reset_credits": credits,
         # When T3 last updated its reading, and when the dashboard copied it.
         "observed_at": observed_at.isoformat() if observed_at else None,
         "imported_at": imported_at.isoformat() if imported_at else None,
         "stale_after_minutes": int(stale_after.total_seconds() // 60),
+    }
+
+
+# States in which nothing says the stored reading belongs to the provider's account.
+_UNATTRIBUTED_STATES = frozenset({"account_changed", "unconfirmed", "disconnected"})
+# States set only by the windows: the binding is attributed, enabled and connected,
+# and its newest reading had no problem. Banked credits belong to the account, so a
+# window that ended or aged does not make them any older.
+_WINDOW_STATES = frozenset({CURRENT, "partly_stale", STALE, EXPIRED, "awaiting"})
+
+
+def _credits_view(binding: T3Binding | None, state: str, stale_after: timedelta, now: datetime) -> dict | None:
+    """The reset credits of the newest reading, with how far they can be trusted.
+
+    ``observed_at`` is T3's ``checkedAt`` for the reading that carried them. T3
+    keeps the count from its last full check while later window updates move
+    ``checkedAt`` on, so the count may be older than that; it is never newer.
+    """
+    stored = binding.reset_credits if binding else None
+    if not isinstance(stored, dict) or state in _UNATTRIBUTED_STATES:
+        return None
+    available, observed = stored.get("available"), stored.get("observed_at")
+    expires = stored.get("expires_at")
+    if isinstance(available, bool) or not isinstance(available, int) or available < 0:
+        return None
+    if not isinstance(observed, (int, float)):
+        return None
+    fresh_until = observed + stale_after.total_seconds()
+    current = (
+        state in _WINDOW_STATES and now.timestamp() < fresh_until and (expires is None or now.timestamp() < expires)
+    )
+    return {
+        "available": available,
+        # "current" or "stale"; a stale count is the last known one, not what is available now.
+        "status": CURRENT if current else STALE,
+        "observed_at": _iso(observed),
+        "fresh_until": _iso(fresh_until),
+        "expires_at": _iso(expires) if isinstance(expires, (int, float)) else None,
     }
 
 
@@ -632,9 +699,12 @@ async def current_metrics(session: AsyncSession, config: ProviderConfig, now: da
 
 def current_window_metrics(view: dict) -> set[str]:
     """Metric labels for current windows in an already-derived view."""
+    credits = view.get("reset_credits")
+    # Credits carry their own status, which does not follow the windows'.
+    current = {RESET_CREDITS_METRIC} if credits and credits["status"] == CURRENT else set()
     if view["state"] not in {CURRENT, "partly_stale"}:
-        return set()
-    return {
+        return current
+    return current | {
         f"{name}_{kind}_percent"
         for name, window in view["windows"].items()
         if window["status"] == CURRENT
@@ -650,6 +720,9 @@ async def current_usage(
     binding, connection, view = await _load_view(session, config.id, now)
     windows = dict(binding.windows or {}) if binding else {}
     metrics = window_metrics(binding.driver, windows, now.timestamp()) if binding else []
+    if view["reset_credits"] is not None:
+        # Whether it is current is in ``raw.t3_code.reset_credits``, as for windows.
+        metrics.append(Metric(RESET_CREDITS_METRIC, view["reset_credits"]["available"], "credits"))
     summary = window_summary(binding.driver, windows, now.timestamp()) if binding else ""
     snapshot = UsageSnapshot(
         id=0,

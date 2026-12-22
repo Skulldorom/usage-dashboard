@@ -503,6 +503,7 @@ async def _confirm_bound_accounts(
                 raise _conflict("connection_changed", "A provider binding changed during validation. Try again.")
             config.usage_revision += 1
             binding.windows = {}
+            binding.reset_credits = None
             binding.observed_at = binding.imported_at = binding.recorded_at = None
             binding.problem = None
 

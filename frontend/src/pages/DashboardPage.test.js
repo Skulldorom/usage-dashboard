@@ -256,3 +256,91 @@ it("shows the Claude spark for both Claude Code sources and keeps the source bad
   }
   expect(cards().map((card) => card.textContent.includes("Via T3 Code"))).toEqual([false, true]);
 });
+
+it("renders every card when one quota window carries a malformed conflict or an unrepresentable time", async () => {
+  const window = (used, extra = {}) => ({
+    status: "recently_changed", resets_at: ago(-3 * HOUR), last_used_percent: used, last_changed_at: ago(5 * 60_000),
+    fresh_until: ago(-25 * 60_000), conflict: null, ...extra,
+  });
+  const collector = {
+    state: "connected", connection: "connected", uncertain: true, last_heartbeat_at: ago(60_000), last_payload_at: ago(5 * 60_000),
+    windows: { five_hour: window(40, { conflict: {} }), weekly: window(20, { resets_at: ago(-2 * 24 * HOUR) }) },
+  };
+  const t3Window = (used, resetsAt) => ({
+    status: "current", last_used_percent: used, resets_at: resetsAt, observed_at: ago(60_000), last_changed_at: ago(60_000),
+    fresh_until: ago(-14 * 60_000), window_seconds: null,
+  });
+  vi.spyOn(api, "usage").mockResolvedValue([
+    provider(1, "claude_code", {
+      metrics: [
+        { label: "five_hour_used_percent", value: 40, unit: "%" }, { label: "five_hour_reset_at", value: collector.windows.five_hour.resets_at },
+        { label: "weekly_used_percent", value: 20, unit: "%" }, { label: "weekly_reset_at", value: collector.windows.weekly.resets_at },
+      ],
+      raw: { collector },
+    }),
+    provider(2, "codex", {
+      source: "t3_code",
+      metrics: [
+        { label: "session_remaining_percent", value: 70, unit: "%" }, { label: "session_reset_at", value: "+275760-09-14T00:00:00Z" },
+        { label: "weekly_remaining_percent", value: 55, unit: "%" }, { label: "weekly_reset_at", value: ago(-2 * 24 * HOUR) },
+      ],
+      raw: { t3_code: { state: "current", windows: { session: t3Window(30, 1e16), weekly: t3Window(45, ago(-2 * 24 * HOUR)) }, observed_at: ago(60_000) } },
+    }),
+    provider(3, "deepseek"),
+  ]);
+  await render();
+
+  expect(cards()).toHaveLength(3);
+  const [claude, codex] = cards();
+  expect(claude.textContent).toContain("Uncertain: reports for this window disagree");
+  expect(claude.textContent).toContain("20% used / 80% remaining");
+  expect(codex.textContent).toContain("70% remaining");
+  expect(codex.textContent).toContain("55% remaining");
+  expect(container.textContent).not.toMatch(/NaN|Invalid Date|undefined/);
+});
+
+it("shows reset credits as one compact indicator, never as a usage row", async () => {
+  const credits = (available, extra = {}) => ({
+    available, status: "current", observed_at: ago(60_000), fresh_until: ago(-14 * 60_000), expires_at: null, ...extra,
+  });
+  const window = { status: "current", last_used_percent: 30, resets_at: ago(-2 * HOUR), observed_at: ago(60_000), last_changed_at: ago(60_000), fresh_until: ago(-14 * 60_000), window_seconds: null };
+  const imported = (id, providerId, value, extra) => provider(id, providerId, {
+    source: "t3_code",
+    metrics: [
+      { label: providerId === "codex" ? "session_remaining_percent" : "five_hour_remaining_percent", value: 70, unit: "%" },
+      ...(providerId === "codex" ? [] : [{ label: "five_hour_used_percent", value: 30, unit: "%" }]),
+      { label: "reset_credits_available", value, unit: "credits" },
+    ],
+    raw: { t3_code: { state: "current", observed_at: ago(60_000), windows: { [providerId === "codex" ? "session" : "five_hour"]: window }, reset_credits: credits(value, extra) } },
+  });
+  vi.spyOn(api, "usage").mockResolvedValue([
+    provider(1, "codex", { metrics: [{ label: "session_remaining_percent", value: 60, unit: "%" }, { label: "reset_credits_available", value: 2 }] }),
+    provider(2, "codex", { metrics: [{ label: "session_remaining_percent", value: 60, unit: "%" }, { label: "reset_credits_available", value: 0 }] }),
+    imported(3, "claude_code", 3),
+    imported(4, "codex", 1, { status: "stale" }),
+    provider(5, "codex", { metrics: [{ label: "session_remaining_percent", value: 60, unit: "%" }] }),
+    provider(6, "custom_http", { metrics: [{ label: "reset_credits_available", value: 7 }] }),
+  ]);
+  await render();
+
+  const indicator = (card) => card.querySelector(".reset-credits");
+  const [positive, zero, claude, stale, missing, custom] = cards();
+  expect(indicator(positive).getAttribute("aria-label")).toBe("Reset credits available: 2");
+  expect(indicator(positive).className).toContain("reset-credits-available");
+  expect(indicator(zero).getAttribute("aria-label")).toBe("Reset credits available: 0");
+  expect(indicator(zero).className).toContain("reset-credits-none");
+  expect(indicator(claude).getAttribute("aria-label")).toBe("Reset credits available: 3");
+  expect(indicator(stale).getAttribute("aria-label")).toBe("Reset credits available: 1 (last known)");
+  expect(indicator(stale).className).toContain("reset-credits-stale");
+  expect(indicator(missing)).toBeNull();
+  // Information, not an action, but reachable by keyboard for its tooltip; not repeated as a metric row.
+  for (const card of [positive, zero, claude, stale]) {
+    expect(indicator(card).closest("button, a")).toBeNull();
+    expect(indicator(card).getAttribute("role")).toBe("img");
+    expect(indicator(card).getAttribute("tabindex")).toBe("0");
+    expect([...card.querySelectorAll(".metric-label")].map((label) => label.textContent)).not.toContain("reset credits available");
+  }
+  // A custom endpoint's own metric of that name is still its reading.
+  expect(indicator(custom)).toBeNull();
+  expect(custom.textContent).toContain("reset credits available");
+});

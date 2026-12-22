@@ -7,9 +7,10 @@ import {
   claudeCodeLimitSections,
   claudeCodeStatusLines,
   collectorStateMeta,
+  conflictPercent,
 } from './claudeCodeCollector.js'
 import { bindingState, isT3Source, t3StatusLines, withT3Windows } from './t3Code.js'
-import { computeQuotaPace, resolveWindowDuration } from './quotaPacing.js'
+import { computeQuotaPace, parseTimestamp, resolveWindowDuration } from './quotaPacing.js'
 import {
   CODEX_LIMIT_METRIC_LABELS,
   MINIMAX_LIMIT_METRIC_LABELS,
@@ -46,6 +47,25 @@ const SECTION_BUILDERS = {
 }
 
 const isCollector = (config) => config?.provider === 'claude_code' && !isT3Source(config)
+
+// Whether a deadline from the server has passed. A missing or unreadable one has
+// not: callers that need a deadline to trust a reading check for it themselves.
+function passed(value, now) {
+  const time = parseTimestamp(value)
+  return time !== null && time <= now
+}
+
+// Whether a deadline from the server is still ahead. A missing or unreadable one is not.
+function ahead(value, now) {
+  const time = parseTimestamp(value)
+  return time !== null && time > now
+}
+
+// How long ago a server time was, in seconds, or null when it cannot be read.
+function secondsSince(value, now) {
+  const time = parseTimestamp(value)
+  return time === null ? null : (now - time) / 1000
+}
 
 function expireDirectSections(sections, resetPrefixes) {
   return sections.map((section) => (resetPrefixes.includes(`${section.key}_`)
@@ -90,7 +110,7 @@ function collectorSilent(item, now) {
   const collector = displaySnapshot(item)?.raw?.collector
   const health = item.health || {}
   // The deadline passing on an open page, before the next read says which part aged.
-  const aged = health.status === 'healthy' && Date.parse(health.fresh_until) <= now
+  const aged = health.status === 'healthy' && passed(health.fresh_until, now)
   return aged || collector?.connection === 'offline' || collector?.connection === 'revoked'
 }
 
@@ -107,7 +127,7 @@ function sectionFreshness(item, section, now) {
   if (direct) {
     const health = item.health || {}
     // Without a deadline nothing says how long the reading counts as current.
-    const proven = health.status === 'healthy' && Date.parse(health.fresh_until) > now
+    const proven = health.status === 'healthy' && ahead(health.fresh_until, now)
     return failing || outdated || !proven ? 'stale' : 'current'
   }
   if (isCollector(item.config)) {
@@ -220,7 +240,7 @@ function hasUsageValue({ label, value }, provider) {
 }
 
 function windowNote(section, now) {
-  const age = section.observedAt ? formatAge((now - Date.parse(section.observedAt)) / 1000) : null
+  const age = formatAge(secondsSince(section.observedAt, now))
   const notes = {
     stale: age ? `Out of date, last changed or reported ${age}` : 'Out of date',
     last_known: age ? `No recent change, last changed ${age}` : 'No recent change',
@@ -326,7 +346,9 @@ function collectorPause(item, sections, now) {
   if (!sections.some((section) => section.status === 'last_known')) {
     return { title: 'Live', summary: 'Every reported window changed recently.', guidance: null, steady: false }
   }
-  const active = now - Date.parse(view.last_payload_at) < CLAUDE_CODE_ACTIVE_MS
+  // A report time that cannot be read proves no recent activity.
+  const reported = parseTimestamp(view?.last_payload_at)
+  const active = reported !== null && now - reported < CLAUDE_CODE_ACTIVE_MS
   return {
     title: active ? 'Unchanged' : 'Idle',
     summary: active
@@ -345,8 +367,53 @@ function readingState(item, now) {
   return {
     direct,
     failing: direct && Boolean(health.latest_error || health.latest_error_details || latest?.error || latest?.status === 'error'),
-    outdated: health.status === 'stale' || (health.status === 'healthy' && Date.parse(health.fresh_until) <= now),
+    outdated: health.status === 'stale' || (health.status === 'healthy' && passed(health.fresh_until, now)),
   }
+}
+
+export const RESET_CREDITS_METRIC = 'reset_credits_available'
+// Sources that report banked manual resets: direct Codex, and Codex or Claude
+// Code through T3 Code. The Claude Code collector never sees them.
+const RESET_CREDIT_PROVIDERS = new Set(['codex', 'claude_code'])
+const isCount = (value) => Number.isInteger(value) && value >= 0
+// T3 states set only by the windows: attributed, enabled, connected and without a
+// problem in the newest reading. Banked credits do not age with the windows.
+const T3_CREDIT_STATES = new Set(['current', 'partly_stale', 'stale', 'expired', 'awaiting'])
+
+// Whether a metric is the reset-credit count that cards show in their header.
+export const isResetCreditMetric = (provider, label) => label === RESET_CREDITS_METRIC && RESET_CREDIT_PROVIDERS.has(provider)
+
+/**
+ * The reset credits to show on a card: `{ count, current }`, or null when the
+ * source does not report them, did not in its newest reading, or sent a count
+ * that is not a whole number of at least 0. `current` is false for a count that
+ * is only the last known one: the reading is out of date, failed, or (for T3
+ * Code) aged, expired or no longer tied to a live binding. Never a usage value.
+ */
+export function resetCredits(item, now = Date.now()) {
+  const config = item?.config
+  if (!RESET_CREDIT_PROVIDERS.has(config?.provider) || isCollector(config)) return null
+  const snapshot = displaySnapshot(item)
+  if (isT3Source(config)) {
+    const view = snapshot?.raw?.t3_code
+    const credits = view?.reset_credits
+    if (!credits || !isCount(credits.available)) return null
+    // Once the soonest credit expires, the count no longer says what is left.
+    const unexpired = (credits.expires_at ?? null) === null || ahead(credits.expires_at, now)
+    const current = config.is_enabled !== false && credits.status === 'current' && T3_CREDIT_STATES.has(view.state)
+      && ahead(credits.fresh_until, now) && unexpired
+    return { count: credits.available, current }
+  }
+  const metric = (snapshot?.metrics || []).find((entry) => entry?.label === RESET_CREDITS_METRIC)
+  if (!metric || !isCount(metric.value)) return null
+  const { failing, outdated } = readingState(item, now)
+  const current = config.is_enabled !== false && !failing && !outdated
+    && item.health?.status === 'healthy' && ahead(item.health.fresh_until, now)
+  return { count: metric.value, current }
+}
+
+export function resetCreditsLabel(credits) {
+  return credits ? `Reset credits available: ${credits.count}${credits.current ? '' : ' (last known)'}` : null
 }
 
 // The next moment a window, reading or connection on these cards expires.
@@ -354,12 +421,15 @@ export function nextExpiry(items, now) {
   const times = (items || []).flatMap((item) => {
     const { metrics = [], raw } = displaySnapshot(item) || {}
     const windows = Object.values({ ...raw?.t3_code?.windows, ...raw?.collector?.windows })
+    const credits = raw?.t3_code?.reset_credits
     return [
       item.health?.fresh_until,
+      credits?.fresh_until,
+      credits?.expires_at,
       ...(metrics || []).filter(({ label }) => isWindowEnd(label)).map(({ value }) => value),
-      ...windows.flatMap((window) => [window.resets_at, window.fresh_until]),
-    ].map((value) => Date.parse(value))
-  }).filter((time) => time > now)
+      ...windows.flatMap((window) => [window?.resets_at, window?.fresh_until]),
+    ].map(parseTimestamp)
+  }).filter((time) => time !== null && time > now)
   return times.length ? Math.min(...times) : null
 }
 
@@ -373,6 +443,8 @@ export function currentAlerts(item, now = Date.now()) {
   const status = new Map(sections.map((section) => [section.key, section.status]))
   const isOutdated = ({ metric }) => {
     if (inResetWindow(metric, resetPrefixes)) return true
+    // Imported credits belong to the account, not a window: current only while the count is.
+    if (isT3Source(item.config) && metric === RESET_CREDITS_METRIC) return !resetCredits(item, now)?.current
     const windowStatus = status.get(/^(.+)_(remaining|used)_percent$/.exec(metric)?.[1])
     return isT3Source(item.config) ? windowStatus !== 'current' : windowStatus === 'expired'
   }
@@ -437,7 +509,8 @@ export function currentQuotaWindows(item, rows = [], now = Date.now()) {
       is_expired: expired,
       is_stale: known && (section?.status === 'stale' || silent || (direct && (failing || outdated))),
       is_uncertain: Boolean(conflict),
-      conflicting_used_pct: conflict?.used_percent ?? null,
+      // Only a usable share is quoted; an incomplete conflict stays uncertain.
+      conflicting_used_pct: conflict ? conflictPercent(conflict) : null,
       // Only windows on the card have a pace; an overview row alone has no timing.
       pace: (!expired && section?.pace) || null,
     }
@@ -479,7 +552,7 @@ export function providerHealth(item, now = Date.now()) {
 
   const affected = windows.filter((section) => ['stale', 'expired', 'missing'].includes(section.status) || section.conflict)
   // Without a deadline nothing says how long the reading may count as current.
-  const unproven = health.status === 'healthy' ? Number.isNaN(Date.parse(health.fresh_until)) : !['stale', 'error', 'never_connected'].includes(health.status)
+  const unproven = health.status === 'healthy' ? parseTimestamp(health.fresh_until) === null : !['stale', 'error', 'never_connected'].includes(health.status)
   // The backend decides this, because only it knows what an adapter should report.
   const partial = direct && !failing && health.is_partial === true
   const live = usable && health.status === 'healthy' && !outdated && !unproven && !failing && !partial
@@ -540,7 +613,7 @@ export function providerHealth(item, now = Date.now()) {
     critical: live ? null : source.critical,
     facts: source.facts.map(({ label, value, at, suffix }) => ({
       label,
-      value: value ?? (at ? [formatDateTime(at), formatAge((now - Date.parse(at)) / 1000), suffix].filter(Boolean).join(' · ') : 'Never'),
+      value: value ?? (at ? [formatDateTime(at), formatAge(secondsSince(at, now)), suffix].filter(Boolean).join(' · ') : 'Never'),
     })),
     windows: windows.map((section) => ({ title: section.title, note: windowNote(section, now) })).filter((section) => section.note),
   }

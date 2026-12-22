@@ -139,6 +139,13 @@ class T3Window:
 
 
 @dataclass(frozen=True, slots=True)
+class T3ResetCredits:
+    available: int
+    # When the soonest of them expires, if T3 said. The count is unreliable after.
+    expires_at: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class T3Account:
     """The only data that leaves the parser."""
 
@@ -154,6 +161,9 @@ class T3Account:
     windows: tuple[T3Window, ...] = ()
     # Ids of windows that were sent with an unusable percentage or reset time.
     damaged: tuple[str, ...] = ()
+    # ``usageLimits.resetCredits``: banked manual resets the account can redeem.
+    # None when T3 sent none, or sent them in a form that cannot be trusted.
+    reset_credits: T3ResetCredits | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,6 +451,31 @@ def _window(data: Any) -> T3Window | str | None:
 
 # The longest window length accepted from T3, in minutes.
 MAX_WINDOW_MINUTES = 366 * 24 * 60
+# More banked resets than any plan grants; a larger count is not believed.
+MAX_RESET_CREDITS = 1000
+
+
+def _reset_credits(data: Any) -> T3ResetCredits | None:
+    """``usageLimits.resetCredits``, or None. Optional: a bad value never harms the windows.
+
+    T3 Code (0.1.16 and 0.1.17) sends ``{availableCount: NonNegativeInt,
+    nextExpiresAt?: IsoDateTime, nextCreditId?, options?}`` and leaves the object
+    out when it has no answer (not eligible, no usage access, or a failed read).
+    Only the count and its next expiry are kept; ``nextCreditId`` and ``options``
+    exist for redemption, which the dashboard never does.
+    """
+    if not isinstance(data, dict):
+        return None
+    count = data.get("availableCount")
+    # bool is an int in Python; 2.0 is not what the schema allows.
+    if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= MAX_RESET_CREDITS:
+        return None
+    expires_at = None
+    if data.get("nextExpiresAt") is not None:
+        expires_at = _timestamp(data["nextExpiresAt"])
+        if expires_at is None:
+            return None  # a damaged expiry must not pass as "never expires"
+    return T3ResetCredits(count, expires_at)
 
 
 def _duration(minutes: Any) -> float | None:
@@ -520,6 +555,7 @@ def parse_accounts(providers: Any, account_hash: Callable[[str, str], str]) -> l
             unavailable=unavailable,
             windows=tuple(windows.values()),
             damaged=tuple(sorted(damaged)),
+            reset_credits=_reset_credits(limits.get("resetCredits")),
         )
     return list(accounts.values())
 
