@@ -39,7 +39,9 @@ OAuth credentials but does not write usage history.
 - `plan_type` - your Codex plan.
 - `session_remaining_percent` / `session_reset_at` - remaining in the current session window.
 - `weekly_remaining_percent` / `weekly_reset_at` - remaining in the weekly window.
-- `reset_credits_available` - credits available for a rate-limit reset.
+- `reset_credits_available` - whole number of credits available for a rate-limit
+  reset, when Codex reports it (0 included). Shown as a badge next to **Usage**,
+  not as a usage row. Absent when not reported.
 - `limit_reached` - whether the current window is exhausted.
 - `review_session_remaining_percent` / `review_weekly_remaining_percent` - code review windows, when present.
 - `monthly_*` / `credit_limit_*` - remaining and reset of the monthly window and the

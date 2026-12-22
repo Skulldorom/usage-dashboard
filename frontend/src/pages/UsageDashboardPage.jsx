@@ -14,6 +14,8 @@ import ProviderIcon from '../components/ProviderIcon.jsx'
 import QuotaBar, { QuotaPaceDetails } from '../components/QuotaBar.jsx'
 import { DEFAULT_DISPLAY_OPTIONS as DEFAULT_DISPLAY, useDisplayOptions } from '../lib/displayPreferences.js'
 import { providerAccent } from '../lib/providerTheme.js'
+import { parseTimestamp } from '../lib/quotaPacing.js'
+import { formatResetTime } from '../lib/usageFormat.js'
 import { DEFAULT_RANGE, RANGE_OPTIONS, compactNumber, formatMoney, providerNameWithLabel, rangeToParams } from '../lib/analyticsFormat.js'
 import { currentQuotaWindows, nextExpiry, providerHealth } from '../lib/providerHealth.js'
 import { USAGE_READ_TIMEOUT_MS, USAGE_REFRESH_MS, useNow, useVisibleInterval } from '../lib/useClock.js'
@@ -26,12 +28,6 @@ const TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 const STATUS_COLORS = { healthy: 'success', warning: 'warning', exhausted: 'error', stale: 'warning', uncertain: 'warning', unavailable: 'default' }
 const CHART_COLORS = ['#7c6cff', '#21c8a3', '#f59e0b', '#ec4899', '#38bdf8', '#a3e635']
 
-function dateTime(value) {
-  if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
-}
 
 function SummaryCard({ label, value, detail, source }) {
   return (
@@ -64,11 +60,12 @@ export function Overview({ hermes, economics, overview, selectedProvider }) {
 
 export function QuotaWindow({ window, provider, displayOptions = DEFAULT_DISPLAY }) {
   const theme = useTheme()
-  const resetAt = window.reset_at ? Date.parse(window.reset_at) : NaN
+  // An unreadable reset time is no reset: the window is neither expired nor timed.
+  const resetAt = parseTimestamp(window.reset_at)
   const [, recheckReset] = useState(0)
-  const expired = Number.isFinite(resetAt) && resetAt <= Date.now()
+  const expired = resetAt !== null && resetAt <= Date.now()
   useEffect(() => {
-    if (!Number.isFinite(resetAt) || expired) return
+    if (resetAt === null || expired) return
     const timer = setTimeout(() => recheckReset((count) => count + 1),
       Math.min(2_147_483_647, Math.max(0, resetAt - Date.now())))
     return () => clearTimeout(timer)
@@ -109,7 +106,7 @@ export function QuotaWindow({ window, provider, displayOptions = DEFAULT_DISPLAY
         pace={capacity ? pace : null}
         showPacing={displayOptions.pacing}
         now={Date.now()}
-        resetLabel={window.reset_at && !expired ? dateTime(window.reset_at) : null}
+        resetLabel={expired ? null : formatResetTime(window.reset_at)}
       />
       {conflict && <Typography variant="caption" color="warning.main" sx={{ display: 'block', mt: 0.5 }}>{conflict}</Typography>}
     </Box>
@@ -282,7 +279,7 @@ function DataQuality({ hermes, notCurrent }) {
     <Card component="section" variant="outlined" className="glass-panel"><CardContent>
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }} onClick={() => setOpen(!open)} role="button" aria-expanded={open}><Box><Typography variant="h6">Data sources & quality</Typography><Typography variant="body2" color="text.secondary">{summary}</Typography></Box><ExpandMoreRoundedIcon sx={{ transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .2s' }} /></Stack>
       <Collapse in={open}><Stack spacing={1.25} sx={{ mt: 2 }}>
-        {(hermes?.sources || []).map((source) => <Box key={source.id}><Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><Typography variant="body2" sx={{ fontWeight: 600 }}>{source.name}</Typography><Chip size="small" color={STATUS_COLORS[source.status] || 'default'} label={source.status.replaceAll('_', ' ')} /></Stack><Typography variant="caption" color="text.secondary">Latest observation: {dateTime(source.latest_observation_at) || 'unavailable'} · {source.observations_in_range} observations in range</Typography>{source.providers_unmapped?.length > 0 && <Typography variant="caption" color="warning.main" sx={{ display: 'block' }}>Unresolved providers: {source.providers_unmapped.join(', ')}</Typography>}</Box>)}
+        {(hermes?.sources || []).map((source) => <Box key={source.id}><Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><Typography variant="body2" sx={{ fontWeight: 600 }}>{source.name}</Typography><Chip size="small" color={STATUS_COLORS[source.status] || 'default'} label={source.status.replaceAll('_', ' ')} /></Stack><Typography variant="caption" color="text.secondary">Latest observation: {formatResetTime(source.latest_observation_at) || 'unavailable'} · {source.observations_in_range} observations in range</Typography>{source.providers_unmapped?.length > 0 && <Typography variant="caption" color="warning.main" sx={{ display: 'block' }}>Unresolved providers: {source.providers_unmapped.join(', ')}</Typography>}</Box>)}
         {quality.version && <Typography variant="body2">Pricing catalogue: {quality.version} · unpriced tokens: {compactNumber(quality.unpricedTokens) || 0}</Typography>}
         {(hermes?.diagnostics || []).map((item, index) => <Alert key={index} severity={item.severity}>{item.message}</Alert>)}
       </Stack></Collapse>

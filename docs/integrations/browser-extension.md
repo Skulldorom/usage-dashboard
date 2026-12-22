@@ -75,7 +75,7 @@ each quota window:
 | reported length | Direct Codex: `raw.quota_windows[<key>].window_seconds`. T3 Code: `raw.t3_code.windows[<key>].window_seconds`. Both optional; older servers send neither |
 | observed | Direct: `health.last_success_at` (the poll). T3 Code: the window's `observed_at` (T3's `checkedAt`). Collector: the window's `last_changed_at`, because Claude Code does not say when Anthropic measured it |
 | freshness | Each window on its own; see below |
-| conflict | The collector window's `conflict` |
+| conflict | The collector window's `conflict`. Any non-null value is a conflict, even an incomplete one; its `used_percent` may be quoted only when it is a finite number of at least 0, and otherwise no figure is shown |
 
 A window is `current` only when all of these hold:
 
@@ -104,8 +104,26 @@ length. When a T3 Code connection supplied the length, the dashboard labels it
 
 ### Calculation
 
-`computeQuotaPace(input, now)` with `now` in milliseconds. Times may be
-milliseconds or ISO 8601:
+`computeQuotaPace(input, now)` with `now` in milliseconds; a `now` that is not a
+finite time within ±8.64e15 ms gives `malformed`. Times may be
+milliseconds or ISO 8601, read by the exported `parseTimestamp`:
+
+- A date-time without a zone is UTC, with a `T` or a space between date and
+  time; an explicit `Z` or `±hh:mm`, `±hhmm` or `±hh` offset is honoured. A date
+  alone is midnight UTC. The result never depends on the viewer's time zone.
+- Anything else is unreadable (`null`): other date formats, calendar dates that
+  do not exist (30 February), hours past 23, and any time outside a JavaScript
+  Date's range (±8.64e15 ms), numbers included. An unreadable reset is
+  `invalid_reset`, an unreadable observation `malformed`; neither is ever taken
+  as the epoch, as zero or as "now". A full window keeps `limit_reached` with
+  `resetAt: null`.
+- A window expires at its reset: at `now === resetAt` it is `expired`.
+
+Use the same function wherever the extension compares a server time with the
+clock (resets, `fresh_until`, countdowns), and format only the parsed value, so
+that a time the browser cannot represent never reaches `Intl.DateTimeFormat`.
+Local display stays local.
+
 
 1. `unlimited` → unavailable. Freshness other than `current` → unavailable
    (`expired`, `missing`, `stale` or `malformed`). `conflict` → unavailable.
@@ -126,7 +144,8 @@ milliseconds or ISO 8601:
    reading observed before the window began (with the same tolerance) →
    `inconsistent_window`.
 5. elapsed% = 100 × clamp((length − time to reset) ÷ length, 0, 1);
-   expectedRemaining% = 100 − elapsed%; delta = used − elapsed% (all rounded to 6 decimals).
+   expectedRemaining% = 100 − elapsed%; delta = used − elapsed% (all rounded to 6 decimals;
+   a value too large to scale for rounding, above about 1e302, is kept as is).
 6. delta < −5 → `under_pace`; −5 ≤ delta ≤ 5 → `on_pace`; 5 < delta ≤ 20 →
    `ahead_of_pace`; delta > 20 → `far_ahead_of_pace`.
 7. headroom = max(0, elapsed% − used); sustainable %/hour = remaining ÷ hours to reset.
@@ -163,6 +182,21 @@ estimates, and say how old the reading is when `observationOld` is true
 update pace. Provider accents come from `frontend/src/lib/providerTheme.js`,
 keyed by canonical provider, never by source, with light and dark values. The
 two display preferences (provider colours, pacing) are independent.
+
+### Reset credits
+
+Not part of the pacing contract version 1, and not yet shown by the extension.
+For parity, read the count from `/usage`:
+
+- T3 Code source (`raw.t3_code.reset_credits`): show `available` when present.
+  `status: "stale"` means last known. Treat it as last known also once
+  `fresh_until` or a non-null `expires_at` has passed.
+- Direct Codex: the metric `reset_credits_available`, current only while the
+  snapshot is healthy and fresh.
+- Absent means unknown: show nothing, never 0. The collector never reports it.
+
+The dashboard shows one non-interactive badge, a circular reset arrow and the
+count, labelled `Reset credits available: N` (plus `(last known)` when stale).
 
 ## Overriding extension IDs (dev/testing)
 

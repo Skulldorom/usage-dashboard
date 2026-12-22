@@ -1,5 +1,6 @@
 import { quotaCapacity } from './quotaCapacity.js'
 import { compactNumber, formatMoney, providerNameWithLabel } from './analyticsFormat.js'
+import { formatResetTime } from './usageFormat.js'
 
 export const WORKLOAD_METRICS = [
   { value: 'tokens', label: 'Tokens' },
@@ -128,7 +129,10 @@ export function quotaStatus(window) {
 // Shown next to the status, because a window can be stale and uncertain at once.
 export function quotaConflictNote(window) {
   if (!window?.is_uncertain || window.used_pct === null || window.used_pct === undefined) return null
-  return `Uncertain: another report says ${Number(Number(window.conflicting_used_pct).toFixed(1))}% used. The highest value is shown.`
+  const other = window.conflicting_used_pct
+  // A disagreement without a usable figure is still a disagreement; no number is made up.
+  if (typeof other !== 'number' || !Number.isFinite(other)) return 'Uncertain: reports for this window disagree. The highest value is shown.'
+  return `Uncertain: another report says ${Number(other.toFixed(1))}% used. The highest value is shown.`
 }
 
 export function quotaTooltipLabel(window) {
@@ -138,9 +142,8 @@ export function quotaTooltipLabel(window) {
   if (!capacity) return `${label} · Quota unavailable · ${status}`
   const { used, remaining, overage } = capacity
   const excess = overage > 0 ? ` · ${Math.round(overage)}% over limit` : ''
-  const reset = window.reset_at
-    ? ` · Resets ${new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(window.reset_at))}`
-    : ''
+  const resetLabel = formatResetTime(window.reset_at)
+  const reset = resetLabel ? ` · Resets ${resetLabel}` : ''
   const conflict = quotaConflictNote(window)
   const source = window.source ? ` · ${window.source.replaceAll('_', ' ')}` : ''
   return `${label} · ${Math.round(used)}% used · ${Math.round(remaining)}% remaining${excess} · ${status}${reset}${source}${conflict ? ` · ${conflict}` : ''}`

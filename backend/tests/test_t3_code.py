@@ -8,6 +8,7 @@ import ssl
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -143,6 +144,9 @@ async def backdate(db, config_id, **age):
             name: item | {"observed_at": item["observed_at"] - delta.total_seconds()}
             for name, item in binding.windows.items()
         }
+        if binding.reset_credits:
+            credits = binding.reset_credits
+            binding.reset_credits = credits | {"observed_at": credits["observed_at"] - delta.total_seconds()}
         await session.commit()
 
 
@@ -1125,6 +1129,7 @@ async def test_stored_token_candidate_failures_leave_the_working_origin(api, t3,
 
 @pytest.mark.asyncio
 async def test_new_address_and_token_require_environment_and_account_confirmation(api, t3, secure_t3, db, monkeypatch):
+    t3.providers = [with_credits(codex(), {"availableCount": 2})]
     connection = await connect(api, t3)
     config = await bind(api, connection)
     path = f"{BASE}/{connection['id']}"
@@ -1151,6 +1156,10 @@ async def test_new_address_and_token_require_environment_and_account_confirmatio
     assert (await usage(api, config["id"]))["config"]["source"] == "t3_code"
     assert (await rows(db, ProviderConfig))[0].usage_revision == 2
     assert (await rows(db, T3Connection))[0].environment_id == "different-env"
+    # Credits of the earlier environment never carry over to the new one.
+    async with db() as session:
+        assert (await session.get(T3Binding, config["id"])).reset_credits is None
+    assert "reset_credits_available" not in metrics(await usage(api, config["id"]))
 
 
 @pytest.mark.asyncio
@@ -2135,3 +2144,161 @@ def test_window_length_reaches_the_view_only_when_t3_reported_it():
         name: {k: v for k, v in window.items() if k != "duration"} for name, window in binding.windows.items()
     }
     assert importer.binding_view(binding, connection, start)["windows"]["session"]["window_seconds"] is None
+
+
+# --- Reset credits ---------------------------------------------------------------
+
+CREDIT_FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "t3_reset_credits.json").read_text())
+
+
+def with_credits(item, credits):
+    item["usageLimits"]["resetCredits"] = credits
+    return item
+
+
+def credits_view(row):
+    return row["latest"]["raw"]["t3_code"]["reset_credits"]
+
+
+@pytest.mark.parametrize(("driver", "fixture", "count"), [("codex", "codex", 2), ("claudeAgent", "claudeAgent", 3)])
+@pytest.mark.asyncio
+async def test_reset_credits_are_imported_passively_and_never_become_history(api, t3, db, driver, fixture, count):
+    checked = now()
+    item = codex(checked=checked) if driver == "codex" else provider("claude", driver, windows=CLAUDE, checked=checked)
+    t3.providers = [with_credits(item, CREDIT_FIXTURES[fixture])]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    for _ in range(3):
+        await sync(api, connection)
+    row = await usage(api, config["id"])
+    assert metrics(row)["reset_credits_available"] == count
+    view = credits_view(row)
+    assert view["available"] == count and view["status"] == "current"
+    # Freshness is T3's own reading time, never the time of the import.
+    assert datetime.fromisoformat(view["observed_at"]) == checked
+    assert datetime.fromisoformat(view["fresh_until"]) == checked + timedelta(minutes=15)
+    assert view["expires_at"].startswith("2099-")
+    # A balance shown with the card: no history, no observation, no usage total.
+    for snapshot in await rows(db, UsageSnapshot):
+        assert "reset_credits_available" not in {metric["label"] for metric in snapshot.metrics}
+    assert "reset_credits_available" not in {obs.metric for obs in await rows(db, UsageObservation)}
+    # Only the one subscription was ever sent, and nothing reached a provider.
+    assert {method for method, _ in t3.rpcs} == {"subscribeServerConfig"}
+    assert t3.upstream_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_confirmed_zero_missing_and_malformed_reset_credits(api, t3):
+    t3.providers = [with_credits(codex(), CREDIT_FIXTURES["codexNoneLeft"])]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    row = await usage(api, config["id"])
+    assert metrics(row)["reset_credits_available"] == 0
+    assert credits_view(row)["available"] == 0
+
+    # T3 leaves them out when it does not know: the last count is not carried on.
+    await push(api, t3, connection, [codex(session=50, checked=now() + timedelta(seconds=1))])
+    row = await usage(api, config["id"])
+    assert "reset_credits_available" not in metrics(row)
+    assert credits_view(row) is None
+
+    await push(api, t3, connection, [with_credits(codex(checked=now() + timedelta(seconds=2)), {"availableCount": 4})])
+    assert metrics(await usage(api, config["id"]))["reset_credits_available"] == 4
+    for step, bad in enumerate([{"availableCount": -1}, {"availableCount": 1.5}, {"availableCount": True}], start=3):
+        damaged = with_credits(codex(session=10 * step, checked=now() + timedelta(seconds=step)), bad)
+        await push(api, t3, connection, [damaged])
+        row = await usage(api, config["id"])
+        assert "reset_credits_available" not in metrics(row)
+        # The windows of the same reading are still imported, and nothing is marked damaged.
+        assert metrics(row)["session_remaining_percent"] == 100 - 10 * step
+        assert row["latest"]["raw"]["t3_code"]["problem"] is None
+
+
+@pytest.mark.asyncio
+async def test_reset_credits_age_expire_and_are_not_current_for_alerts(api, t3, db):
+    t3.providers = [with_credits(codex(), {"availableCount": 2})]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    rule = {"metric": "reset_credits_available", "direction": "decreasing", "warning": 3}
+    response = await api.patch(f"/api/v1/configs/{config['id']}", json={"alert_thresholds": [rule]})
+    assert response.status_code == 200, response.text
+    assert (await usage(api, config["id"]))["alert_state"] == "warning"
+
+    await backdate(db, config["id"], minutes=20)
+    row = await usage(api, config["id"])
+    assert credits_view(row)["status"] == "stale"
+    assert metrics(row)["reset_credits_available"] == 2
+    assert row["alert_state"] == "normal"
+    assert [alert["metric"] for alert in row["historical_alerts"]] == ["reset_credits_available"]
+
+    # A count whose soonest credit has expired is no longer known to be current.
+    expired = {"availableCount": 2, "nextExpiresAt": iso(now() - timedelta(seconds=1))}
+    await push(api, t3, connection, [with_credits(codex(checked=now() + timedelta(seconds=1)), expired)])
+    assert credits_view(await usage(api, config["id"]))["status"] == "stale"
+
+    # Banked credits belong to the account: windows that have ended do not age them.
+    checked = now() + timedelta(seconds=2)
+    ended = [
+        window("primary", "session", 40, -timedelta(minutes=1), checked),
+        window("secondary", "weekly", 20, -timedelta(minutes=1), checked),
+    ]
+    await push(api, t3, connection, [with_credits(provider(windows=ended, checked=checked), {"availableCount": 2})])
+    row = await usage(api, config["id"])
+    assert row["latest"]["raw"]["t3_code"]["state"] == "expired"
+    assert credits_view(row)["status"] == "current"
+    assert row["alert_state"] == "warning" and row["historical_alerts"] == []
+    # T3 revising only the count under the same time is kept, not mistaken for a late reading.
+    await push(api, t3, connection, [with_credits(provider(windows=ended, checked=checked), {"availableCount": 4})])
+    assert credits_view(await usage(api, config["id"]))["available"] == 4
+
+
+@pytest.mark.asyncio
+async def test_reset_credits_follow_only_the_bound_account(api, t3, db):
+    t3.providers = [with_credits(codex(workspace=None), {"availableCount": 5})]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    # Another account signs in to the same T3 instance.
+    other = with_credits(codex(session=99, email="other@example.com", workspace=None), {"availableCount": 9})
+    connection = await push(api, t3, connection, [other])
+    row = await usage(api, config["id"])
+    assert row["latest"]["raw"]["t3_code"]["state"] == "account_changed"
+    assert credits_view(row) is None and "reset_credits_available" not in metrics(row)
+    # A late, older reading of the bound account changes nothing either.
+    async with db() as session:
+        binding = await session.get(T3Binding, config["id"])
+        stored = dict(binding.reset_credits)
+        older = parse_accounts(
+            [with_credits(codex(workspace=None, checked=now() - timedelta(hours=1)), {"availableCount": 1})],
+            CryptoService(settings.encryption_key).t3_account_hash,
+        )
+        assert importer.apply_reading(binding, older[0], datetime.now(UTC)) is False
+        assert binding.reset_credits == stored
+
+    rebound = await bind(api, connection, 0, config_id=config["id"], confirm_separate_account=True)
+    row = await usage(api, rebound["id"])
+    assert metrics(row)["reset_credits_available"] == 9
+    assert (await rows(db, ProviderConfig))[0].usage_revision == 2
+
+
+@pytest.mark.asyncio
+async def test_switching_back_to_the_direct_source_drops_imported_reset_credits(api, t3):
+    t3.providers = [with_credits(provider("claude", "claudeAgent", windows=CLAUDE), CREDIT_FIXTURES["claudeAgent"])]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    assert metrics(await usage(api, config["id"]))["reset_credits_available"] == 3
+    back = await api.delete(f"{BASE}/bindings/{config['id']}")
+    assert back.status_code == 200, back.text
+    row = await usage(api, config["id"])
+    assert row["config"]["source"] == "direct"
+    assert "reset_credits_available" not in metrics(row)
+
+
+@pytest.mark.asyncio
+async def test_drivers_without_reset_credit_support_ignore_them(api, t3):
+    opencode = provider("go", "opencode", windows=[window("go_rolling", "session", 10)], workspace=None)
+    t3.providers = [with_credits(opencode, {"availableCount": 3})]
+    connection = await connect(api, t3)
+    config = await bind(api, connection)
+    row = await usage(api, config["id"])
+    assert "reset_credits_available" not in metrics(row)
+    assert credits_view(row) is None

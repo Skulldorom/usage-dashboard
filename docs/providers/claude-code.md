@@ -19,7 +19,8 @@ which reads organization API usage and cost with an Admin key. Neither adds to
 the other.
 
 [T3 Code](/integrations/t3-code) can also supply existing quota readings for this
-provider, including model-specific weekly allowances when available. The
+provider, including model-specific weekly allowances and
+[reset credits](/integrations/t3-code#reset-credits) when available. The
 requirements below apply to the standalone collector.
 
 ## Requirements
@@ -59,6 +60,7 @@ If you change account, follow [switch account](#switch-account-or-start-over).
 The two windows are independent. If Claude Code reports only one, the other is
 shown as **Unavailable**, never as 0% or 100%. No plan name, model-specific
 limit, token count, or monetary value is inferred.
+The status line carries no reset credits, so the collector never shows them.
 
 ## Status
 

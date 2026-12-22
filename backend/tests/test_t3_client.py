@@ -5,6 +5,7 @@ import json
 import logging
 import ssl
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -538,3 +539,60 @@ def test_window_length_is_optional_and_never_guessed(minutes, seconds):
     (account,) = parse_accounts([provider(windows=[data])], account_hash)
     # An unusable length only means "unknown"; the window itself stays usable.
     assert [(item.id, item.used, item.duration) for item in account.windows] == [("primary", 10, seconds)]
+
+
+# --- Reset credits ---------------------------------------------------------------
+
+CREDITS = json.loads((Path(__file__).parent / "fixtures" / "t3_reset_credits.json").read_text())
+
+
+def _with_credits(item, credits):
+    item["usageLimits"]["resetCredits"] = credits
+    return item
+
+
+@pytest.mark.parametrize(
+    ("driver", "fixture", "expected"),
+    [
+        ("claudeAgent", "claudeAgent", (3, "2099-01-08T00:00:00+00:00")),
+        ("claudeAgent", "claudeAgentEligibleWithoutGrant", (0, None)),
+        ("codex", "codex", (2, "2099-02-01T00:00:00+00:00")),
+        ("codex", "codexNoneLeft", (0, None)),
+    ],
+)
+def test_reset_credits_are_read_from_usage_limits(driver, fixture, expected):
+    item = _with_credits(provider("one", driver, windows=[window("five_hour", "session", 10)]), CREDITS[fixture])
+    (account,) = parse_accounts([item], account_hash)
+    count, expires = expected
+    assert account.reset_credits.available == count
+    assert account.reset_credits.expires_at == (datetime.fromisoformat(expires).timestamp() if expires else None)
+    # Redemption details are never kept.
+    assert "grant_sanitized" not in repr(account)
+
+
+@pytest.mark.parametrize(
+    "credits",
+    [
+        None,
+        "3",
+        [],
+        {},
+        {"availableCount": None},
+        {"availableCount": -1},
+        {"availableCount": 1.5},
+        {"availableCount": 2.0},
+        {"availableCount": True},
+        {"availableCount": "2"},
+        {"availableCount": 1001},
+        {"availableCount": 2, "nextExpiresAt": "soon"},
+        {"availableCount": 2, "nextExpiresAt": "2099-01-08T00:00:00"},
+    ],
+)
+def test_unusable_reset_credits_are_no_credits_and_harm_no_window(credits):
+    item = codex()
+    if credits is not None:
+        _with_credits(item, credits)
+    (account,) = parse_accounts([item], account_hash)
+    assert account.reset_credits is None
+    assert [window.id for window in account.windows] == ["primary", "secondary"]
+    assert account.damaged == () and account.unavailable is None

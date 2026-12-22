@@ -1,4 +1,5 @@
 // Pure helpers for T3 Code connections and the provider cards fed by them.
+import { parseTimestamp } from './quotaPacing.js'
 import { formatDateTime, formatRelativeReset, t3WindowStatus } from './usageFormat.js'
 
 export const T3_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html'
@@ -95,8 +96,9 @@ const CONNECTION_STATUS = {
 export const connectionStatus = (connection) => CONNECTION_STATUS[connection.status] || CONNECTION_STATUS.error
 
 export function tokenExpiry(connection, now = Date.now()) {
-  if (!connection.token_expires_at) return null
-  const left = new Date(connection.token_expires_at).getTime() - now
+  const expires = parseTimestamp(connection.token_expires_at)
+  if (expires === null) return null
+  const left = expires - now
   if (left <= 0) return { warning: true, text: 'The token has expired. Create a new one and edit the connection.' }
   const text = `Token expires ${formatDateTime(connection.token_expires_at)}`
   return { warning: left <= EXPIRY_WARNING_MS, text }
@@ -154,7 +156,8 @@ export function withT3Windows(sections, view, now = Date.now()) {
   if (!view) return sections
   const titles = { session: '5 hour usage limit', five_hour: '5-hour Usage', weekly: 'Weekly usage limit', monthly: 'Monthly usage limit', credit_limit: 'Monthly credit limit' }
   const byKey = new Map(sections.map((section) => [section.key, section]))
-  return Object.entries(view.windows || {}).map(([key, window]) => {
+  // A window entry that is not an object says nothing about the window.
+  return Object.entries(view.windows || {}).filter(([, window]) => window && typeof window === 'object').map(([key, window]) => {
     const status = t3WindowStatus(window, now)
     const expired = status === 'expired'
     const section = byKey.get(key)

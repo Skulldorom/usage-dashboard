@@ -190,6 +190,9 @@ class T3Binding(Base):
     imported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     problem: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Reset credits from the newest accepted reading, or None when it had none;
+    # see app.t3code.importer.apply_credits. Never carried over from an older reading.
+    reset_credits: Mapped[dict | None] = mapped_column(json_type(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

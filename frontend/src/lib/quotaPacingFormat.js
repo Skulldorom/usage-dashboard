@@ -1,6 +1,6 @@
 // Words for a pace from quotaPacing.js. Kept apart from the calculation so the
 // browser extension can share the numbers and word them itself.
-import { isTimedPace } from './quotaPacing.js'
+import { isTimedPace, parseTimestamp } from './quotaPacing.js'
 
 export const PACE_LABELS = {
   under_pace: 'Under pace',
@@ -75,9 +75,14 @@ export function formatSustainable(perHour, timeRemainingMs) {
   return `${trimmed(perHour)}% per hour`
 }
 
+// A local clock time, or null for a time a Date cannot hold, which Intl would
+// refuse with a RangeError.
 function formatClock(ms, now) {
-  const date = new Date(ms)
-  const sameDay = new Date(now).toDateString() === date.toDateString()
+  const time = parseTimestamp(ms)
+  if (time === null) return null
+  const date = new Date(time)
+  const today = parseTimestamp(now)
+  const sameDay = today !== null && new Date(today).toDateString() === date.toDateString()
   return new Intl.DateTimeFormat(undefined, sameDay ? { timeStyle: 'short' } : { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(date)
 }
 
@@ -101,6 +106,7 @@ const ESTIMATE_GAPS = {
   projection_passed: 'No estimate: at the rate up to the latest reading the allowance would already be used up, so that rate no longer applies.',
   too_early: 'No estimate yet: too little of the window had passed at the latest reading.',
   unknown_observation: 'No estimate: the source did not say when this reading was measured.',
+  invalid: 'No estimate: the projection could not be calculated from this reading.',
 }
 
 /**
@@ -119,13 +125,18 @@ export function paceSummary(pace, now) {
     planning.push({ key: 'sustainable', label: 'Even pace', value: `≈${formatSustainable(pace.sustainablePercentPerHour, pace.timeRemainingMs)}` })
   }
   let estimate = null
-  if (timed && pace.estimate) {
+  const rateValue = pace.estimate?.ratePercentPerHour
+  // An estimate whose numbers cannot be shown is no estimate at all.
+  if (timed && pace.estimate && typeof rateValue === 'number' && Number.isFinite(rateValue)) {
     // The rate is the window's average up to its latest reading, not a forecast
     // of how use will change.
-    const rate = `at this window's average rate up to the latest reading (${trimmed(pace.estimate.ratePercentPerHour)}% per hour)`
-    estimate = pace.estimate.beforeReset
-      ? { short: `Est. empty ${formatClock(pace.estimate.exhaustsAt, now)}`, long: `Estimate: ${rate}, the allowance runs out around ${formatClock(pace.estimate.exhaustsAt, now)}, before it resets.` }
-      : { short: 'Est. lasts to reset', long: `Estimate: ${rate}, the allowance lasts until it resets.` }
+    const rate = `at this window's average rate up to the latest reading (${trimmed(rateValue)}% per hour)`
+    const empty = pace.estimate.beforeReset ? formatClock(pace.estimate.exhaustsAt, now) : null
+    if (!pace.estimate.beforeReset) {
+      estimate = { short: 'Est. lasts to reset', long: `Estimate: ${rate}, the allowance lasts until it resets.` }
+    } else if (empty) {
+      estimate = { short: `Est. empty ${empty}`, long: `Estimate: ${rate}, the allowance runs out around ${empty}, before it resets.` }
+    }
   }
   return {
     state: pace.state,
@@ -136,7 +147,7 @@ export function paceSummary(pace, now) {
     countdown,
     planning,
     estimate,
-    estimateGap: timed && !pace.estimate ? ESTIMATE_GAPS[pace.estimateReason] || null : null,
+    estimateGap: timed && !estimate ? ESTIMATE_GAPS[pace.estimate ? 'invalid' : pace.estimateReason] || null : null,
     readingAge: timed ? readingAge(pace) : null,
     reason: paceReason(pace),
   }
@@ -150,7 +161,8 @@ export function paceExplanation(pace, { remaining, used, overage } = {}, now) {
   }
   if (!pace) return lines
   const summary = paceSummary(pace, now)
-  if (pace.resetAt && summary.countdown) lines.push(`Resets in ${summary.countdown}, at ${formatClock(pace.resetAt, now)}.`)
+  const resetClock = pace.resetAt ? formatClock(pace.resetAt, now) : null
+  if (resetClock && summary.countdown) lines.push(`Resets in ${summary.countdown}, at ${resetClock}.`)
   if (isTimedPace(pace)) {
     lines.push(`Marker: ${pct(pace.expectedRemainingPercent)} would remain now if usage were spread evenly over the ${formatWindowLength(pace.windowSeconds)} window (${pct(pace.elapsedPercent)} of it has passed).`)
     lines.push(`${summary.label}: ${deltaText(pace.deltaPp)}. Within 5 pp is on pace; more than 20 pp over is far ahead.`)

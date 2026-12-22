@@ -17,7 +17,9 @@ To compare PostgreSQL major versions locally, start disposable instances and
 create two databases on each. Point `DATABASE_URL` at the disposable migration
 database and run `alembic upgrade head`, `alembic downgrade base`, and
 `alembic upgrade head`. Then set `POSTGRES_MIGRATION_TEST=1` and run
-`pytest tests/test_postgres_migrations.py`. The native ingestion concurrency
+`pytest tests/test_postgres_migrations.py`. A database with session IDs longer than 128 characters
+cannot pass `alembic downgrade base`; see
+[Database downgrades](/getting-started/updating#database-downgrades). The native ingestion concurrency
 regression uses two independent sessions and checks that PostgreSQL resolves a
 real conflict against the migrated index. For ordinary database-backed fixtures,
 set `POSTGRES_FIXTURE_URL` to a loopback `postgresql+asyncpg` URL for the separate

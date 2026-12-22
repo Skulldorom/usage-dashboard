@@ -828,12 +828,18 @@ def _window_seconds(value: Any) -> int | None:
 
 
 def _reset_credits(data: dict[str, Any], codex_limit: Any) -> int | None:
+    """Banked rate-limit resets, or None when Codex did not report a usable count.
+
+    A boolean, negative or fractional count is no count: it is left out rather
+    than shown as a confirmed number.
+    """
     for source in (codex_limit, data):
         if not isinstance(source, dict):
             continue
         credits = source.get("rate_limit_reset_credits")
-        if isinstance(credits, dict) and isinstance(credits.get("available_count"), int):
-            return credits["available_count"]
+        count = credits.get("available_count") if isinstance(credits, dict) else None
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            return count
     return None
 
 

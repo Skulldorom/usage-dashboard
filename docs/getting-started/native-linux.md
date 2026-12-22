@@ -213,7 +213,8 @@ example with the files in `/etc`. Merge relevant changes rather than overwriting
 your secrets, `server_name`, or TLS configuration.
 
 If a step fails, do not start the backend until it is corrected. Database
-downgrades are not automatic; follow release-specific rollback instructions.
+downgrades are not automatic; see
+[Database downgrades](/getting-started/updating#database-downgrades).
 
 ## Backups
 

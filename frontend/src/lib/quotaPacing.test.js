@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_TIME_MS,
   PACE_CONTRACT_VERSION,
   PACE_STATES,
   PACE_THRESHOLDS,
@@ -53,6 +54,7 @@ describe('computeQuotaPace', () => {
       { usedPercent: 10, resetAt: reset, windowSeconds: Number.NaN }, { usedPercent: 10, resetAt: reset, windowSeconds: -1 },
       { usedPercent: 10, resetAt: {}, windowSeconds: 18000 }, { usedPercent: 10, resetAt: '', windowSeconds: 18000 },
       { usedPercent: 0, resetAt: NOW + 1, windowSeconds: 18000 }, { usedPercent: 99.999, resetAt: NOW + 1, windowSeconds: 1 },
+      { usedPercent: Number.MAX_VALUE, resetAt: reset, windowSeconds: 18000 }, { remainingPercent: -1e305, resetAt: reset, windowSeconds: 18000 },
     ]
     for (const input of inputs) {
       const pace = computeQuotaPace(input, NOW)
@@ -61,6 +63,10 @@ describe('computeQuotaPace', () => {
       }
     }
     expect(computeQuotaPace({ usedPercent: 10 }, Number.NaN).reason).toBe('malformed')
+    // A finite clock outside the Date range is no time to compare a reading with.
+    for (const clock of [1e300, -1e300, MAX_TIME_MS + 1]) {
+      expect(computeQuotaPace({ usedPercent: 40, resetAt: reset, windowSeconds: 18000 }, clock)).toMatchObject({ state: 'unavailable', reason: 'malformed' })
+    }
   })
 
   it('places the marker by the time left, so it moves left as the window runs', () => {

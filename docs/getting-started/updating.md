@@ -91,6 +91,64 @@ container deployments must follow their linked ordering so migrations complete
 before the new backend serves traffic.
 
 
+## Database downgrades
+
+The backend applies new database migrations when it starts, and an older release
+cannot start against a newer schema. Going back to an older release is therefore
+a database operation, not just an image change.
+
+The safe way back is to restore the backup you took before the upgrade, with the
+release that made it. Restoring discards everything recorded since, so export or
+note anything you need first. Follow the
+[Compose backup](/getting-started/docker-compose#backups) or
+[native backup](/getting-started/native-linux#backups) instructions, and keep the
+original `ENCRYPTION_KEY`.
+
+Alembic can also step the schema down in place, using the **newer** release,
+because only it knows its migrations. Stop the backend first, take a fresh backup,
+then for Compose:
+
+```bash
+docker compose stop backend frontend
+docker compose run --rm --no-deps backend alembic current
+docker compose run --rm --no-deps backend alembic downgrade <revision>
+```
+
+On native Linux run `/opt/usage-dashboard/backend/.venv/bin/alembic -c
+/opt/usage-dashboard/backend/alembic.ini downgrade <revision>` from
+`/opt/usage-dashboard/backend` with the backend stopped. `<revision>` is the newest
+migration file name (without `.py`) shipped by the release you return to, from
+`backend/alembic/versions/`. A downgrade drops the columns and tables that later
+releases added, and the data in them.
+
+### Session IDs longer than 128 characters
+
+Migration `0011_session_id_text` (in every release since 1.0.0) widened
+`usage_observations.session_id` from `VARCHAR(128)` to `TEXT`, so data sources can
+store long session identifiers. Its downgrade narrows the column again. PostgreSQL
+refuses that while any row holds a longer value, and the downgrade stops with
+`value too long for type character varying(128)`. On PostgreSQL the whole
+`alembic downgrade` command is then rolled back: the database stays at the
+revision it had when you started it, and no rows are lost.
+
+Before downgrading below `0011_session_id_text`, check, read-only:
+
+```bash
+docker compose exec -T db psql -U usage_dashboard -d usage_dashboard -c \
+  "SELECT COUNT(*) AS incompatible_rows FROM usage_observations WHERE char_length(session_id) > 128;"
+```
+
+If `incompatible_rows` is 0, the downgrade can proceed. Otherwise do not downgrade
+in place: restore the backup from before the upgrade instead, or stay on the
+current release.
+
+::: warning
+Do not truncate, delete, or rewrite long session IDs to make the downgrade pass.
+They are part of each observation's identity, which prevents re-imports and
+double counting. Shortened or removed IDs cause duplicates or lost history and
+cannot be repaired afterwards.
+:::
+
 ## Update notifications
 
 The authenticated dashboard checks GitHub directly from the browser after a 2.5-second

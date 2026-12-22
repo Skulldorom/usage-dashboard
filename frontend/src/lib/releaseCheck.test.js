@@ -94,6 +94,19 @@ describe("verified browser releases", () => {
     expect(localStorage.getItem(service.CACHE_KEY)).toBeNull();
     expect(console.warn).toHaveBeenCalledWith("[updates] GitHub release check failed: timeout");
   });
+  it("recovers after a stalled request once the one-minute backoff ends", async () => {
+    fetch.mockImplementationOnce(() => new Promise(() => {}));
+    const stalled = service.checkRelease();
+    await vi.advanceTimersByTimeAsync(service.TIMEOUT_MS);
+    expect(await stalled).toBeNull();
+    expect(await service.checkRelease()).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(service.RETRY_MS);
+    const record = await service.checkRelease();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(record.release.tag_name).toBe("v1.3.0");
+    expect(localStorage.getItem(service.RETRY_KEY)).toBeNull();
+  });
   it.each([
     () => new Response("bad JSON", { headers: { "content-type": "application/json" } }),
     () => new Response("HTML", { headers: { "content-type": "text/html" } }),
