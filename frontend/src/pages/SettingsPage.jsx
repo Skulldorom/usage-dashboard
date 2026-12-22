@@ -820,12 +820,14 @@ export default function SettingsPage() {
       setError(err.message);
     }
   }
-  function runPairingRecovery(action) {
-    const options = { onTokensChanged: reloadApiTokens };
+  function runPairingRecovery(action, record) {
+    // Bound to the record the notice showed: if another tab resolved or changed
+    // it meanwhile, the action does nothing and the notice refreshes.
+    const options = { record, onTokensChanged: reloadApiTokens };
     if (action === "check") extensionPairing.checkRecovery(options);
     else if (action === "revoke")
       extensionPairing.revokeRecoveredToken(options);
-    else extensionPairing.acknowledgeRecovery();
+    else extensionPairing.acknowledgeRecovery({ record });
   }
   function connectExtension({ replaceExisting = false } = {}) {
     setError("");
@@ -1802,7 +1804,9 @@ export default function SettingsPage() {
                               variant={action.variant}
                               color={action.color || "inherit"}
                               disabled={extensionConnectNotice.busy}
-                              onClick={() => runPairingRecovery(action.id)}
+                              onClick={() =>
+                                runPairingRecovery(action.id, pairing.recovery)
+                              }
                             >
                               {action.label}
                             </Button>

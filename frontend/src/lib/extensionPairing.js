@@ -159,6 +159,12 @@ export function createExtensionPairing({
   let waitingForOtherTab = false
   let holdingLock = false
 
+  /** A record without its liveness lease: a heartbeat alone changes nothing the user sees. */
+  const content = (record) => record && JSON.stringify({ ...record, active: null, updatedAt: null })
+
+  /** Thrown when another tab resolved or claimed this attempt's record. */
+  const TAKEN_OVER = Symbol('taken-over')
+
   /** Without locks: whether a record belongs to a live attempt in another tab. */
   function liveElsewhere(record) {
     if (!record?.active || ownRecords.has(record.id)) return false
@@ -240,7 +246,6 @@ export function createExtensionPairing({
     const next = selectRecovery()
     // A heartbeat (only the lease changed) must not clear what this tab shows;
     // any other change to the shown record does.
-    const content = (record) => record && JSON.stringify({ ...record, active: null, updatedAt: null })
     syncRecovery(content(next.recovery) === content(state.recovery) ? {} : { recoveryView: null })
   }
 
@@ -262,23 +267,39 @@ export function createExtensionPairing({
     })
   }
 
+  /**
+   * Whether the attempt's record is still exactly as the attempt last wrote it.
+   * Without locks, a tab that saw the lease lapse (for example while this tab
+   * was suspended) may have revoked, cleared, claimed or updated it; from then
+   * on the record is that tab's and this attempt never writes it again.
+   */
+  function owned(current) {
+    return Boolean(current.record) && JSON.stringify(store.get(current.record.id)) === JSON.stringify(current.record)
+  }
+
   function finish(current, patch) {
     if (attempt !== current) return
     stopHeartbeat()
     // The attempt has ended: its record no longer belongs to a live attempt.
-    if (current.record) current.record = store.write({ ...current.record, active: false, updatedAt: new Date(now()).toISOString() })
+    if (owned(current)) current.record = store.write({ ...current.record, active: false, updatedAt: new Date(now()).toISOString() })
+    else current.record = null
     syncRecovery({ ...patch, phase: 'done', cancellable: false })
     log({ protocol: state.protocol, outcome: state.outcome, code: state.code })
   }
 
   /** Writes the attempt's own record. Returns whether it is durable (in storage). */
   function record(current, patch) {
+    if (current.record && !owned(current)) {
+      current.record = null
+      current.takenOver = true
+      throw TAKEN_OVER
+    }
     current.record = store.write({ ...current.record, ...patch, active: true, updatedAt: new Date(now()).toISOString() })
     ownRecords.add(current.record.id)
     syncRecovery()
     if (!heartbeat && !locks?.request) {
       heartbeat = setInterval(() => {
-        if (attempt !== current || !current.record || !isPairingActive(state)) return stopHeartbeat()
+        if (attempt !== current || !owned(current) || !isPairingActive(state)) return stopHeartbeat()
         current.record = store.write({ ...current.record, updatedAt: new Date(now()).toISOString() })
       }, HEARTBEAT_MS)
     }
@@ -291,7 +312,7 @@ export function createExtensionPairing({
   }
 
   function forget(current) {
-    if (current.record) store.clear(current.record.id)
+    if (owned(current)) store.clear(current.record.id)
     current.record = null
   }
 
@@ -319,6 +340,8 @@ export function createExtensionPairing({
 
   /** Ends the attempt with a definitive failure: the extension does not hold the token. */
   async function reject(current, outcome, code, extra = {}) {
+    // Definitive: the extension does not hold the token, even if it was sent.
+    current.rejected = true
     let tokenRevoked = false
     if (current.record?.tokenId) {
       record(current, { kind: 'unused', code })
@@ -341,7 +364,8 @@ export function createExtensionPairing({
       const rows = await api.apiTokens()
       const row = Array.isArray(rows) ? rows.find((entry) => entry?.id === current.record.tokenId) : null
       if (row) record(current, { baselineKnown: true, baselineUsedAt: row.last_used_at ?? null })
-    } catch {
+    } catch (err) {
+      if (err === TAKEN_OVER) throw err
       // Taken on the next check instead.
     }
     finish(current, { outcome: 'ambiguous', code })
@@ -349,6 +373,8 @@ export function createExtensionPairing({
 
   function connected(current, outcome) {
     current.onTokensChanged?.()
+    // Another tab may have revoked the token meanwhile: never claim a connection then.
+    if (!owned(current)) return finish(current, { outcome: 'unavailable', code: 'handled-elsewhere' })
     forget(current)
     finish(current, { outcome, code: outcome })
   }
@@ -413,6 +439,7 @@ export function createExtensionPairing({
     if (!hasId || typeof created.token !== 'string' || !created.token) {
       current.onTokensChanged?.()
       if (hasId) {
+        current.mintedId = created.id
         record(current, { kind: 'unused', tokenId: created.id })
         await reject(current, 'failed', 'error')
       } else {
@@ -420,6 +447,7 @@ export function createExtensionPairing({
       }
       return null
     }
+    current.mintedId = created.id
     record(current, { kind: 'unused', tokenId: created.id })
     current.token = { id: created.id, name }
     set({ token: current.token })
@@ -459,7 +487,8 @@ export function createExtensionPairing({
 
     set({ phase: 'confirming' })
     // Recorded before sending: from here on the extension may hold the token.
-    // Never sent unless that record is durable.
+    // Never sent unless that record is durable and still this attempt's (the
+    // check and the post run synchronously, with nothing awaited in between).
     if (!record(current, { kind: 'sent' })) return reject(current, 'failed', 'recovery-unavailable')
     if (!port.post({ type: EXTENSION_MESSAGE_TYPES.configure, protocolVersion: V2, challenge, token })) {
       return reject(current, 'failed', 'pairing-ended')
@@ -538,7 +567,18 @@ export function createExtensionPairing({
         return run(current, { replaceExisting })
       })
       if (!ran) finish(current, { outcome: 'unavailable', code: 'other-tab' })
-    } catch {
+    } catch (err) {
+      if (err === TAKEN_OVER || current.takenOver) {
+        // Another tab resolved, claimed or updated this attempt's record while
+        // it was suspended. A token the extension does not hold (never sent, or
+        // definitively rejected) is revoked without touching the record (a 404
+        // means that tab already did); one it may hold is left to the record.
+        if (current.sent && !current.rejected) return finish(current, { outcome: 'unavailable', code: 'handled-elsewhere' })
+        const tokenRevoked = current.mintedId ? await revokeId(current.mintedId) : false
+        if (current.mintedId) current.onTokensChanged?.()
+        const code = current.mintedId && !tokenRevoked ? 'resolved-elsewhere-leftover' : 'resolved-elsewhere'
+        return finish(current, { outcome: 'unavailable', code, tokenRevoked })
+      }
       // Unexpected failure. A token that was never sent is revoked; any other
       // stays in the recovery record for review.
       if (current.record?.kind === 'unused') await reject(current, 'failed', 'error').catch(() => {})
@@ -559,14 +599,23 @@ export function createExtensionPairing({
   }
 
   /**
-   * Runs a recovery action under the lock, against the record the caller saw.
-   * Never acts while an attempt runs in this or another tab.
+   * Runs a recovery action under the lock, against exactly the record the user
+   * acted on. If that record has gone or changed (other than its lease) since
+   * it was shown, nothing is done and the view is refreshed. Never acts while
+   * an attempt runs in this or another tab.
    */
-  async function recover(expectedId, action) {
+  async function recover(expected, action) {
     if (state.recoveryBusy || isPairingActive(state)) return
+    const stale = () => {
+      const latest = store.get(expected.id)
+      if (latest && content(latest) === content(expected)) return false
+      syncRecovery({ recoveryView: latest && selectRecovery().recovery?.id === expected.id ? 'changed' : 'superseded', recoveryResult: null, recoveryResultName: null })
+      return true
+    }
+    if (stale()) return
     if (!locks?.request) {
       // Re-read now: never act on a record another tab's live attempt owns.
-      if (liveElsewhere(store.get(expectedId))) {
+      if (liveElsewhere(store.get(expected.id))) {
         syncRecovery()
         return
       }
@@ -575,10 +624,15 @@ export function createExtensionPairing({
     let view = null
     let result = null
     let name = null
+    let superseded = false
+    const expectedId = expected.id
     try {
       const ran = await withLock(async () => {
         const current = store.get(expectedId)
-        if (!current) return
+        if (!current || content(current) !== content(expected)) {
+          superseded = true
+          return
+        }
         name = current.tokenName
         ;({ view = null, result = null } = await action(current))
       })
@@ -588,7 +642,9 @@ export function createExtensionPairing({
     } finally {
       // A note belongs to the record it was about; another record may be shown now.
       const sameRecord = selectRecovery().recovery?.id === expectedId
-      syncRecovery({ recoveryBusy: false, recoveryView: sameRecord ? view : null, recoveryResult: result, recoveryResultName: result ? name : null })
+      if (superseded) view = sameRecord ? 'changed' : 'superseded'
+      else if (!sameRecord) view = null
+      syncRecovery({ recoveryBusy: false, recoveryView: view, recoveryResult: result, recoveryResultName: result ? name : null })
     }
   }
 
@@ -608,10 +664,13 @@ export function createExtensionPairing({
     return { row }
   }
 
-  /** The record the user is looking at, refreshed from storage. */
-  function shownRecord() {
-    const { recovery } = selectRecovery()
-    return recovery
+  /**
+   * The record an action is for: the one the user was shown (passed by the
+   * caller), otherwise the one this tab shows. Never reselected from storage,
+   * so an action cannot move to another attempt's token.
+   */
+  function targetRecord(shown) {
+    return shown ?? state.recovery
   }
 
   /**
@@ -622,18 +681,21 @@ export function createExtensionPairing({
    */
   function unchanged(record) {
     const latest = store.get(record.id)
+    // A lease-only change is the owner finishing; a live owner fails the lease check.
     // With Web Locks this tab holds the lock, so no live attempt elsewhere can own it.
-    return Boolean(latest) && JSON.stringify(latest) === JSON.stringify(record) && (Boolean(locks?.request) || !liveElsewhere(latest))
+    return Boolean(latest) && content(latest) === content(record) && (Boolean(locks?.request) || !liveElsewhere(latest))
   }
 
   /** Re-reads the token list. Never revokes; resolves records that need nothing more. */
-  async function checkRecovery({ onTokensChanged } = {}) {
-    const current = shownRecord()
+  async function checkRecovery({ record: shown, onTokensChanged } = {}) {
+    // Without a record this is the automatic check of whatever is shown now.
+    if (!shown && !state.recoveryBusy && !isPairingActive(state)) syncRecovery()
+    const current = targetRecord(shown)
     if (!current) {
       syncRecovery({ recoveryView: null })
       return
     }
-    await recover(current.id, async (record) => {
+    await recover(current, async (record) => {
       const { row, duplicates, mismatch } = await locate(record)
       if (duplicates) return { view: 'duplicate-names' }
       if (mismatch) return { view: 'name-mismatch' }
@@ -665,10 +727,10 @@ export function createExtensionPairing({
   }
 
   /** Revokes the recorded token when the user chooses to, or retries a failed revocation. */
-  async function revokeRecoveredToken({ onTokensChanged } = {}) {
-    const current = shownRecord()
+  async function revokeRecoveredToken({ record: shown, onTokensChanged } = {}) {
+    const current = targetRecord(shown)
     if (!current) return
-    await recover(current.id, async (record) => {
+    await recover(current, async (record) => {
       const { row, duplicates, mismatch } = await locate(record)
       if (duplicates) return { view: 'duplicate-names' }
       if (mismatch) return { view: 'name-mismatch' }
@@ -678,21 +740,29 @@ export function createExtensionPairing({
         store.clear(record.id)
         return { result: 'already-gone' }
       }
+      // Claimed before the request: an attempt resuming in another tab sees the
+      // change and stops before sending the token. Without locks the claim is
+      // also a fresh lease, so other tabs offer no actions on the record (such
+      // as Keep token) while the revocation runs, or for a minute if this tab
+      // closes meanwhile.
+      const claim = store.write({ ...store.get(record.id), revoking: true, active: !locks?.request, updatedAt: new Date(now()).toISOString() })
       if (await revokeId(row.id)) {
         store.clear(record.id)
         return { result: 'revoked' }
       }
-      if (unchanged(record)) store.write({ ...record, kind: record.kind === 'minting' ? 'unused' : record.kind, tokenId: row.id, revokeFailed: true })
+      if (content(store.get(record.id)) === content(claim)) {
+        store.write({ ...claim, kind: record.kind === 'minting' ? 'unused' : record.kind, tokenId: row.id, revokeFailed: true, revoking: false, active: false })
+      }
       return { view: 'revoke-failed' }
     })
     onTokensChanged?.()
   }
 
   /** The user keeps the token (in use) or leaves it under API tokens to handle there. */
-  async function acknowledgeRecovery() {
-    const current = shownRecord()
+  async function acknowledgeRecovery({ record: shown } = {}) {
+    const current = targetRecord(shown)
     if (!current) return
-    await recover(current.id, async (record) => {
+    await recover(current, async (record) => {
       store.clear(record.id)
       return { result: record.kind === 'sent' ? 'kept' : 'acknowledged' }
     })

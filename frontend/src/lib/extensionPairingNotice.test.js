@@ -140,6 +140,19 @@ describe('extensionPairingNotice', () => {
     expect(notice.text).toContain('Connect Usage Dashboard')
   })
 
+  it('says a stale action did nothing and points at the record shown now', () => {
+    const notice = extensionPairingNotice(state({ phase: 'idle', recovery: recovery({ id: 'r2' }), recoveryView: 'superseded' }), origin)
+    expect(notice.notes).toContain('The token you acted on was resolved or changed in another tab, so nothing was done. Review the token shown now.')
+  })
+
+  it('reports a resumed attempt that another tab took over without claiming success', () => {
+    const resolved = extensionPairingNotice(state({ outcome: 'unavailable', code: 'resolved-elsewhere', tokenRevoked: true }), origin)
+    expect(resolved).toMatchObject({ severity: 'warning', text: expect.stringContaining('nothing was sent to the extension') })
+    expect(resolved.notes).toContain('The unused token created for this attempt was revoked.')
+    expect(extensionPairingNotice(state({ outcome: 'unavailable', code: 'resolved-elsewhere-leftover' }), origin).text).toContain('revoke it there')
+    expect(extensionPairingNotice(state({ outcome: 'unavailable', code: 'handled-elsewhere' }), origin).text).toContain('after it had been sent to the extension')
+  })
+
   it('falls back to a generic error for unknown codes', () => {
     expect(extensionPairingNotice(state({ outcome: 'failed', code: 'mystery' }), origin).text).toContain('Extension setup failed')
   })

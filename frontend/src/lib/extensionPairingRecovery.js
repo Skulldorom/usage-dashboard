@@ -55,6 +55,8 @@ function sanitize(record) {
     startedAt: isTimestamp(record.startedAt) ? record.startedAt : null,
     code: typeof record.code === 'string' ? record.code.slice(0, 64) : null,
     revokeFailed: Boolean(record.revokeFailed),
+    // A tab is revoking the token: the attempt that created it must not send it.
+    revoking: Boolean(record.revoking),
     baselineKnown: Boolean(record.baselineKnown),
     baselineUsedAt: record.baselineUsedAt ?? null,
     // The baseline was taken at a later check, not when pairing ended.

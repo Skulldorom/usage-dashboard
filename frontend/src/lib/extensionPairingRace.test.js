@@ -221,3 +221,168 @@ describe('recovery racing a resumed attempt', () => {
     expect(other.getState()).toMatchObject({ recovery: { id: 'b' }, recoveryView: null })
   })
 })
+
+describe('stale recovery actions and resumed attempts', () => {
+  const recordFor = (id, tokenId, extra = {}) => ({ version: 1, id, kind: 'unused', tokenName: `Extension · pairing ${id}`, tokenId, protocol: 2, startedAt: `2026-12-22T10:00:0${id === 'A' ? 0 : 1}Z`, ...extra })
+
+  // HTTPS: Web Locks, always available here.
+  const webLocks = { request: async (name, options, work) => work({ name }), query: async () => ({ held: [] }) }
+
+  function twoRecords({ locks = null } = {}) {
+    const storage = browserStorage(0)
+    const server = tokenServer()
+    server.tokens.push({ id: 3, name: 'Extension · pairing A', last_used_at: null }, { id: 4, name: 'Extension · pairing B', last_used_at: null })
+    const seed = createRecoveryStore(storage.view())
+    seed.write(recordFor('A', 3))
+    seed.write(recordFor('B', 4))
+    const tab = () => createExtensionPairing({ bridge: {}, api: server, locks, log: () => {}, store: createRecoveryStore(storage.view()) })
+    return { storage, server, tab }
+  }
+
+  for (const [action, locks] of ['revokeRecoveredToken', 'acknowledgeRecovery', 'checkRecovery'].flatMap((name) => [[name, null], [name, webLocks]])) {
+    it(`${action} for the displayed token A never affects token B after another tab resolved A (${locks ? 'HTTPS' : 'plain HTTP'})`, async () => {
+      const { storage, server, tab } = twoRecords({ locks })
+      const x = tab()
+      const displayed = x.getState().recovery
+      expect(displayed.id).toBe('A')
+      await tab().revokeRecoveredToken({ record: displayed }) // another tab resolves A first
+      expect(server.revokeApiToken).toHaveBeenCalledTimes(1)
+      // The deletion has reached tab X's storage, but X still shows A (not yet
+      // re-rendered) when the user clicks.
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await x[action]({ record: displayed })
+      expect(server.revokeApiToken).toHaveBeenCalledTimes(1)
+      expect(server.tokens.map((t) => t.id)).toEqual([4])
+      expect(createRecoveryStore(storage.view()).list()).toMatchObject([{ id: 'B', kind: 'unused', revokeFailed: false }])
+      expect(x.getState()).toMatchObject({ recovery: { id: 'B' }, recoveryView: 'superseded' })
+    })
+  }
+
+  it('refuses an action when the displayed record itself changed in another tab', async () => {
+    const { storage, server, tab } = twoRecords()
+    const x = tab()
+    const displayed = x.getState().recovery
+    const store = createRecoveryStore(storage.view())
+    store.write({ ...store.get('A'), revokeFailed: true }) // another tab's failed revocation
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await x.acknowledgeRecovery({ record: displayed })
+    expect(server.tokens.map((t) => t.id)).toEqual([3, 4])
+    expect(createRecoveryStore(storage.view()).list().map((r) => r.id)).toEqual(['A', 'B'])
+    expect(x.getState()).toMatchObject({ recovery: { id: 'A', revokeFailed: true }, recoveryView: 'changed', recoveryResult: null })
+  })
+
+  it('offers a third tab no actions while another tab\'s revocation is in flight', async () => {
+    const { storage, server, tab } = twoRecords()
+    let releaseRevoke
+    const revoke = server.revokeApiToken
+    server.revokeApiToken = vi.fn(async (id) => { await new Promise((resolve) => { releaseRevoke = resolve }); return revoke(id) })
+    const x = tab()
+    const revoking = x.revokeRecoveredToken({ record: x.getState().recovery })
+    await vi.waitFor(() => expect(server.revokeApiToken).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const third = tab()
+    const shownA = createRecoveryStore(storage.view()).get('A')
+    await third.acknowledgeRecovery({ record: shownA }) // "Keep token" on the claimed record
+    expect(createRecoveryStore(storage.view()).get('A')).toMatchObject({ revoking: true })
+    expect(third.getState().recoveryResult).toBeNull()
+    releaseRevoke()
+    await revoking
+    expect(server.tokens.map((t) => t.id)).toEqual([4])
+    expect(createRecoveryStore(storage.view()).list().map((r) => r.id)).toEqual(['B'])
+  })
+
+  it('does not claim a connection when another tab updated the sent record meanwhile', async () => {
+    const storage = browserStorage(0)
+    const server = tokenServer()
+    const ownerPort = port([challenge(0), committed(400)])
+    const owner = createExtensionPairing({
+      bridge: { detect: async () => ({ status: 'available', protocol: 2, target }), openPairingPort: () => ownerPort },
+      api: server, locks: null, log: () => {}, settleMs: 0, store: createRecoveryStore(storage.view()), tokenName: () => 'Extension · pairing A',
+    })
+    const running = owner.start({ tokenPayload: { name: 'Extension' } })
+    const other = createRecoveryStore(storage.view())
+    await vi.waitFor(() => expect(other.read()).toMatchObject({ kind: 'sent' }), { interval: 5 })
+    other.write({ ...other.read(), baselineKnown: true, baselineUsedAt: null, baselineLate: true }) // a check after the lease lapsed
+    await running
+    expect(owner.getState()).toMatchObject({ outcome: 'unavailable', code: 'handled-elsewhere' })
+    expect(server.tokens).toHaveLength(1)
+    expect(createRecoveryStore(storage.view()).list()).toMatchObject([{ kind: 'sent', baselineLate: true }])
+  })
+
+  it('does not invalidate an action when only the lease of the displayed record changed', async () => {
+    const { storage, server, tab } = twoRecords()
+    const x = tab()
+    const displayed = x.getState().recovery
+    const store = createRecoveryStore(storage.view())
+    store.write({ ...store.get('A'), active: false, updatedAt: new Date().toISOString() })
+    await x.revokeRecoveredToken({ record: displayed })
+    expect(server.tokens.map((t) => t.id)).toEqual([4])
+    expect(x.getState()).toMatchObject({ recoveryResult: 'revoked', recovery: { id: 'B' } })
+  })
+
+  /** An owner tab whose token request is held, as when the tab is suspended mid-request. */
+  function suspendedOwner({ revokeHeld = false } = {}) {
+    const storage = browserStorage(0)
+    const server = tokenServer()
+    let resumeCreate
+    const heldRevokes = []
+    const create = server.createApiToken
+    server.createApiToken = vi.fn(async (payload) => {
+      const created = await create(payload) // committed on the server
+      await new Promise((resolve) => { resumeCreate = resolve })
+      return created
+    })
+    if (revokeHeld) {
+      const revoke = server.revokeApiToken
+      server.revokeApiToken = vi.fn(async (id) => {
+        await new Promise((resolve) => heldRevokes.push(resolve))
+        return revoke(id)
+      })
+    }
+    const ownerPort = port([challenge(0), committed(0)])
+    ownerPort.sent = []
+    const post = ownerPort.post
+    ownerPort.post = (message) => { ownerPort.sent.push(message.type); return post(message) }
+    const owner = createExtensionPairing({
+      bridge: { detect: async () => ({ status: 'available', protocol: 2, target }), openPairingPort: () => ownerPort },
+      api: server, locks: null, log: () => {}, settleMs: 0, store: createRecoveryStore(storage.view()), tokenName: () => 'Extension · pairing A',
+    })
+    // Another tab, after the owner's lease has lapsed.
+    const other = createExtensionPairing({ bridge: {}, api: server, locks: null, log: () => {}, now: () => Date.now() + 2 * LEASE_MS, store: createRecoveryStore(storage.view()) })
+    return { storage, server, owner, other, ownerPort, resumeCreate: () => resumeCreate(), resumeRevoke: () => heldRevokes.splice(0).forEach((resolve) => resolve()), started: () => Boolean(resumeCreate) }
+  }
+
+  it('a resumed attempt never sends a token another tab revoked, and never revives its record', async () => {
+    const s = suspendedOwner()
+    const running = s.owner.start({ tokenPayload: { name: 'Extension' } })
+    await vi.waitFor(() => expect(s.started()).toBe(true))
+    // The other tab shows the lapsed record exactly as stored.
+    await s.other.revokeRecoveredToken({ record: createRecoveryStore(s.storage.view()).read() })
+    expect(s.server.tokens).toEqual([])
+    await new Promise((resolve) => setTimeout(resolve, 10)) // storage propagates
+    s.resumeCreate()
+    await running
+    expect(s.ownerPort.sent).not.toContain('usage-dashboard:configure')
+    expect(s.owner.getState()).toMatchObject({ outcome: 'unavailable', code: 'resolved-elsewhere', tokenRevoked: true })
+    expect(createRecoveryStore(s.storage.view()).list()).toEqual([])
+  })
+
+  it('a resumed attempt never sends while another tab\'s revocation is in flight', async () => {
+    const s = suspendedOwner({ revokeHeld: true })
+    const running = s.owner.start({ tokenPayload: { name: 'Extension' } })
+    await vi.waitFor(() => expect(s.started()).toBe(true))
+    const revoking = s.other.revokeRecoveredToken({ record: createRecoveryStore(s.storage.view()).read() })
+    await vi.waitFor(() => expect(s.server.revokeApiToken).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 10)) // storage propagates
+    s.resumeCreate() // the owner resumes between revalidation and revocation
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    s.resumeRevoke()
+    await vi.waitFor(() => expect(s.server.revokeApiToken).toHaveBeenCalledTimes(2))
+    s.resumeRevoke()
+    await Promise.all([running, revoking])
+    expect(s.owner.getState()).toMatchObject({ outcome: 'unavailable', code: 'resolved-elsewhere' })
+    expect(s.ownerPort.sent).not.toContain('usage-dashboard:configure')
+    expect(s.server.tokens).toEqual([])
+    expect(createRecoveryStore(s.storage.view()).list()).toEqual([])
+  })
+})

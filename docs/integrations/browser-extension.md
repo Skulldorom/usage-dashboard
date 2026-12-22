@@ -90,6 +90,27 @@ decision is shown in turn. While an attempt runs, its tab refreshes its record
 every 15 seconds, and other tabs offer no actions for it. If that tab closes
 or crashes mid-attempt, other tabs offer recovery about a minute later.
 
+The same happens when the browser suspends the attempt's tab, for example a
+background tab or a sleeping laptop. Before it saves anything or sends the token,
+a resumed attempt checks whether another tab has since revoked, resolved or
+updated its token's record. If so, it stops and leaves that record alone. A token
+the extension does not hold (never sent, or rejected) is revoked, even if the
+other tab chose to leave it under API tokens. One that was sent stays as the
+other tab recorded it. Revoking from another tab marks the record first, so an
+attempt that resumes while the revocation is in progress also stops, and other
+tabs offer no actions on that token until the revocation finishes (or for about
+a minute, if that tab closes meanwhile).
+
+Tabs see each other's updates only after the browser shares them, usually within
+milliseconds. An attempt that resumes in that moment can still send a token that
+another tab is revoking. The dashboard then refuses the extension's requests until
+you pair it again with **Connect extension**. Tokens that may already be with the
+extension are revoked only when you choose to.
+
+Every recovery action applies only to the token it was shown for. If another tab
+resolved or changed that token first, the action does nothing and Settings
+shows the current state.
+
 HTTPS remains the recommended setup: plain HTTP sends the token and your admin
 session unencrypted over the network. Diagnostics
 never include token values, prefixes, challenges, server error details or raw
