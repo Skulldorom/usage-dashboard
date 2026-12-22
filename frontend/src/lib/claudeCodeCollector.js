@@ -83,6 +83,7 @@ const CONNECTIONS = {
 const WINDOW_NOTES = {
   unavailable: 'Not reported by Claude Code yet.',
   expired: 'This window has reset. Waiting for new data from Claude Code.',
+  missing: 'The provider reported this window without its usage.',
   stale: 'Stale: no change reported for several hours.',
   last_known: 'Last known value: no recent change.',
 }
@@ -106,13 +107,16 @@ export function conflictNote(conflict) {
 
 // Both windows are always listed, so a missing or reset one is visibly
 // unavailable instead of disappearing or looking like a full allowance.
-export function claudeCodeLimitSections(snapshot, now = Date.now()) {
+// ``retain: false`` keeps no last known value of a reset window, for a source
+// that has not established whose reading it is.
+export function claudeCodeLimitSections(snapshot, now = Date.now(), { retain = true } = {}) {
   const byLabel = new Map((snapshot?.metrics || []).map((metric) => [metric.label, metric.value]))
   const t3 = snapshot?.raw?.t3_code
   const views = t3?.windows || snapshot?.raw?.collector?.windows || {}
   const notes = t3 ? {
     unavailable: 'T3 Code has no quota reading for this window yet.',
     expired: 'This window has reset. Waiting for a new reading from T3 Code.',
+    missing: 'The provider reported this window without its usage.',
     stale: 'Stale: last known value.',
   } : WINDOW_NOTES
   const modelWindows = Object.keys(t3?.windows || {})
@@ -138,11 +142,14 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
     // T3 Code readings age from when they were measured, the collector's from
     // when they last changed.
     const known = t3 ? t3WindowStatus(view, now) : aged ? 'last_known' : view.status
-    const status = expired ? 'expired' : !open ? 'unavailable' : known
+    // A window the source lists with a status but sends no value for is a gap in
+    // the reading, not one that was never reported.
+    const listed = typeof view.status === 'string' && view.status !== 'unavailable'
+    const status = expired ? 'expired' : !open ? (listed ? 'missing' : 'unavailable') : known
     if (expired) {
       // The value from before the reset, as reported (T3 Code) or last changed (collector).
       // A window that reset while the page was open still has its metrics.
-      const lastKnown = t3 && !t3Attributed(t3) ? null
+      const lastKnown = !retain || (t3 && !t3Attributed(t3)) ? null
         : lastKnownCapacity(used, byLabel.get(`${prefix}_remaining_percent`)) ?? lastKnownCapacity(view.last_used_percent, null)
       return expiredWindow({ key: prefix, title, observedAt: (t3 ? view.observed_at : view.last_changed_at) || null }, lastKnown, notes.expired || null)
     }

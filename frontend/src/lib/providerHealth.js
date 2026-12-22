@@ -214,7 +214,8 @@ export function quotaDisplay(item, now = Date.now()) {
   const metrics = display?.metrics || []
   const resetPrefixes = resetWindowPrefixes(metrics, readingTime(item), now)
   if (config.provider === 'claude_code') {
-    const sections = claudeCodeLimitSections(display, now)
+    // Imported through T3 Code, only an attributed binding may show earlier values.
+    const sections = claudeCodeLimitSections(display, now, { retain: !isT3Source(config) || t3Attributed(display?.raw?.t3_code) })
     const shown = new Set(sections.flatMap(({ key }) => ['remaining_percent', 'used_percent', 'reset_at'].map((suffix) => `${key}_${suffix}`)))
     return {
       sections: withPace(item, sections, now),
@@ -349,7 +350,8 @@ function collectorHealth(item, now) {
     critical: ['disconnected', 'invalid_data'].includes(view?.state) ? view.message : null,
     waiting: view?.message || meta.detail,
     disabled: item.config.is_enabled === false,
-    refreshing: COLLECTOR_REFRESHING_STATES.has(view?.state) && !collectorSilent(item, now),
+    // A rejected newest report is a problem, not a wait.
+    refreshing: COLLECTOR_REFRESHING_STATES.has(view?.state) && !view?.incomplete && !collectorSilent(item, now),
   }
 }
 
@@ -570,16 +572,21 @@ export function providerHealth(item, now = Date.now()) {
     && (sections.length === 0 || /_(remaining|used)_percent$/.test(metric.label)))
 
   const source = direct ? directHealth(item, { failing }) : isT3Source(config) ? t3Health(item) : collectorHealth(item, now)
-  // Only reset windows keep a value: waiting for the reading after a reset is no
-  // failure. Their old values never make the card live or count as usage.
-  const awaiting = !usable && windows.some((section) => section.retained) && source.refreshing
-    && !source.critical && !source.disabled && health.status !== 'error'
 
   const affected = windows.filter((section) => ['stale', 'expired', 'missing'].includes(section.status) || section.conflict)
   // Without a deadline nothing says how long the reading may count as current.
   const unproven = health.status === 'healthy' ? parseTimestamp(health.fresh_until) === null : !['stale', 'error', 'never_connected'].includes(health.status)
   // The backend decides this, because only it knows what an adapter should report.
   const partial = direct && !failing && health.is_partial === true
+  // Waiting for the reading after a reset is no failure, but only when that is all
+  // there is: every reported window has reset (a missing one, a partial answer or
+  // an overdue direct reading is a problem), one keeps a last known value, and the
+  // source passes on new readings by itself. Old values never make a card live.
+  const reported = windows.filter((section) => section.status !== 'unavailable')
+  const awaiting = !usable && !partial && !(direct && outdated)
+    && reported.length > 0 && reported.every((section) => section.status === 'expired')
+    && reported.some((section) => section.retained)
+    && source.refreshing && !source.critical && !source.disabled && health.status !== 'error'
   const live = usable && health.status === 'healthy' && !outdated && !unproven && !failing && !partial
     && affected.length === 0 && (direct || source.sourceLive)
 
