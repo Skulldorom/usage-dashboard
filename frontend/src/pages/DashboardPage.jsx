@@ -29,6 +29,7 @@ import {
   alertMessage,
   alertSeverity,
   firecrawlSummary,
+  metricBarPercent,
   formatDateTime,
   formatMetricLabel,
   formatMetricValue,
@@ -39,7 +40,7 @@ import {
   selectHistoryMetric,
 } from "../lib/usageFormat.js";
 
-function GraphProgress({ value, title, className = "", sx = {} }) {
+function GraphProgress({ value, title, valueText, className = "", sx = {} }) {
   return (
     <LinearProgress
       className={`hoverable-graph ${className}`.trim()}
@@ -47,6 +48,7 @@ function GraphProgress({ value, title, className = "", sx = {} }) {
       value={value}
       title={title}
       aria-label={title}
+      aria-valuetext={valueText}
       sx={sx}
     />
   );
@@ -464,6 +466,7 @@ function QuotaSection({ section, displayName }) {
       {typeof section.bar === "number" && (
         <GraphProgress
           value={section.bar}
+          valueText={`${Math.round(section.bar)}% remaining`}
           title={`${displayName} · ${section.title}: ${section.remainingLabel}`}
           sx={{ mt: 1 }}
         />
@@ -630,6 +633,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
                 const reset = inResetWindow(metric.label, resetPrefixes);
                 const percent = reset ? null : metricPercent(metric, config.provider);
                 const value = reset ? "Unavailable" : formatMetricValue(metric, config.provider, percent);
+                const bar = reset ? null : metricBarPercent(metric, config.provider);
                 return (
                   <Box className="metric-row" key={metric.label}>
                     <Stack
@@ -645,9 +649,9 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
                         {value}
                       </Typography>
                     </Stack>
-                    {percent !== null && (
+                    {bar !== null && (
                       <GraphProgress
-                        value={percent}
+                        value={bar}
                         title={`${displayName} · ${formatMetricLabel(metric.label, config.provider)}: ${value}`}
                         sx={{ mt: 1 }}
                       />

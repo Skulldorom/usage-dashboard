@@ -17,6 +17,7 @@ import {
   metricPercent,
   numericMetric,
   MINIMAX_LIMIT_METRIC_LABELS,
+  metricBarPercent,
   minimaxLimitSections,
   OPENCODEGO_LIMIT_METRIC_LABELS,
   opencodeGoLimitSections,
@@ -90,6 +91,25 @@ describe('formatMetricValue', () => {
   })
 })
 
+describe('metricBarPercent', () => {
+  it('fills bars by the remaining share', () => {
+    expect(metricBarPercent({ label: 'five_hour_used_percent', value: 22, unit: '%', maximum: 100 }, 'claude_code')).toBe(78)
+    expect(metricBarPercent({ label: 'weekly_used_percent', value: 53, unit: '%' }, 'minimax')).toBe(47)
+    expect(metricBarPercent({ label: 'usage_percent', value: 104, unit: '%' }, 'firecrawl')).toBe(0)
+    expect(metricBarPercent({ label: 'tokens_used', value: 30, unit: 'tokens', maximum: 120 }, 'custom')).toBe(75)
+  })
+
+  it('keeps remaining values and Codex percentages as they are', () => {
+    expect(metricBarPercent({ label: 'session_remaining_percent', value: 2, unit: '%' }, 'codex')).toBe(2)
+    expect(metricBarPercent({ label: 'weekly_remaining_percent', value: 53, unit: '%' }, 'codex')).toBe(53)
+    expect(metricBarPercent({ label: 'limit_remaining', value: 25, unit: 'credits', maximum: 100 }, 'openrouter')).toBe(25)
+  })
+
+  it('has no bar for values without a share', () => {
+    expect(metricBarPercent({ label: 'total_balance', value: 12, unit: 'USD' }, 'deepseek')).toBeNull()
+  })
+})
+
 describe('firecrawlSummary', () => {
   it('composes usage percent and remaining credits', () => {
     expect(
@@ -97,16 +117,17 @@ describe('firecrawlSummary', () => {
         { label: 'usage_percent', value: 82, unit: '%' },
         { label: 'credits_remaining', value: 1200, unit: 'credits' },
       ]),
-    ).toEqual({ label: 'Firecrawl credits', value: '82% • 1200 credits left', percent: 82 })
+    ).toEqual({ label: 'Firecrawl credits', value: '82% used • 1200 credits left', percent: 18 })
   })
 
-  it('clamps percent to [0, 100]', () => {
-    expect(
-      firecrawlSummary([
-        { label: 'usage_percent', value: 150, unit: '%' },
-        { label: 'credits_remaining', value: 10 },
-      ]).percent,
-    ).toBe(100)
+  it('fills the bar by the credits left, clamped to [0, 100]', () => {
+    const percent = (value) => firecrawlSummary([
+      { label: 'usage_percent', value, unit: '%' },
+      { label: 'credits_remaining', value: 10 },
+    ]).percent
+    expect(percent(150)).toBe(0)
+    expect(percent(0)).toBe(100)
+    expect(percent(-5)).toBe(100)
   })
 
   it('returns null when required metrics are missing', () => {
@@ -577,15 +598,15 @@ describe('opencodeGoLimitSections', () => {
     expect(sections[1].resetLabel).toContain('2026')
   })
 
-  it('clamps displayed used and remaining percentages', () => {
+  it('preserves overage and clamps the remaining bar', () => {
     const sections = opencodeGoLimitSections([
-      { label: 'five_hour_used_percent', value: 133, unit: '%' },
+      { label: 'five_hour_used_percent', value: 104, unit: '%' },
       { label: 'five_hour_remaining_percent', value: -12, unit: '%' },
     ])
 
-    expect(sections[0].percent).toBe(100)
+    expect(sections[0].percent).toBe(104)
     expect(sections[0].remaining).toBe(0)
-    expect(sections[0].usageLabel).toBe('100% used / 0% remaining')
+    expect(sections[0].usageLabel).toBe('104% used / 0% remaining / 4% over limit')
   })
 
   it('filters dedicated window metrics out of generic rows', () => {

@@ -1,3 +1,4 @@
+import { quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
 // Pure formatting/metric helpers extracted from DashboardPage so they can be
 // unit-tested in isolation without rendering React components.
 import { providerNameWithLabel } from './analyticsFormat.js'
@@ -95,6 +96,20 @@ export function metricPercent(metric, provider) {
     : null
 }
 
+const USED_LABEL = /(^|_)(used|usage)(_|$)/
+
+// How much of a progress bar to fill for a metric: the share of the allowance
+// that is left, so a full bar always means plenty remaining. Text keeps the
+// provider's own figure; only the bar is oriented. A ratio whose meaning is not
+// known stays as it is.
+export function metricBarPercent(metric, provider) {
+  if (isCodexPercentMetric(provider, metric)) return codexRemainingValue(metric)
+  const share = metricPercent(metric, provider) ??
+    (metric.unit === '%' && typeof metric.value === 'number' ? Math.min(100, Math.max(0, metric.value)) : null)
+  if (share === null) return null
+  return USED_LABEL.test(metric.label) ? 100 - share : share
+}
+
 export function formatPercent(value) { return `${Math.round(value)}%` }
 
 export function formatMetricLabel(label, provider) {
@@ -177,16 +192,7 @@ export function opencodeGoLimitSections(metrics) {
     const remainingUsd = byLabel.get(`${prefix}_remaining`)
     const limit = byLabel.get(`${prefix}_limit`)
     const resetAt = byLabel.get(`${prefix}_reset_at`)
-    const usedValue =
-      typeof usedPercent?.value === 'number'
-        ? Math.min(100, Math.max(0, usedPercent.value))
-        : null
-    const percentRemainingValue =
-      typeof remainingPercent?.value === 'number'
-        ? Math.min(100, Math.max(0, remainingPercent.value))
-        : usedValue === null
-          ? null
-          : Math.min(100, Math.max(0, 100 - usedValue))
+    const capacity = quotaCapacity(usedPercent?.value, remainingPercent?.value)
     const usdRemainingValue =
       typeof remainingUsd?.value === 'number'
         ? Math.max(0, remainingUsd.value)
@@ -200,20 +206,18 @@ export function opencodeGoLimitSections(metrics) {
       usdRemainingValue !== null && limitValue !== null && limitValue > 0
         ? Math.min(100, Math.max(0, (usdRemainingValue / limitValue) * 100))
         : null
-    const usageLabel =
-      usedValue !== null && percentRemainingValue !== null
-        ? `${formatPercent(usedValue)} used / ${formatPercent(percentRemainingValue)} remaining`
-        : usdRemainingValue === null
-          ? null
-          : `$${usdRemainingValue.toFixed(2)} remaining`
+    const usageLabel = capacity ? quotaCapacityLabel(capacity)
+      : usdRemainingValue === null ? null : `$${usdRemainingValue.toFixed(2)} remaining`
     return {
       key: prefix,
       title,
-      remaining: percentRemainingValue ?? usdRemainingValue,
+      remaining: capacity?.remaining ?? usdRemainingValue,
       limit: limitValue,
       remainingLabel: usageLabel,
       usageLabel,
-      percent: usedValue ?? fallbackPercent,
+      percent: capacity?.used ?? fallbackPercent,
+      // The bar shows what is left, whichever figure the provider reports.
+      remainingPercent: capacity?.bar ?? fallbackPercent,
       resetAt: resetValue,
       resetLabel: resetValue ? formatResetTime(resetValue, { includeDate }) : null,
       relativeLabel: resetValue ? formatRelativeReset(resetValue) : null,
@@ -230,22 +234,18 @@ export function minimaxLimitSections(metrics) {
     const used = byLabel.get(`${prefix}_used_percent`)
     const remaining = byLabel.get(`${prefix}_remaining_percent`)
     const resetAt = byLabel.get(`${prefix}_reset_at`)
-    const usedValue = typeof used?.value === 'number' ? Math.min(100, Math.max(0, used.value)) : null
-    const remainingValue = typeof remaining?.value === 'number'
-      ? Math.min(100, Math.max(0, remaining.value))
-      : usedValue === null ? null : 100 - usedValue
+    const capacity = quotaCapacity(used?.value, remaining?.value)
     const resetValue = typeof resetAt?.value === 'string' && resetAt.value ? resetAt.value : null
     if (!used && !remaining && resetValue === null) return null
-    const usageLabel = usedValue !== null && remainingValue !== null
-      ? `${formatPercent(usedValue)} used / ${formatPercent(remainingValue)} remaining`
-      : usedValue === null ? null : `${formatPercent(usedValue)} used`
+    const usageLabel = capacity ? quotaCapacityLabel(capacity) : null
     return {
       key: prefix,
       title,
-      remaining: remainingValue,
+      remaining: capacity?.remaining ?? null,
       remainingLabel: usageLabel,
       usageLabel,
-      percent: usedValue,
+      percent: capacity?.used ?? null,
+      remainingPercent: capacity?.bar ?? null,
       resetAt: resetValue,
       resetLabel: resetValue ? formatResetTime(resetValue, { includeDate }) : null,
       relativeLabel: resetValue ? formatRelativeReset(resetValue) : null,
@@ -334,6 +334,7 @@ export function overallUsageGroups(items, now = Date.now()) {
         const label = windowStatus === 'stale' ? `${metricLabel} (last known)` : metricLabel
         const percent = metricPercent(metric, provider)
         const value = formatMetricValue(metric, provider, percent)
+        const bar = metricBarPercent(metric, provider)
         const entry = {
           id: `${item.config.id}:${metric.label}`,
           provider,
@@ -342,12 +343,12 @@ export function overallUsageGroups(items, now = Date.now()) {
           value,
           numericValue: metric.value,
           unit: metric.unit || 'units',
-          percent,
+          percent: bar,
           tooltip: metricTooltip({ providerLabel, metricLabel: label, value }),
         }
 
         if (isPercentBasedMetric(metric)) {
-          percentMetrics.push({ ...entry, percent: percent ?? Math.min(100, Math.max(0, metric.value)) })
+          percentMetrics.push({ ...entry, percent: bar ?? Math.min(100, Math.max(0, metric.value)) })
         } else {
           unitMetrics.push(entry)
         }
@@ -394,10 +395,12 @@ export function firecrawlSummary(metrics) {
   const creditsRemaining = metrics.find((metric) => metric.label === 'credits_remaining' && metric.value !== null && metric.value !== undefined)
   if (!usagePercent || !creditsRemaining) return null
 
+  const used = Math.min(100, Math.max(0, usagePercent.value))
   return {
     label: 'Firecrawl credits',
-    value: `${usagePercent.value}% • ${creditsRemaining.value} credits left`,
-    percent: Math.min(100, Math.max(0, usagePercent.value)),
+    value: `${usagePercent.value}% used • ${creditsRemaining.value} credits left`,
+    // The bar shows the share of credits left.
+    percent: 100 - used,
   }
 }
 

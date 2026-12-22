@@ -40,15 +40,15 @@ const CLAUDE_CODE_ACTIVE_MS = 30 * 60_000
 
 const SECTION_BUILDERS = {
   codex: { build: codexLimitSections, bar: 'remaining', labels: CODEX_LIMIT_METRIC_LABELS },
-  'opencode-go': { build: opencodeGoLimitSections, bar: 'percent', labels: OPENCODEGO_LIMIT_METRIC_LABELS },
-  minimax: { build: minimaxLimitSections, bar: 'percent', labels: MINIMAX_LIMIT_METRIC_LABELS },
+  'opencode-go': { build: opencodeGoLimitSections, bar: 'remainingPercent', labels: OPENCODEGO_LIMIT_METRIC_LABELS },
+  minimax: { build: minimaxLimitSections, bar: 'remainingPercent', labels: MINIMAX_LIMIT_METRIC_LABELS },
 }
 
 const isCollector = (config) => config?.provider === 'claude_code' && !isT3Source(config)
 
 function expireDirectSections(sections, resetPrefixes) {
   return sections.map((section) => (resetPrefixes.includes(`${section.key}_`)
-    ? { ...section, status: 'expired', remaining: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, relativeLabel: null, note: RESET_NOTE }
+    ? { ...section, status: 'expired', remaining: null, remainingPercent: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, relativeLabel: null, note: RESET_NOTE }
     // Adapters leave out windows the account does not have, so one that is
     // listed without a value is a gap in the reading.
     : section.remainingLabel ? { ...section, status: 'current' }
@@ -76,7 +76,7 @@ export function quotaDisplay(item, now = Date.now()) {
   const metrics = display?.metrics || []
   const resetPrefixes = resetWindowPrefixes(metrics, readingTime(item), now)
   if (config.provider === 'claude_code') {
-    const sections = claudeCodeLimitSections(display, now).map((section) => ({ ...section, bar: section.remaining }))
+    const sections = claudeCodeLimitSections(display, now)
     const shown = new Set(sections.flatMap(({ key }) => ['remaining_percent', 'used_percent', 'reset_at'].map((suffix) => `${key}_${suffix}`)))
     return {
       sections,

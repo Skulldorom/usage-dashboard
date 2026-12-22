@@ -23,6 +23,13 @@ The dashboard normalizes supported remaining metrics to consumed capacity for
 comparison. A provider value of 64% remaining corresponds to 36% consumed. It
 does not rewrite the provider's raw metric.
 
+Quota progress bars always show **remaining** capacity, whichever side the
+provider reports: a full bar means the whole allowance is left and an empty bar
+means none is. 22% used fills 78% of the bar; 2% remaining fills 2%. Usage over
+the limit is an empty bar. The text next to a bar keeps the provider's own
+figure, and alert thresholds are unaffected. Analytics charts of consumption are
+not inverted.
+
 ## Reset times and overlapping windows
 
 Each window has its own reset time. Using the session allowance does not imply

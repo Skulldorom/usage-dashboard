@@ -444,3 +444,24 @@ describe('Claude Code collector', () => {
     expect(providerHealth(claude(state, windows, { status, view: { message: 'Explained' } }), NOW)).toMatchObject({ level: 'unavailable', problem: 'Explained', critical: null })
   })
 })
+
+describe('quota bars show remaining capacity', () => {
+  const bars = (provider, metrics) => quotaDisplay(direct(provider, metrics), NOW).sections.map((section) => section.bar ?? null)
+
+  it('fills Claude Code by the remaining share', () => {
+    expect(bars('claude_code', [metric('five_hour_used_percent', 22, '%'), metric('weekly_used_percent', 53, '%')])).toEqual([78, 47])
+  })
+
+  it('keeps Codex on its remaining values', () => {
+    expect(bars('codex', [metric('session_remaining_percent', 2, '%'), metric('weekly_remaining_percent', 53, '%')])).toEqual([2, 53])
+  })
+
+  it('fills OpenCode Go and MiniMax by the remaining share, empty when over the limit', () => {
+    expect(bars('opencode-go', [metric('five_hour_used_percent', 40, '%'), metric('weekly_used_percent', 75, '%'), metric('monthly_used_percent', 104, '%')])).toEqual([60, 25, 0])
+    expect(bars('minimax', [metric('five_hour_used_percent', 10, '%'), metric('weekly_used_percent', 0, '%')])).toEqual([90, 100])
+  })
+
+  it('fills the OpenCode Go USD fallback by the share of the limit left', () => {
+    expect(bars('opencode-go', [metric('monthly_remaining', 15, 'USD'), metric('monthly_limit', 60, 'USD')])).toEqual([25])
+  })
+})
