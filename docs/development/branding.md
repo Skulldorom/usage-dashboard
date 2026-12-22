@@ -39,7 +39,7 @@ Production Chromium captures compare main with the rebrand at desktop and
 mobile widths using the same sample API responses. Browser extension store
 imagery is covered by the follow-up issue.
 
-- [Dashboard in light and dark modes and on mobile](../images/rebrand/dashboard.webp)
-- [Admin login on desktop and mobile](../images/rebrand/authentication.webp)
-- [Landing, extension and documentation pages](../images/rebrand/websites.webp)
-- [Small gauge marks on light and dark surfaces](../images/rebrand/icons.png)
+- [Dashboard in light and dark modes and on mobile](https://github.com/Skulldorom/usage-dashboard/blob/bf9e56451f6ec06215180aeafd36da4c2f67cecc/docs/images/rebrand/dashboard.webp)
+- [Admin login on desktop and mobile](https://github.com/Skulldorom/usage-dashboard/blob/bf9e56451f6ec06215180aeafd36da4c2f67cecc/docs/images/rebrand/authentication.webp)
+- [Landing, extension and documentation pages](https://github.com/Skulldorom/usage-dashboard/blob/bf9e56451f6ec06215180aeafd36da4c2f67cecc/docs/images/rebrand/websites.webp)
+- [Small gauge marks on light and dark surfaces](https://github.com/Skulldorom/usage-dashboard/blob/bf9e56451f6ec06215180aeafd36da4c2f67cecc/docs/images/rebrand/icons.png)
