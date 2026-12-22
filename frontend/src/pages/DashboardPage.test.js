@@ -256,3 +256,45 @@ it("shows the Claude spark for both Claude Code sources and keeps the source bad
   }
   expect(cards().map((card) => card.textContent.includes("Via T3 Code"))).toEqual([false, true]);
 });
+
+it("renders every card when one quota window carries a malformed conflict or an unrepresentable time", async () => {
+  const window = (used, extra = {}) => ({
+    status: "recently_changed", resets_at: ago(-3 * HOUR), last_used_percent: used, last_changed_at: ago(5 * 60_000),
+    fresh_until: ago(-25 * 60_000), conflict: null, ...extra,
+  });
+  const collector = {
+    state: "connected", connection: "connected", uncertain: true, last_heartbeat_at: ago(60_000), last_payload_at: ago(5 * 60_000),
+    windows: { five_hour: window(40, { conflict: {} }), weekly: window(20, { resets_at: ago(-2 * 24 * HOUR) }) },
+  };
+  const t3Window = (used, resetsAt) => ({
+    status: "current", last_used_percent: used, resets_at: resetsAt, observed_at: ago(60_000), last_changed_at: ago(60_000),
+    fresh_until: ago(-14 * 60_000), window_seconds: null,
+  });
+  vi.spyOn(api, "usage").mockResolvedValue([
+    provider(1, "claude_code", {
+      metrics: [
+        { label: "five_hour_used_percent", value: 40, unit: "%" }, { label: "five_hour_reset_at", value: collector.windows.five_hour.resets_at },
+        { label: "weekly_used_percent", value: 20, unit: "%" }, { label: "weekly_reset_at", value: collector.windows.weekly.resets_at },
+      ],
+      raw: { collector },
+    }),
+    provider(2, "codex", {
+      source: "t3_code",
+      metrics: [
+        { label: "session_remaining_percent", value: 70, unit: "%" }, { label: "session_reset_at", value: "+275760-09-14T00:00:00Z" },
+        { label: "weekly_remaining_percent", value: 55, unit: "%" }, { label: "weekly_reset_at", value: ago(-2 * 24 * HOUR) },
+      ],
+      raw: { t3_code: { state: "current", windows: { session: t3Window(30, 1e16), weekly: t3Window(45, ago(-2 * 24 * HOUR)) }, observed_at: ago(60_000) } },
+    }),
+    provider(3, "deepseek"),
+  ]);
+  await render();
+
+  expect(cards()).toHaveLength(3);
+  const [claude, codex] = cards();
+  expect(claude.textContent).toContain("Uncertain: reports for this window disagree");
+  expect(claude.textContent).toContain("20% used / 80% remaining");
+  expect(codex.textContent).toContain("70% remaining");
+  expect(codex.textContent).toContain("55% remaining");
+  expect(container.textContent).not.toMatch(/NaN|Invalid Date|undefined/);
+});

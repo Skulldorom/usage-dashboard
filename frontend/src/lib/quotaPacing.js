@@ -108,16 +108,46 @@ export function resolveWindowDuration({ provider, key, reportedSeconds = null } 
   return { seconds: null, source: null, reason: anchored ? 'unknown_duration' : 'not_paced' }
 }
 
-function toMillis(value) {
-  if (isNumber(value)) return value
-  if (typeof value !== 'string' || !value.trim()) return null
-  // An ISO date and time without a zone is read as UTC, like the rest of the
-  // dashboard, whether it uses "T" or a space.
-  const trimmed = value.trim()
-  const zoned = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(trimmed)
-  const text = !zoned && /^\d{4}-\d{2}-\d{2}[T ]\d/.test(trimmed) ? `${trimmed.replace(' ', 'T')}Z` : trimmed
-  const time = Date.parse(text)
-  return Number.isFinite(time) ? time : null
+// The furthest a JavaScript Date reaches either side of the epoch.
+export const MAX_TIME_MS = 8.64e15
+
+const ISO_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?([zZ]|[+-]\d{2}(?::?\d{2})?)?)?$/
+function daysIn(year, month) {
+  const date = new Date(0)
+  date.setUTCFullYear(year, month, 0)
+  return date.getUTCDate()
+}
+
+/**
+ * Milliseconds since the epoch for a timestamp, or null when it is not one.
+ *
+ * Accepts milliseconds and ISO 8601 dates and date-times. A date-time without a
+ * zone is UTC, whether it uses "T" or a space, because that is what the server
+ * means by it; an explicit offset is honoured. A date alone is midnight UTC.
+ * Anything else, a calendar date that does not exist (30 February), or a time a
+ * JavaScript Date cannot hold is null, never a guess. Parsed by hand so that
+ * every browser agrees.
+ */
+export function parseTimestamp(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && Math.abs(value) <= MAX_TIME_MS ? value : null
+  if (typeof value !== 'string') return null
+  const match = ISO_TIMESTAMP.exec(value.trim())
+  if (!match) return null
+  const [, year, month, day, hour = '0', minute = '0', second = '0', fraction = '', zone = 'Z'] = match
+  const [y, mo, d, h, mi, s] = [year, month, day, hour, minute, second].map(Number)
+  if (mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo) || h > 23 || mi > 59 || s > 59) return null
+  let offset = 0
+  if (!/^z$/i.test(zone)) {
+    const [, sign, zh, zm = '0'] = /^([+-])(\d{2}):?(\d{2})?$/.exec(zone)
+    if (Number(zh) > 23 || Number(zm) > 59) return null
+    offset = (sign === '-' ? -1 : 1) * (Number(zh) * 60 + Number(zm)) * 60_000
+  }
+  // setUTCFullYear keeps years 0-99 as written, which Date.UTC would not.
+  const date = new Date(0)
+  date.setUTCFullYear(y, mo - 1, d)
+  date.setUTCHours(h, mi, s, Number(fraction.slice(0, 3).padEnd(3, '0')))
+  const time = date.getTime() - offset
+  return Number.isFinite(time) && Math.abs(time) <= MAX_TIME_MS ? time : null
 }
 
 // Whether a reported remaining share agrees with a reported used share. Over
@@ -219,7 +249,7 @@ export function computeQuotaPace(input = {}, now) {
 
   const share = shares(usedPercent, remainingPercent)
   if (share.reason) return empty(share.reason)
-  const observedInput = observedAt === null || observedAt === undefined ? now : toMillis(observedAt)
+  const observedInput = observedAt === null || observedAt === undefined ? now : parseTimestamp(observedAt)
   if (observedInput === null) return empty('malformed')
   // A reading from a little in the future is clock skew, not a later reading.
   const observedMs = Math.min(observedInput, now)
@@ -232,7 +262,7 @@ export function computeQuotaPace(input = {}, now) {
     observationAgeMs: now - observedMs,
   }
 
-  const resetMs = resetAt === null || resetAt === undefined ? null : toMillis(resetAt)
+  const resetMs = resetAt === null || resetAt === undefined ? null : parseTimestamp(resetAt)
   const resetUnreadable = resetAt !== null && resetAt !== undefined && resetMs === null
   if (resetMs !== null && resetMs <= now) return empty('expired')
   const timeRemainingMs = resetMs === null ? null : resetMs - now

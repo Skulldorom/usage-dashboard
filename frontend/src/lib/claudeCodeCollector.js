@@ -1,6 +1,7 @@
 import { quotaCapacity } from './quotaCapacity.js'
 // Pure helpers for the Claude Code collector onboarding dialog and cards.
 import { appVersion } from './appVersion.js'
+import { parseTimestamp } from './quotaPacing.js'
 import { formatDateTime, formatRelativeReset, formatResetTime, t3WindowStatus } from './usageFormat.js'
 
 export const CLAUDE_CODE_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/configuration/claude-code-collector.html'
@@ -89,6 +90,23 @@ function trimPercent(value) {
   return `${Number(value.toFixed(1))}%`
 }
 
+/**
+ * The share another report gave for a window the sources disagree about, or null.
+ * Any conflict leaves the window uncertain; only a usable share is ever quoted.
+ */
+export function conflictPercent(conflict) {
+  const value = conflict && typeof conflict === 'object' ? conflict.used_percent : null
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+export function conflictNote(conflict) {
+  if (!conflict) return null
+  const value = conflictPercent(conflict)
+  return value === null
+    ? 'Uncertain: reports for this window disagree. The highest value is shown.'
+    : `Uncertain: another report says ${trimPercent(value)} used. The highest value is shown.`
+}
+
 // Both windows are always listed, so a missing or reset one is visibly
 // unavailable instead of disappearing or looking like a full allowance.
 export function claudeCodeLimitSections(snapshot, now = Date.now()) {
@@ -109,15 +127,18 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
       includeDate: true,
     }))
   return [...CLAUDE_CODE_WINDOWS, ...modelWindows].map(({ prefix, title, includeDate }) => {
-    const view = views[prefix] || {}
+    const view = views[prefix] && typeof views[prefix] === 'object' ? views[prefix] : {}
     const used = byLabel.get(`${prefix}_used_percent`)
     const resetAt = byLabel.get(`${prefix}_reset_at`) || view.resets_at || null
     // The page can stay open past a reset, so re-check against the clock here.
-    const expired = view.status === 'expired' || (resetAt !== null && new Date(resetAt).getTime() <= now)
+    // A reset time that cannot be read is not a reset.
+    const resetMs = parseTimestamp(resetAt)
+    const expired = view.status === 'expired' || (resetMs !== null && resetMs <= now)
     const capacity = quotaCapacity(used, byLabel.get(`${prefix}_remaining_percent`))
     const open = !expired && capacity !== null
     const overage = capacity?.overage > 0 ? ` / ${trimPercent(capacity.overage)} over limit` : ''
-    const aged = view.status === 'recently_changed' && view.fresh_until && Date.parse(view.fresh_until) <= now
+    const freshUntil = parseTimestamp(view.fresh_until)
+    const aged = view.status === 'recently_changed' && freshUntil !== null && freshUntil <= now
     // T3 Code readings age from when they were measured, the collector's from
     // when they last changed.
     const known = t3 ? t3WindowStatus(view, now) : aged ? 'last_known' : view.status
@@ -129,15 +150,14 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
       observedAt: (t3 ? view.observed_at : view.last_changed_at) || null,
       remaining: open ? capacity.remaining : null,
       usedPercent: open ? capacity.used : null,
+      // Passed on as sent, so that pacing can say the reset time is unreadable.
       resetAt: open ? resetAt : null,
       bar: open ? capacity.bar : null,
       remainingLabel: open ? `${trimPercent(capacity.used)} used / ${trimPercent(capacity.remaining)} remaining${overage}` : 'Unavailable',
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,
       relativeLabel: open ? formatRelativeReset(resetAt, now) : null,
       note: notes[status] || null,
-      conflict: open && view.conflict
-        ? `Uncertain: another report says ${trimPercent(view.conflict.used_percent)} used. The highest value is shown.`
-        : null,
+      conflict: open ? conflictNote(view.conflict) : null,
     }
   })
 }

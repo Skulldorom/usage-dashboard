@@ -75,7 +75,7 @@ each quota window:
 | reported length | Direct Codex: `raw.quota_windows[<key>].window_seconds`. T3 Code: `raw.t3_code.windows[<key>].window_seconds`. Both optional; older servers send neither |
 | observed | Direct: `health.last_success_at` (the poll). T3 Code: the window's `observed_at` (T3's `checkedAt`). Collector: the window's `last_changed_at`, because Claude Code does not say when Anthropic measured it |
 | freshness | Each window on its own; see below |
-| conflict | The collector window's `conflict` |
+| conflict | The collector window's `conflict`. Any non-null value is a conflict, even an incomplete one; its `used_percent` may be quoted only when it is a finite number of at least 0, and otherwise no figure is shown |
 
 A window is `current` only when all of these hold:
 
@@ -105,7 +105,24 @@ length. When a T3 Code connection supplied the length, the dashboard labels it
 ### Calculation
 
 `computeQuotaPace(input, now)` with `now` in milliseconds. Times may be
-milliseconds or ISO 8601:
+milliseconds or ISO 8601, read by the exported `parseTimestamp`:
+
+- A date-time without a zone is UTC, with a `T` or a space between date and
+  time; an explicit `Z` or `±hh:mm`, `±hhmm` or `±hh` offset is honoured. A date
+  alone is midnight UTC. The result never depends on the viewer's time zone.
+- Anything else is unreadable (`null`): other date formats, calendar dates that
+  do not exist (30 February), hours past 23, and any time outside a JavaScript
+  Date's range (±8.64e15 ms), numbers included. An unreadable reset is
+  `invalid_reset`, an unreadable observation `malformed`; neither is ever taken
+  as the epoch, as zero or as "now". A full window keeps `limit_reached` with
+  `resetAt: null`.
+- A window expires at its reset: at `now === resetAt` it is `expired`.
+
+Use the same function wherever the extension compares a server time with the
+clock (resets, `fresh_until`, countdowns), and format only the parsed value, so
+that a time the browser cannot represent never reaches `Intl.DateTimeFormat`.
+Local display stays local.
+
 
 1. `unlimited` → unavailable. Freshness other than `current` → unavailable
    (`expired`, `missing`, `stale` or `malformed`). `conflict` → unavailable.

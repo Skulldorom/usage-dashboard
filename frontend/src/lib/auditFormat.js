@@ -1,5 +1,6 @@
 // Pure formatting helpers for the "Why this number?" audit view, extracted so
 // they are unit-testable without rendering React components.
+import { formatLocalTime } from './analyticsFormat.js'
 
 const SOURCE_LABELS = {
   native: 'Provider-native',
@@ -37,18 +38,18 @@ export function auditRows(provider) {
       label: 'Authoritative source',
       value: sourceLabel(capacity.authoritative_source),
     })
-    if (capacity.window_end) {
+    if (formatLocalTime(capacity.window_end)) {
       rows.push({
         section: 'Capacity',
         label: 'Window',
-        value: new Date(capacity.window_end).toLocaleString(),
+        value: formatLocalTime(capacity.window_end),
       })
     }
-    if (capacity.reset_at) {
+    if (formatLocalTime(capacity.reset_at)) {
       rows.push({
         section: 'Capacity',
         label: 'Resets',
-        value: new Date(capacity.reset_at).toLocaleString(),
+        value: formatLocalTime(capacity.reset_at),
       })
     }
   }

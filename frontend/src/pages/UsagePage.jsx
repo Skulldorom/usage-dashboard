@@ -34,6 +34,8 @@ import {
   chartPoints,
   confidenceColor,
   displayUsageValue,
+  formatCalendarDate,
+  formatLocalTime,
   formatMetricValue,
   formatPercent,
   formatTrend,
@@ -302,13 +304,13 @@ function ForecastPanel({ forecast, unit }) {
     if (forecast.remaining !== undefined) rows.push({ label: 'Remaining', value: formatMetricValue(forecast.remaining, unit) })
     if (forecast.projected_at_reset !== undefined) rows.push({ label: 'Projected at reset', value: formatMetricValue(forecast.projected_at_reset, unit) })
     if (forecast.projected_at_reset_pct !== undefined) rows.push({ label: 'Projected %', value: formatMetricValue(forecast.projected_at_reset_pct * 100, '%') })
-    if (forecast.exhaustion_at) rows.push({ label: 'Est. exhaustion', value: new Date(forecast.exhaustion_at).toLocaleString() })
+    if (formatLocalTime(forecast.exhaustion_at)) rows.push({ label: 'Est. exhaustion', value: formatLocalTime(forecast.exhaustion_at) })
     if (forecast.sustainable_per_day !== undefined) rows.push({ label: 'Sustainable / day', value: formatMetricValue(forecast.sustainable_per_day, unit) })
   }
   if (metricType === 'balance') {
     if (forecast.balance !== undefined) rows.push({ label: 'Balance', value: formatMetricValue(forecast.balance, unit) })
     if (forecast.estimated_remaining_days !== undefined) rows.push({ label: 'Est. remaining', value: `${forecast.estimated_remaining_days} days` })
-    if (forecast.exhaustion_date) rows.push({ label: 'Exhaustion date', value: new Date(forecast.exhaustion_date).toLocaleDateString() })
+    if (formatCalendarDate(forecast.exhaustion_date)) rows.push({ label: 'Exhaustion date', value: formatCalendarDate(forecast.exhaustion_date) })
   }
   if (metricType === 'counter') {
     if (forecast.spent_this_window !== undefined) rows.push({ label: 'Spent this window', value: formatMetricValue(forecast.spent_this_window, unit) })
@@ -444,10 +446,10 @@ function CapacityPanel({ capacity }) {
           {capacity.is_stale && (
             <Typography variant="caption" color="warning.main">Stale: this value has not changed for hours.</Typography>
           )}
-          {resetAt && (
+          {formatLocalTime(resetAt) && (
             <Box className="usage-stat-row">
               <Typography variant="body2" color="text.secondary">Resets</Typography>
-              <Typography variant="body2">{new Date(resetAt).toLocaleString()}</Typography>
+              <Typography variant="body2">{formatLocalTime(resetAt)}</Typography>
             </Box>
           )}
           {paceRatio !== null && paceRatio !== undefined && (
@@ -582,7 +584,7 @@ function CapacityBars({ providers }) {
             <Box sx={{ width: `${Math.max(0, Math.min(100, row.utilization_pct))}%` }} />
           </Box>
           <Typography variant="caption" color="text.secondary">
-            {formatPercent(row.remaining_pct)} remaining{row.overage_pct ? ` · ${formatPercent(row.overage_pct)} over allowance` : ''}{row.reset_at ? ` · resets ${new Date(row.reset_at).toLocaleString()}` : ''}
+            {formatPercent(row.remaining_pct)} remaining{row.overage_pct ? ` · ${formatPercent(row.overage_pct)} over allowance` : ''}{formatLocalTime(row.reset_at) ? ` · resets ${formatLocalTime(row.reset_at)}` : ''}
           </Typography>
         </Box>
       ))}
@@ -657,7 +659,7 @@ function ProviderComparisonTable({ providers }) {
             </td>
             <td>{row.utilization_pct === null || row.utilization_pct === undefined ? (row.exclusion_reason || 'No quota available') : utilizationOverflowLabel(row)}</td>
             <td>{row.utilization_trend_pct !== null && row.utilization_trend_pct !== undefined ? formatTrend(row.utilization_trend_pct, ' pts') : formatTrend(row.trend_pct)}</td>
-            <td>{row.forecast_pct ? `Projected ${formatPercent(row.forecast_pct)}` : row.reset_at ? new Date(row.reset_at).toLocaleString() : '-'}</td>
+            <td>{row.forecast_pct ? `Projected ${formatPercent(row.forecast_pct)}` : formatLocalTime(row.reset_at) || '-'}</td>
             <td><Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', alignItems: 'center' }}><Chip size="small" variant="outlined" label={qualityLabel(row.quality)} />{row.authoritative_source && <Chip size="small" variant="outlined" label={row.corroborating_sources?.length ? `${row.authoritative_source} + ${row.corroborating_sources.length}` : row.authoritative_source} />}<ProviderAuditPanel provider={row} /></Stack></td>
           </tr>
         ))}

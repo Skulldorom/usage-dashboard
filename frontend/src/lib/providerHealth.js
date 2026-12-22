@@ -7,9 +7,10 @@ import {
   claudeCodeLimitSections,
   claudeCodeStatusLines,
   collectorStateMeta,
+  conflictPercent,
 } from './claudeCodeCollector.js'
 import { bindingState, isT3Source, t3StatusLines, withT3Windows } from './t3Code.js'
-import { computeQuotaPace, resolveWindowDuration } from './quotaPacing.js'
+import { computeQuotaPace, parseTimestamp, resolveWindowDuration } from './quotaPacing.js'
 import {
   CODEX_LIMIT_METRIC_LABELS,
   MINIMAX_LIMIT_METRIC_LABELS,
@@ -46,6 +47,25 @@ const SECTION_BUILDERS = {
 }
 
 const isCollector = (config) => config?.provider === 'claude_code' && !isT3Source(config)
+
+// Whether a deadline from the server has passed. A missing or unreadable one has
+// not: callers that need a deadline to trust a reading check for it themselves.
+function passed(value, now) {
+  const time = parseTimestamp(value)
+  return time !== null && time <= now
+}
+
+// Whether a deadline from the server is still ahead. A missing or unreadable one is not.
+function ahead(value, now) {
+  const time = parseTimestamp(value)
+  return time !== null && time > now
+}
+
+// How long ago a server time was, in seconds, or null when it cannot be read.
+function secondsSince(value, now) {
+  const time = parseTimestamp(value)
+  return time === null ? null : (now - time) / 1000
+}
 
 function expireDirectSections(sections, resetPrefixes) {
   return sections.map((section) => (resetPrefixes.includes(`${section.key}_`)
@@ -90,7 +110,7 @@ function collectorSilent(item, now) {
   const collector = displaySnapshot(item)?.raw?.collector
   const health = item.health || {}
   // The deadline passing on an open page, before the next read says which part aged.
-  const aged = health.status === 'healthy' && Date.parse(health.fresh_until) <= now
+  const aged = health.status === 'healthy' && passed(health.fresh_until, now)
   return aged || collector?.connection === 'offline' || collector?.connection === 'revoked'
 }
 
@@ -107,7 +127,7 @@ function sectionFreshness(item, section, now) {
   if (direct) {
     const health = item.health || {}
     // Without a deadline nothing says how long the reading counts as current.
-    const proven = health.status === 'healthy' && Date.parse(health.fresh_until) > now
+    const proven = health.status === 'healthy' && ahead(health.fresh_until, now)
     return failing || outdated || !proven ? 'stale' : 'current'
   }
   if (isCollector(item.config)) {
@@ -220,7 +240,7 @@ function hasUsageValue({ label, value }, provider) {
 }
 
 function windowNote(section, now) {
-  const age = section.observedAt ? formatAge((now - Date.parse(section.observedAt)) / 1000) : null
+  const age = formatAge(secondsSince(section.observedAt, now))
   const notes = {
     stale: age ? `Out of date, last changed or reported ${age}` : 'Out of date',
     last_known: age ? `No recent change, last changed ${age}` : 'No recent change',
@@ -326,7 +346,9 @@ function collectorPause(item, sections, now) {
   if (!sections.some((section) => section.status === 'last_known')) {
     return { title: 'Live', summary: 'Every reported window changed recently.', guidance: null, steady: false }
   }
-  const active = now - Date.parse(view.last_payload_at) < CLAUDE_CODE_ACTIVE_MS
+  // A report time that cannot be read proves no recent activity.
+  const reported = parseTimestamp(view?.last_payload_at)
+  const active = reported !== null && now - reported < CLAUDE_CODE_ACTIVE_MS
   return {
     title: active ? 'Unchanged' : 'Idle',
     summary: active
@@ -345,7 +367,7 @@ function readingState(item, now) {
   return {
     direct,
     failing: direct && Boolean(health.latest_error || health.latest_error_details || latest?.error || latest?.status === 'error'),
-    outdated: health.status === 'stale' || (health.status === 'healthy' && Date.parse(health.fresh_until) <= now),
+    outdated: health.status === 'stale' || (health.status === 'healthy' && passed(health.fresh_until, now)),
   }
 }
 
@@ -357,9 +379,9 @@ export function nextExpiry(items, now) {
     return [
       item.health?.fresh_until,
       ...(metrics || []).filter(({ label }) => isWindowEnd(label)).map(({ value }) => value),
-      ...windows.flatMap((window) => [window.resets_at, window.fresh_until]),
-    ].map((value) => Date.parse(value))
-  }).filter((time) => time > now)
+      ...windows.flatMap((window) => [window?.resets_at, window?.fresh_until]),
+    ].map(parseTimestamp)
+  }).filter((time) => time !== null && time > now)
   return times.length ? Math.min(...times) : null
 }
 
@@ -437,7 +459,8 @@ export function currentQuotaWindows(item, rows = [], now = Date.now()) {
       is_expired: expired,
       is_stale: known && (section?.status === 'stale' || silent || (direct && (failing || outdated))),
       is_uncertain: Boolean(conflict),
-      conflicting_used_pct: conflict?.used_percent ?? null,
+      // Only a usable share is quoted; an incomplete conflict stays uncertain.
+      conflicting_used_pct: conflict ? conflictPercent(conflict) : null,
       // Only windows on the card have a pace; an overview row alone has no timing.
       pace: (!expired && section?.pace) || null,
     }
@@ -479,7 +502,7 @@ export function providerHealth(item, now = Date.now()) {
 
   const affected = windows.filter((section) => ['stale', 'expired', 'missing'].includes(section.status) || section.conflict)
   // Without a deadline nothing says how long the reading may count as current.
-  const unproven = health.status === 'healthy' ? Number.isNaN(Date.parse(health.fresh_until)) : !['stale', 'error', 'never_connected'].includes(health.status)
+  const unproven = health.status === 'healthy' ? parseTimestamp(health.fresh_until) === null : !['stale', 'error', 'never_connected'].includes(health.status)
   // The backend decides this, because only it knows what an adapter should report.
   const partial = direct && !failing && health.is_partial === true
   const live = usable && health.status === 'healthy' && !outdated && !unproven && !failing && !partial
@@ -540,7 +563,7 @@ export function providerHealth(item, now = Date.now()) {
     critical: live ? null : source.critical,
     facts: source.facts.map(({ label, value, at, suffix }) => ({
       label,
-      value: value ?? (at ? [formatDateTime(at), formatAge((now - Date.parse(at)) / 1000), suffix].filter(Boolean).join(' · ') : 'Never'),
+      value: value ?? (at ? [formatDateTime(at), formatAge(secondsSince(at, now)), suffix].filter(Boolean).join(' · ') : 'Never'),
     })),
     windows: windows.map((section) => ({ title: section.title, note: windowNote(section, now) })).filter((section) => section.note),
   }
