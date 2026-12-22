@@ -76,8 +76,6 @@ describe('extensionPairingNotice', () => {
   })
 
   it('reports recovery results by token name', () => {
-    expect(extensionPairingNotice({ ...initialPairingState, recoveryResult: 'in-use', recoveryResultName: 'X' }, origin).text)
-      .toContain('The extension used “X” after pairing ended')
     expect(extensionPairingNotice({ ...initialPairingState, recoveryResult: 'revoked', recoveryResultName: 'X' }, origin).text)
       .toBe('“X” was revoked.')
   })
@@ -85,6 +83,34 @@ describe('extensionPairingNotice', () => {
   it('offers no recovery actions while another tab holds the pairing lock', () => {
     const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery({ kind: 'unused' }), recoveryElsewhere: true }, origin)
     expect(notice).toMatchObject({ busy: true, actions: [], text: expect.stringContaining('running in another tab') })
+  })
+
+  it('treats later use as strong evidence, not proof, and keeps the token by default', () => {
+    const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery(), recoveryView: 'likely-in-use' }, origin)
+    expect(notice.notes[0]).toContain('strongly suggests')
+    expect(notice.notes[0]).toContain('delayed request')
+    expect(notice.actions[0]).toMatchObject({ id: 'acknowledge', variant: 'contained' })
+    expect(JSON.stringify(notice)).not.toMatch(/so it saved it/)
+  })
+
+  it('does not claim non-use from a baseline taken after pairing ended', () => {
+    const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery(), recoveryView: 'baseline-recorded' }, origin)
+    expect(notice.notes[0]).toContain('earlier use does not count')
+    expect(JSON.stringify(notice)).not.toContain('has not been used since')
+    const later = extensionPairingNotice({ ...initialPairingState, recovery: recovery({ baselineKnown: true, baselineLate: true }), recoveryView: 'not-used-since' }, origin)
+    expect(later.notes[0]).toContain('since the dashboard recorded its last use')
+    expect(later.notes[0]).not.toContain('since pairing ended')
+  })
+
+  it('warns when the latest record exists only in this tab', () => {
+    const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery(), recoveryDurable: false }, origin)
+    expect(notice.notes.join(' ')).toContain('only in this tab')
+  })
+
+  it('explains that pairing stopped before a token when recovery cannot be saved', () => {
+    const text = extensionPairingNotice(state({ outcome: 'unavailable', code: 'recovery-unavailable' }), origin).text
+    expect(text).toContain('could not save pairing recovery information')
+    expect(text).toContain('manual setup')
   })
 
   it('says recovery may still be running elsewhere without Web Locks', () => {

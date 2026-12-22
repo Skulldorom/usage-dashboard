@@ -5,7 +5,7 @@ import {
   EXTENSION_PROTOCOL_VERSION,
   EXTENSION_SECURE_PROTOCOL_VERSION,
 } from './extensionTargets.js'
-import { RECOVERY_KEY, createRecoveryStore, pairingTokenName, usedAfter } from './extensionPairingRecovery.js'
+import { RECOVERY_KEY, createRecoveryStore, newRecoveryId, pairingTokenName, usedAfter } from './extensionPairingRecovery.js'
 
 /**
  * One extension pairing attempt at a time, outside the React tree, so leaving
@@ -84,6 +84,8 @@ export const initialPairingState = Object.freeze({
    * holds the pairing lock, 'possible' for a recent record without Web Locks.
    */
   recoveryElsewhere: false,
+  /** False while the newest record exists only in this tab's memory. */
+  recoveryDurable: true,
 })
 
 export function isPairingActive(state) {
@@ -153,7 +155,7 @@ export function createExtensionPairing({
   let holdingLock = false
 
   function syncRecovery(patch = {}) {
-    set({ recovery: store.read(), ...patch })
+    set({ recovery: store.read(), recoveryDurable: store.durable(), ...patch })
     checkOtherTab()
   }
 
@@ -232,10 +234,12 @@ export function createExtensionPairing({
     log({ protocol: state.protocol, outcome: state.outcome, code: state.code })
   }
 
+  /** Writes the attempt's record. Returns whether it is durable (in storage). */
   function record(current, patch) {
     current.record = store.write({ ...current.record, ...patch })
     ownRecords.add(current.record.id)
     syncRecovery()
+    return store.durable()
   }
 
   function forget(current) {
@@ -308,15 +312,32 @@ export function createExtensionPairing({
       return null
     }
     const name = tokenName(current.tokenPayload?.name)
-    record(current, {
+    let id = null
+    try {
+      id = newRecoveryId()
+    } catch {
+      // Handled below: no attempt without a recoverable record.
+    }
+    const durable = id !== null && record(current, {
       version: 1,
-      id: crypto.randomUUID(),
+      id,
       kind: 'minting',
       tokenName: name,
       tokenId: null,
       protocol: state.protocol,
       startedAt: new Date(now()).toISOString(),
     })
+    if (!durable) {
+      // Without a durable record a lost response or reload could orphan the
+      // token, so nothing is created.
+      forget(current)
+      syncRecovery()
+      // Without locks, another tab's new record can be what failed the read-back.
+      const other = store.read()
+      const code = other && other.id !== id ? 'recovery-required' : 'recovery-unavailable'
+      finish(current, { outcome: 'unavailable', code })
+      return null
+    }
     let created
     try {
       created = await api.createApiToken({ ...current.tokenPayload, name })
@@ -382,7 +403,8 @@ export function createExtensionPairing({
 
     set({ phase: 'confirming' })
     // Recorded before sending: from here on the extension may hold the token.
-    record(current, { kind: 'sent' })
+    // Never sent unless that record is durable.
+    if (!record(current, { kind: 'sent' })) return reject(current, 'failed', 'recovery-unavailable')
     if (!port.post({ type: EXTENSION_MESSAGE_TYPES.configure, protocolVersion: V2, challenge, token })) {
       return reject(current, 'failed', 'pairing-ended')
     }
@@ -416,7 +438,7 @@ export function createExtensionPairing({
     if (token === null) return undefined
 
     set({ phase: 'configuring' })
-    record(current, { kind: 'sent' })
+    if (!record(current, { kind: 'sent' })) return reject(current, 'failed', 'recovery-unavailable')
     current.sent = true
     const result = await bridge.legacyConfigure({ target, token, replaceExisting })
     if (result.status === 'connected' || result.status === 'connected-degraded') {
@@ -549,13 +571,15 @@ export function createExtensionPairing({
       }
       if (record.kind !== 'sent') return {}
       if (!record.baselineKnown) {
-        store.write({ ...record, baselineKnown: true, baselineUsedAt: row.last_used_at ?? null })
-        return { view: 'not-used-since' }
+        // Taken now, not when pairing ended: earlier use is absorbed, so it
+        // cannot support "not used since pairing ended".
+        store.write({ ...record, baselineKnown: true, baselineUsedAt: row.last_used_at ?? null, baselineLate: true })
+        return { view: 'baseline-recorded' }
       }
       if (usedAfter(row.last_used_at, record.baselineUsedAt)) {
-        // Only an extension that saved the token can use it after the attempt ended.
-        store.clear(record.id)
-        return { result: 'in-use' }
+        // Strong evidence, not proof: a request delayed in transit could also
+        // land after the baseline. The record stays until the user decides.
+        return { view: 'likely-in-use' }
       }
       return { view: 'not-used-since' }
     })
@@ -597,7 +621,7 @@ export function createExtensionPairing({
   function dismiss() {
     if (isPairingActive(state)) return
     attempt = null
-    set({ ...initialPairingState, recovery: store.read(), recoveryElsewhere: state.recoveryElsewhere })
+    set({ ...initialPairingState, recovery: store.read(), recoveryDurable: store.durable(), recoveryElsewhere: state.recoveryElsewhere })
   }
 
   return {

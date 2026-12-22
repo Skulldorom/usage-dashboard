@@ -68,14 +68,24 @@ and **Connect extension** stays disabled. The browser keeps only the attempt's
 token ID, its name, and a timestamp from the dashboard; never the token itself. The
 dashboard acts on a recorded token only while it still has the attempt's name.
 
+Pairing needs site storage (`localStorage`) for this record. If the browser
+cannot save it, because storage is blocked, full or disabled, Settings stops before
+creating a token; use **Manual setup** instead. The token is also never sent
+unless the record saying so was saved. If a later update cannot be saved,
+Settings warns that the latest state is shown only in that tab. Reloads and
+other tabs then see the earlier, more cautious state of the same token.
+
 The dashboard never revokes or changes any other token, including the one a
 previous connection uses. Revoke an old token under **API tokens** when you no
 longer need it. Pairing and recovery run one at a time across all tabs of the
 dashboard. While another tab is pairing, the others show that it is running and
 offer no recovery actions until it finishes. Browsers provide this coordination
-only on HTTPS or `localhost`; on a plain-HTTP address, other tabs wait up to four
-minutes after an attempt starts before offering recovery for it. Diagnostics never include token values, prefixes, challenges, server
-error details or raw extension messages.
+only on HTTPS or `localhost`. On a plain-HTTP address, such as a LAN IP, pairing
+still works, but other tabs wait up to four minutes after an attempt starts
+before offering recovery for it. HTTPS remains the recommended setup: plain HTTP
+sends the token and your admin session unencrypted over the network. Diagnostics
+never include token values, prefixes, challenges, server error details or raw
+extension messages.
 
 #### Unconfirmed tokens
 
@@ -85,12 +95,13 @@ when the attempt replaced a connection to the same dashboard. To check, open the
 extension popup, choose **Refresh**, wait for fresh data, then choose **Check
 again** in Settings:
 
-- If the token was used after pairing ended, only the extension can have used it.
-  Settings keeps it and stops asking. The dashboard notes the token's last use ten
-  seconds after the attempt ends, longer than the extension allows for its own
-  check of the token, so that check does not count.
-- If it has still not been used, the extension is not using it, and you can
-  choose **Revoke token**.
+- If the token was used after pairing ended, that strongly suggests the extension
+  saved it. Settings shows this and recommends **Keep token**. It is not proof: a
+  request from the pairing attempt that was delayed in transit could also count.
+  To reduce this, the dashboard notes the token's last use ten seconds after the
+  attempt ends, longer than the extension allows for its own check of the token.
+- If it has still not been used after the extension refreshed, the extension is
+  probably not using it, and you can choose **Revoke token**.
 
 When you are unsure, choose **Keep token**. Revoking a token the extension uses
 disconnects the extension until you pair again.

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { RECOVERY_KEY, createRecoveryStore, isValidRecovery, pairingTokenName, usedAfter } from './extensionPairingRecovery.js'
+import { describe, expect, it, vi } from 'vitest'
+import { RECOVERY_KEY, createRecoveryStore, isValidRecovery, newRecoveryId, pairingTokenName, usedAfter } from './extensionPairingRecovery.js'
 
 function storage(initial) {
   const data = new Map(initial ? [[RECOVERY_KEY, initial]] : [])
@@ -34,14 +34,25 @@ describe('recovery store', () => {
     expect(tabA.read()).toBeNull()
   })
 
-  it('never leaves an older record behind when a newer write fails', () => {
+  it('keeps the older, more cautious stored record when a newer write fails', () => {
     const s = storage()
     const store = createRecoveryStore(s)
-    store.write({ ...base, kind: 'unused' })
-    s.setItem = () => { throw new Error('quota') }
     store.write({ ...base, kind: 'sent' })
-    expect(store.read()).toMatchObject({ kind: 'sent' })
-    expect(s.data.has(RECOVERY_KEY)).toBe(false)
+    expect(store.durable()).toBe(true)
+    s.setItem = () => { throw new Error('quota') }
+    store.write({ ...base, kind: 'unused' })
+    expect(store.durable()).toBe(false)
+    expect(store.read()).toMatchObject({ kind: 'unused' })
+    expect(createRecoveryStore(s).read()).toMatchObject({ kind: 'sent' })
+  })
+
+  it('is not durable when a write does not read back', () => {
+    const s = storage()
+    s.setItem = () => {}
+    const store = createRecoveryStore(s)
+    store.write(base)
+    expect(store.durable()).toBe(false)
+    expect(createRecoveryStore(null).durable()).toBe(true)
   })
 
   it('keeps a record whose baseline is unreadable, without the baseline', () => {
@@ -73,6 +84,25 @@ describe('recovery store', () => {
     expect(isValidRecovery({ ...base, kind: 'minting' })).toBe(false)
     expect(isValidRecovery({ ...base, kind: 'minting', tokenId: null })).toBe(true)
     expect(createRecoveryStore(storage('{bad json')).read()).toBeNull()
+  })
+})
+
+describe('newRecoveryId', () => {
+  const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+  it('uses getRandomValues where randomUUID needs a secure context', () => {
+    const getRandomValues = vi.fn((bytes) => bytes.fill(0xff))
+    const id = newRecoveryId({ getRandomValues })
+    expect(id).toMatch(UUID_V4)
+    expect(id).toBe('ffffffff-ffff-4fff-bfff-ffffffffffff')
+    expect(getRandomValues).toHaveBeenCalledTimes(1)
+  })
+
+  it('prefers randomUUID and refuses without a secure random source', () => {
+    expect(newRecoveryId({ randomUUID: () => 'u', getRandomValues: () => { throw new Error('unused') } })).toBe('u')
+    expect(() => newRecoveryId({})).toThrow()
+    expect(() => newRecoveryId(null)).toThrow()
+    expect(newRecoveryId({ getRandomValues: (b) => globalThis.crypto.getRandomValues(b) })).toMatch(UUID_V4)
   })
 })
 

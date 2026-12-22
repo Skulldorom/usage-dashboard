@@ -57,12 +57,14 @@ function sanitize(record) {
     revokeFailed: Boolean(record.revokeFailed),
     baselineKnown: Boolean(record.baselineKnown),
     baselineUsedAt: record.baselineUsedAt ?? null,
+    // The baseline was taken at a later check, not when pairing ended.
+    baselineLate: Boolean(record.baselineLate),
   }
 }
 
 /**
- * A localStorage-backed store with an in-memory fallback, so a tab whose
- * storage fails still remembers its own unresolved token.
+ * A localStorage-backed store. When a write cannot be persisted, the newest
+ * record is kept in this tab's memory and `durable()` reports false.
  */
 export function createRecoveryStore(storage = defaultStorage()) {
   let memory = null
@@ -87,22 +89,25 @@ export function createRecoveryStore(storage = defaultStorage()) {
 
   function write(record) {
     const value = sanitize(record)
-    // Memory is only a fallback when storage cannot persist: otherwise another
-    // tab's resolution (a removed key) must not be masked by a stale copy.
-    memory = null
+    const json = JSON.stringify(value)
     try {
       if (!storage) throw new Error('no storage')
-      storage.setItem(RECOVERY_KEY, JSON.stringify(value))
+      storage.setItem(RECOVERY_KEY, json)
+      // Durable only if it reads back: some browsers drop writes silently.
+      if (storage.getItem(RECOVERY_KEY) !== json) throw new Error('not persisted')
+      memory = null
     } catch {
+      // Keep the newest record for this tab only. Any older stored record is
+      // left in place: callers never send a token unless the record saying so
+      // is durable, so an older record is always at least as conservative.
       memory = value
-      try {
-        // Never leave an older record behind for other tabs or a reload.
-        storage?.removeItem(RECOVERY_KEY)
-      } catch {
-        // Nothing else to do.
-      }
     }
     return value
+  }
+
+  /** Whether the current record is in storage, not only in this tab's memory. */
+  function durable() {
+    return memory === null
   }
 
   /** Clears the record only if it is still the one the caller acted on. */
@@ -115,16 +120,13 @@ export function createRecoveryStore(storage = defaultStorage()) {
       const stored = JSON.parse(storage?.getItem(RECOVERY_KEY) ?? 'null')
       if (!isRecordObject(stored) || typeof stored.id !== 'string' || stored.id === id) storage?.removeItem(RECOVERY_KEY)
     } catch {
-      try {
-        storage?.removeItem(RECOVERY_KEY)
-      } catch {
-        // Nothing else to do.
-      }
+      // The stored record cannot be identified, so it is left in place rather
+      // than risk removing another tab's.
     }
     return true
   }
 
-  return { read, write, clear }
+  return { read, write, clear, durable }
 }
 
 function defaultStorage() {
@@ -136,6 +138,21 @@ function defaultStorage() {
 }
 
 /** A recognizable, unique token name, so an attempt's token can be found without its ID. */
+/**
+ * A random attempt ID. `crypto.randomUUID` needs a secure context, so plain-HTTP
+ * dashboards use an RFC 4122 version 4 UUID from `crypto.getRandomValues`.
+ * Throws when no secure random source exists.
+ */
+export function newRecoveryId(cryptoApi = globalThis.crypto) {
+  if (typeof cryptoApi?.randomUUID === 'function') return cryptoApi.randomUUID()
+  if (typeof cryptoApi?.getRandomValues !== 'function') throw new Error('No secure random source.')
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 export function pairingTokenName(base, random = (n) => crypto.getRandomValues(new Uint8Array(n))) {
   const bytes = random(6)
   const suffix = Array.from(bytes, (byte) => NAME_ALPHABET[byte % NAME_ALPHABET.length]).join('')

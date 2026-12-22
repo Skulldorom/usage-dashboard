@@ -50,6 +50,7 @@ const OUTCOMES = {
   'legacy-unsupported': ['warning', 'This extension version cannot be set up from the dashboard. Update the extension, or use manual setup.'],
   'unsupported-browser': ['warning', 'This browser does not let the dashboard talk to extensions. Use manual setup.'],
   'other-tab': ['warning', 'Extension pairing is already running in another tab of this dashboard. Finish or close it, then try again.'],
+  'recovery-unavailable': ['error', 'This browser could not save pairing recovery information for this dashboard (site storage is blocked, full or unavailable), so the extension was not given a token (and none was created unless noted below). Allow site storage for this dashboard and try again, or use manual setup.'],
   'recovery-required': ['warning', 'A token from an earlier pairing attempt needs a decision first.'],
   // Token creation: definitive rejections created nothing.
   'mint-unauthorized': ['error', 'Your dashboard session ended before the extension token was created. Sign in again, then retry. No token was created.'],
@@ -68,12 +69,13 @@ const AMBIGUOUS_CAUSE = {
 const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1)
 
 const RECOVERY_RESULTS = {
-  'in-use': ['success', (name) => `The extension used ${name} after pairing ended, so it saved it. The token was kept.`],
   kept: ['success', (name) => `${capitalized(name)} was kept.`],
   revoked: ['success', (name) => `${capitalized(name)} was revoked.`],
   'already-gone': ['info', (name) => `${capitalized(name)} no longer exists, so there is nothing left to resolve.`],
   acknowledged: ['info', (name) => `The dashboard stopped tracking ${name}. Manage it under API tokens.`],
 }
+
+const NOT_DURABLE = 'This browser could not save the latest state of this token, so it is shown accurately only in this tab. Resolve it here before closing or reloading this tab; other tabs and later visits may show an earlier, more cautious state.'
 
 const RECOVERY_VIEWS = {
   'other-tab': 'Pairing is running in another tab of this dashboard. Try again when it has finished.',
@@ -93,6 +95,7 @@ function recoveryNotice(state, origin) {
   const name = quoted(recovery.tokenName)
   const view = RECOVERY_VIEWS[state.recoveryView]
   const notes = view ? [view] : []
+  if (state.recoveryDurable === false) notes.push(NOT_DURABLE)
   const protocolLabel = recovery.protocol === 2 ? 'Secure pairing' : 'Legacy pairing'
   const busy = state.recoveryBusy
 
@@ -109,8 +112,23 @@ function recoveryNotice(state, origin) {
     const cause = state.phase === 'done' && state.outcome === 'ambiguous' && AMBIGUOUS_CAUSE[state.code]
       ? `, but ${AMBIGUOUS_CAUSE[state.code]}`
       : ', but the pairing attempt did not confirm it'
-    const text = `The extension may have saved ${name}${cause}. The extension shows only the dashboard address, so it cannot tell you which token it holds, especially when this replaced a connection to ${origin}. To check, open the extension popup, choose Refresh, wait for fresh data, then choose Check again here. A token used after pairing ended is in use. Until you are sure it is unused, keep it.`
-    if (state.recoveryView === 'not-used-since') notes.unshift(`${name} has not been used since pairing ended. If it is still unused after the extension refreshes, the extension is not using it.`)
+    const text = `The extension may have saved ${name}${cause}. The extension shows only the dashboard address, so it cannot tell you which token it holds, especially when this replaced a connection to ${origin}. To check, open the extension popup, choose Refresh, wait for fresh data, then choose Check again here. Use after pairing ended strongly suggests the extension holds it. Until you are sure it is unused, keep it.`
+    if (state.recoveryView === 'baseline-recorded') notes.unshift(`The dashboard has now recorded when ${name} was last used. It could not do so when pairing ended, so earlier use does not count either way. Refresh the extension, then choose Check again.`)
+    if (state.recoveryView === 'not-used-since') {
+      const since = recovery.baselineLate ? 'the dashboard recorded its last use' : 'pairing ended'
+      notes.unshift(`${name} has not been used since ${since}. If it is still unused after the extension refreshes, the extension is probably not using it.`)
+    }
+    if (state.recoveryView === 'likely-in-use') {
+      notes.unshift(`${name} was used after pairing ended. This strongly suggests the extension saved it, although a delayed request from the pairing attempt could also cause it. Keep the token unless the extension shows it is not connected.`)
+      return {
+        severity: 'info', protocolLabel, text, notes, busy,
+        actions: [
+          { id: 'acknowledge', label: 'Keep token', variant: 'contained' },
+          { id: 'check', label: 'Check again', variant: 'outlined' },
+          { id: 'revoke', label: 'Revoke token', variant: 'outlined', color: 'warning' },
+        ],
+      }
+    }
     return {
       severity: 'warning', protocolLabel, text, notes, busy,
       actions: [

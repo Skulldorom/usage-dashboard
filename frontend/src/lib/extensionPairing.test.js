@@ -434,13 +434,103 @@ describe('recovery', () => {
     expect(storage.raw()).toBeUndefined()
   })
 
-  it('confirms the token is in use when it was used after pairing ended', async () => {
+  it('reports later use as likely in use, keeping the record and the token until the user decides', async () => {
     const { make, api } = await ambiguousAttempt()
     api.tokens[0].last_used_at = '2099-01-01T00:00:00'
     const tab = make()
     await tab.checkRecovery()
-    expect(tab.getState()).toMatchObject({ recovery: null, recoveryResult: 'in-use' })
+    expect(tab.getState()).toMatchObject({ recovery: { kind: 'sent' }, recoveryView: 'likely-in-use' })
+    await tab.acknowledgeRecovery()
+    expect(tab.getState()).toMatchObject({ recovery: null, recoveryResult: 'kept' })
     expect(api.revokeApiToken).not.toHaveBeenCalled()
+  })
+
+  it('does not claim "unused since pairing ended" from a baseline taken later', async () => {
+    const api = fakeApi()
+    const list = api.apiTokens
+    api.apiTokens = vi.fn(async () => { throw new Error('offline') })
+    const { pairing } = await ambiguousAttempt({ api })
+    expect(pairing.getState().recovery.baselineKnown).toBe(false)
+    api.apiTokens = list
+    api.tokens[0].last_used_at = '2026-12-22T10:05:00'
+    await pairing.checkRecovery()
+    expect(pairing.getState()).toMatchObject({ recovery: { kind: 'sent', baselineKnown: true, baselineLate: true }, recoveryView: 'baseline-recorded' })
+    await pairing.checkRecovery()
+    expect(pairing.getState()).toMatchObject({ recovery: { baselineLate: true }, recoveryView: 'not-used-since' })
+    api.tokens[0].last_used_at = '2026-12-22T10:06:00'
+    await pairing.checkRecovery()
+    expect(pairing.getState().recoveryView).toBe('likely-in-use')
+  })
+
+  it('reports another tab, not blocked storage, when its record wins the read-back race', async () => {
+    const storage = memoryStorage()
+    const setItem = storage.setItem
+    storage.setItem = (key, value) => {
+      setItem(key, value)
+      setItem(key, JSON.stringify({ version: 1, id: 'other', kind: 'minting', tokenName: NAME, tokenId: null, protocol: 2 }))
+    }
+    const { api, pairing, start } = setup({ port: scriptedPort([challenge]), storage, locks: null })
+    await start()
+    expect(api.createApiToken).not.toHaveBeenCalled()
+    expect(pairing.getState()).toMatchObject({ code: 'recovery-required', recovery: { id: 'other' } })
+  })
+
+  it('creates no token when the recovery record cannot be stored', async () => {
+    const storage = memoryStorage()
+    storage.setItem = () => { throw new Error('blocked') }
+    const port = scriptedPort([challenge])
+    const { api, pairing, start } = setup({ port, storage })
+    await start()
+    expect(api.createApiToken).not.toHaveBeenCalled()
+    expect(port.sent).toHaveLength(1)
+    expect(pairing.getState()).toMatchObject({ code: 'recovery-unavailable', recovery: null })
+  })
+
+  it('never sends a token whose sent record is not durable, and revokes it', async () => {
+    const storage = memoryStorage()
+    const setItem = storage.setItem
+    storage.setItem = (key, value) => {
+      if (JSON.parse(value).kind === 'sent') throw new Error('quota')
+      setItem(key, value)
+    }
+    const port = scriptedPort([challenge])
+    const { api, pairing, start } = setup({ port, storage })
+    await start()
+    expect(port.sent.map((message) => message.type)).not.toContain('usage-dashboard:configure')
+    expect(api.tokens).toEqual([])
+    expect(pairing.getState()).toMatchObject({ code: 'recovery-unavailable', tokenRevoked: true, recovery: null })
+  })
+
+  it('keeps the most cautious stored state and warns when a later write fails', async () => {
+    const storage = memoryStorage()
+    const setItem = storage.setItem
+    const api = fakeApi({ revokeApiToken: vi.fn(async () => { throw Object.assign(new Error('down'), { status: 503 }) }) })
+    // The record says "sent"; after a definitive rejection the "unused" update cannot be stored.
+    storage.setItem = (key, value) => {
+      if (JSON.parse(value).kind === 'unused' && storage.raw()?.includes('"sent"')) throw new Error('quota')
+      setItem(key, value)
+    }
+    const { pairing, start, make } = setup({ port: scriptedPort([challenge, rejection('pairing-cancelled')]), api, storage })
+    await start()
+    expect(pairing.getState()).toMatchObject({ recovery: { kind: 'unused', revokeFailed: true }, recoveryDurable: false })
+    // A reload or another tab still sees the token, in its more cautious "sent" state.
+    expect(make().getState().recovery).toMatchObject({ kind: 'sent', tokenId: 7 })
+  })
+
+  it('pairs on plain HTTP, where randomUUID is unavailable', async () => {
+    const real = globalThis.crypto
+    vi.stubGlobal('crypto', { getRandomValues: (bytes) => real.getRandomValues(bytes) })
+    try {
+      const { pairing, start, storage } = setup({ port: scriptedPort([challenge, committed]) })
+      const writes = []
+      const setItem = storage.setItem
+      storage.setItem = (key, value) => { writes.push(JSON.parse(value).id); setItem(key, value) }
+      await start()
+      expect(pairing.getState()).toMatchObject({ outcome: 'connected', recovery: null })
+      expect(writes[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('handles same-origin replacement with a lost acknowledgement: verification use is not evidence', async () => {
