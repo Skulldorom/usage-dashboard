@@ -1,3 +1,4 @@
+import { quotaCapacity } from './quotaCapacity.js'
 import { compactNumber, formatMoney, providerNameWithLabel } from './analyticsFormat.js'
 
 export const WORKLOAD_METRICS = [
@@ -115,11 +116,12 @@ export function selectedUsageSummary(base, selectedProvider, hermes, economics) 
 }
 
 export function quotaStatus(window) {
-  if (window?.used_pct === null || window?.used_pct === undefined) return 'unavailable'
+  const capacity = quotaCapacity(window?.used_pct, window?.remaining_pct)
+  if (!capacity) return 'unavailable'
   if (window.is_stale) return 'stale'
   if (window.is_uncertain) return 'uncertain'
-  if (window.used_pct >= 100) return 'exhausted'
-  if (window.used_pct >= 70) return 'warning'
+  if (capacity.used >= 100) return 'exhausted'
+  if (capacity.used >= 70) return 'warning'
   return 'healthy'
 }
 
@@ -132,14 +134,16 @@ export function quotaConflictNote(window) {
 export function quotaTooltipLabel(window) {
   const status = quotaStatus(window)
   const label = String(window?.label || 'Quota').replace(/^./, (letter) => letter.toUpperCase())
-  if (window?.used_pct === null || window?.used_pct === undefined) return `${label} · Quota unavailable · ${status}`
-  const remaining = window.remaining_pct ?? Math.max(0, 100 - Number(window.used_pct))
+  const capacity = quotaCapacity(window?.used_pct, window?.remaining_pct)
+  if (!capacity) return `${label} · Quota unavailable · ${status}`
+  const { used, remaining, overage } = capacity
+  const excess = overage > 0 ? ` · ${Math.round(overage)}% over limit` : ''
   const reset = window.reset_at
     ? ` · Resets ${new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(window.reset_at))}`
     : ''
   const conflict = quotaConflictNote(window)
   const source = window.source ? ` · ${window.source.replaceAll('_', ' ')}` : ''
-  return `${label} · ${Math.round(window.used_pct)}% used · ${Math.round(remaining)}% remaining · ${status}${reset}${source}${conflict ? ` · ${conflict}` : ''}`
+  return `${label} · ${Math.round(used)}% used · ${Math.round(remaining)}% remaining${excess} · ${status}${reset}${source}${conflict ? ` · ${conflict}` : ''}`
 }
 
 export function billingLabel(row) {

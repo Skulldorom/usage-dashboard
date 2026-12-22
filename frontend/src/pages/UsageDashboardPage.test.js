@@ -33,3 +33,15 @@ it('fills quota bars by the share left', () => {
   expect(bar({ used_pct: 0 })).toBe('100')
   expect(bar({ used_pct: null })).toBeNull()
 })
+
+it('renders remaining-only readings and preserves overage in visible and accessible text', () => {
+  const renderWindow = (window) => renderToString(React.createElement(QuotaWindow, { window: { label: 'weekly', ...window } }))
+  const remainingOnly = renderWindow({ remaining_pct: 47 })
+  expect(remainingOnly).toContain('aria-valuenow="47"')
+  expect(remainingOnly).toContain('aria-valuetext="47% remaining"')
+  expect(remainingOnly).toContain('53% used / 47% remaining')
+  const overage = renderWindow({ used_pct: 104, remaining_pct: 0 })
+  expect(overage).toContain('104% used / 0% remaining / 4% over limit')
+  expect(overage).toContain('aria-valuenow="0"')
+  expect(overage).toContain('aria-valuetext="0% remaining"')
+})

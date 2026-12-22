@@ -1,3 +1,4 @@
+import { quotaCapacity } from './quotaCapacity.js'
 // Pure helpers for the Claude Code collector onboarding dialog and cards.
 import { appVersion } from './appVersion.js'
 import { formatDateTime, formatRelativeReset, formatResetTime, t3WindowStatus } from './usageFormat.js'
@@ -113,7 +114,9 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
     const resetAt = byLabel.get(`${prefix}_reset_at`) || view.resets_at || null
     // The page can stay open past a reset, so re-check against the clock here.
     const expired = view.status === 'expired' || (resetAt !== null && new Date(resetAt).getTime() <= now)
-    const open = !expired && typeof used === 'number'
+    const capacity = quotaCapacity(used, byLabel.get(`${prefix}_remaining_percent`))
+    const open = !expired && capacity !== null
+    const overage = capacity?.overage > 0 ? ` / ${trimPercent(capacity.overage)} over limit` : ''
     const aged = view.status === 'recently_changed' && view.fresh_until && Date.parse(view.fresh_until) <= now
     // T3 Code readings age from when they were measured, the collector's from
     // when they last changed.
@@ -124,8 +127,9 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
       title,
       status,
       observedAt: (t3 ? view.observed_at : view.last_changed_at) || null,
-      remaining: open ? 100 - used : null,
-      remainingLabel: open ? `${trimPercent(used)} used / ${trimPercent(100 - used)} remaining` : 'Unavailable',
+      remaining: open ? capacity.remaining : null,
+      bar: open ? capacity.bar : null,
+      remainingLabel: open ? `${trimPercent(capacity.used)} used / ${trimPercent(capacity.remaining)} remaining${overage}` : 'Unavailable',
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,
       relativeLabel: open ? formatRelativeReset(resetAt, now) : null,
       note: notes[status] || null,

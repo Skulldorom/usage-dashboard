@@ -1,3 +1,4 @@
+import { quotaCapacity } from '../lib/quotaCapacity.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import {
@@ -60,9 +61,11 @@ export function Overview({ hermes, economics, overview, selectedProvider }) {
 
 export function QuotaWindow({ window }) {
   const status = quotaStatus(window)
-  const used = window.used_pct
-  // The bar shows the share left, so a full bar means plenty remaining.
-  const remaining = used === null || used === undefined ? null : Math.min(100, Math.max(0, window.remaining_pct ?? 100 - Number(used)))
+  const capacity = quotaCapacity(window.used_pct, window.remaining_pct)
+  const overage = capacity?.overage > 0 ? ` / ${Math.round(capacity.overage)}% over limit` : ''
+  const label = capacity
+    ? `${Math.round(capacity.used)}% used${capacity.overage > 0 || window.used_pct == null ? ` / ${Math.round(capacity.remaining)}% remaining` : ''}${overage}`
+    : 'Unavailable'
   const tooltip = quotaTooltipLabel(window)
   const conflict = quotaConflictNote(window)
   return (
@@ -70,11 +73,11 @@ export function QuotaWindow({ window }) {
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <Typography variant="body2" sx={{ textTransform: 'capitalize', fontWeight: 600 }}>{window.label}</Typography>
         <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-          <Typography variant="body2">{used === null || used === undefined ? 'Unavailable' : `${Math.round(used)}% used`}</Typography>
+          <Typography variant="body2">{label}</Typography>
           <Chip size="small" color={STATUS_COLORS[status]} label={status} />
         </Stack>
       </Stack>
-      {used !== null && used !== undefined && <Tooltip arrow enterDelay={100} title={tooltip}><LinearProgress tabIndex={0} aria-label={tooltip} variant="determinate" value={remaining} color={STATUS_COLORS[status] === 'default' ? 'primary' : STATUS_COLORS[status]} sx={{ mt: 0.75, height: 7, borderRadius: 4 }} /></Tooltip>}
+      {capacity && <Tooltip arrow enterDelay={100} title={tooltip}><LinearProgress tabIndex={0} aria-label={tooltip} variant="determinate" value={capacity.bar} aria-valuetext={`${Math.round(capacity.remaining)}% remaining`} color={STATUS_COLORS[status] === 'default' ? 'primary' : STATUS_COLORS[status]} sx={{ mt: 0.75, height: 7, borderRadius: 4 }} /></Tooltip>}
       {window.reset_at && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>Resets {dateTime(window.reset_at)}</Typography>}
       {conflict && <Typography variant="caption" color="warning.main" sx={{ display: 'block', mt: 0.5 }}>{conflict}</Typography>}
     </Box>

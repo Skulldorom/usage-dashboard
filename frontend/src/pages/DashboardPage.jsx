@@ -40,7 +40,7 @@ import {
   selectHistoryMetric,
 } from "../lib/usageFormat.js";
 
-function GraphProgress({ value, title, className = "", sx = {} }) {
+function GraphProgress({ value, title, valueText, className = "", sx = {} }) {
   return (
     <LinearProgress
       className={`hoverable-graph ${className}`.trim()}
@@ -48,6 +48,7 @@ function GraphProgress({ value, title, className = "", sx = {} }) {
       value={value}
       title={title}
       aria-label={title}
+      aria-valuetext={valueText}
       sx={sx}
     />
   );
@@ -465,6 +466,7 @@ function QuotaSection({ section, displayName }) {
       {typeof section.bar === "number" && (
         <GraphProgress
           value={section.bar}
+          valueText={`${Math.round(section.bar)}% remaining`}
           title={`${displayName} · ${section.title}: ${section.remainingLabel}`}
           sx={{ mt: 1 }}
         />

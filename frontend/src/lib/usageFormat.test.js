@@ -598,15 +598,15 @@ describe('opencodeGoLimitSections', () => {
     expect(sections[1].resetLabel).toContain('2026')
   })
 
-  it('clamps displayed used and remaining percentages', () => {
+  it('preserves overage and clamps the remaining bar', () => {
     const sections = opencodeGoLimitSections([
-      { label: 'five_hour_used_percent', value: 133, unit: '%' },
+      { label: 'five_hour_used_percent', value: 104, unit: '%' },
       { label: 'five_hour_remaining_percent', value: -12, unit: '%' },
     ])
 
-    expect(sections[0].percent).toBe(100)
+    expect(sections[0].percent).toBe(104)
     expect(sections[0].remaining).toBe(0)
-    expect(sections[0].usageLabel).toBe('100% used / 0% remaining')
+    expect(sections[0].usageLabel).toBe('104% used / 0% remaining / 4% over limit')
   })
 
   it('filters dedicated window metrics out of generic rows', () => {
