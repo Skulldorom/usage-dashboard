@@ -93,7 +93,12 @@ Provider configurations report `source`: `direct` or `t3_code`. For `t3_code`,
 is one of `healthy`, `partly stale`, `stale`, `expired`, `offline`, `paused`,
 `waiting`, `unavailable`, `import failed`, `account changed`, `account unconfirmed`, or `disconnected`, and `raw.t3_code` holds
 `observed_at` (from T3 Code), `imported_at`, `needs_action` (waiting does not fix the
-problem), and each window's own `status` and `fresh_until`. A
+problem), and each window's own `status` and `fresh_until`. For Codex and Claude it may hold
+`reset_credits`: `available` (a whole number, 0 included), `status` (`current` or
+`stale`), `observed_at`, `fresh_until`, and `expires_at` (or `null`). It is absent
+when T3 Code reported no count or the account is not attributed. The count also
+appears as the metric `reset_credits_available` (unit `credits`); as for window
+metrics, `status` says whether it is current. It is never part of history. A
 window that has reset has no metrics. Only current T3 Code windows contribute to
 `alerts` and `alert_state`. Crossed thresholds on retained, outdated values are
 listed in `historical_alerts`. Polling such a provider returns the same

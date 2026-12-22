@@ -43,6 +43,28 @@ def test_codex_parser_reports_session_weekly_review_and_reset_credits_left():
     assert any(m.label == "reset_credits_available" and m.value == 2 for m in usage.metrics)
 
 
+@pytest.mark.parametrize(
+    ("credits", "expected"),
+    [
+        ({"available_count": 0}, 0),
+        ({"available_count": True}, None),
+        ({"available_count": -1}, None),
+        ({"available_count": 1.5}, None),
+        ({"available_count": "2"}, None),
+        ({}, None),
+        (None, None),
+    ],
+)
+def test_codex_reset_credits_are_a_confirmed_whole_count_or_absent(credits, expected):
+    limit = {"primary_window": {"used_percent": 10, "reset_at": "2026-08-14T12:30:00Z"}}
+    if credits is not None:
+        limit["rate_limit_reset_credits"] = credits
+    usage = CodexAdapter.parse_usage({"plan_type": "Pro", "rate_limits_by_limit_id": {"codex": limit}})
+    values = [m.value for m in usage.metrics if m.label == "reset_credits_available"]
+    assert values == ([] if expected is None else [expected])
+    assert any(m.label == "session_remaining_percent" and m.value == 90 for m in usage.metrics)
+
+
 def test_codex_parser_reports_weekly_left_without_session_usage():
     usage = CodexAdapter.parse_usage(
         {

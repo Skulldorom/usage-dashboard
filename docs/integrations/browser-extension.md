@@ -181,6 +181,21 @@ update pace. Provider accents come from `frontend/src/lib/providerTheme.js`,
 keyed by canonical provider, never by source, with light and dark values. The
 two display preferences (provider colours, pacing) are independent.
 
+### Reset credits
+
+Not part of the pacing contract version 1, and not yet shown by the extension.
+For parity, read the count from `/usage`:
+
+- T3 Code source (`raw.t3_code.reset_credits`): show `available` when present.
+  `status: "stale"` means last known. Treat it as last known also once
+  `fresh_until` or a non-null `expires_at` has passed.
+- Direct Codex: the metric `reset_credits_available`, current only while the
+  snapshot is healthy and fresh.
+- Absent means unknown: show nothing, never 0. The collector never reports it.
+
+The dashboard shows one non-interactive badge, a circular reset arrow and the
+count, labelled `Reset credits available: N` (plus `(last known)` when stale).
+
 ## Overriding extension IDs (dev/testing)
 
 The frontend resolves browser extension IDs at runtime through

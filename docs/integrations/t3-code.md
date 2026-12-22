@@ -238,6 +238,50 @@ deletes its stored copy. The connection card warns before expiry.
   unset t3_token
   ```
 
+### Reset credits
+
+For Codex and Claude, T3 Code may also report how many rate-limit reset credits
+the account holds. The dashboard copies that count from the same passive
+snapshot and shows it as a small reset-arrow badge with the number beside the
+provider's **Usage** link. The badge only informs: the dashboard cannot redeem
+a credit and asks T3 Code for nothing.
+
+Evidence, identical at both supported releases
+([0.1.16](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/packages/contracts/src/providerUsageLimits.ts),
+[0.1.17](https://github.com/pingdotgg/t3code/blob/7d83e0cad934e53da313b1e4e410695d9706669d/packages/contracts/src/providerUsageLimits.ts)):
+
+- The count is `providers[].usageLimits.resetCredits.availableCount`, a
+  non-negative integer, with an optional `nextExpiresAt`. The field itself is
+  optional. Grant IDs and option labels are not imported.
+- Codex: T3 Code takes it from the reset-credit summary of its own Codex rate-limit
+  read (`codexUsageLimits.ts`). No summary means no field.
+- Claude: T3 Code requests it from Anthropic itself, during its own provider and
+  usage checks, only when it may read the account's usage with a saved login
+  (`claudeResetCredits.ts`). An account that is not eligible, or a failed
+  request, gives no field. An eligible account without a grant reports 0.
+
+How the dashboard treats it:
+
+| Reading | Shown |
+| --- | --- |
+| A count, including 0 | The badge. 0 is muted; a positive count uses the accent colour. |
+| No `resetCredits`, or a value that is not a whole number from 0 to 1000 | Nothing. Missing is never shown as 0, and a bad count never affects the windows. |
+| A newer reading without `resetCredits` | Nothing. The earlier count is dropped, not retained. |
+| Older than the stale limit, past `nextExpiresAt`, or the connection is not current | The last count, labelled **last known** and dimmed |
+| Account changed, account unconfirmed, or disconnected | Nothing |
+
+The count is a balance at one moment. It is not usage, is never added to a
+total, is not stored in history, and belongs to the account, not to a window.
+A threshold on `reset_credits_available` alerts only while the count is current;
+a last known count is listed with historical alerts. Switching the provider to
+another source or environment discards it.
+
+::: info
+T3 Code carries the last count forward when a later update changes only a window,
+while `checkedAt` moves on. The time shown is therefore the newest moment the
+count can be from; it may be older.
+:::
+
 ## Synchronization
 
 The dashboard keeps one connection open, over which T3 Code announces changes. The

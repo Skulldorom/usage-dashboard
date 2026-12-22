@@ -1,0 +1,15 @@
+{
+  "about": "Sanitized usageLimits.resetCredits values in the shape T3 Code 0.1.16 (64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff) and 0.1.17 (7d83e0cad934e53da313b1e4e410695d9706669d) send on each providers[] entry of subscribeServerConfig. Schema: ServerProviderResetCredits in packages/contracts/src/providerUsageLimits.ts. Claude: claudeResetCreditsToContract in apps/server/src/provider/claudeResetCredits.ts. Codex: codexResetCreditsToContract in apps/server/src/provider/codexUsageLimits.ts. Identifiers and descriptions are placeholders.",
+  "claudeAgent": {
+    "availableCount": 3,
+    "nextExpiresAt": "2099-01-08T00:00:00.000Z",
+    "nextCreditId": "grant_sanitized_a",
+    "options": [
+      { "creditId": "grant_sanitized_a", "label": "Weekly reset", "description": "Refills your weekly limit.", "availableCount": 2, "expiresAt": "2099-01-08T00:00:00.000Z" },
+      { "creditId": "grant_sanitized_b", "label": "5-hour reset", "description": "Refills your 5-hour limit.", "availableCount": 1 }
+    ]
+  },
+  "claudeAgentEligibleWithoutGrant": { "availableCount": 0 },
+  "codex": { "availableCount": 2, "nextExpiresAt": "2099-02-01T00:00:00.000Z" },
+  "codexNoneLeft": { "availableCount": 0 }
+}

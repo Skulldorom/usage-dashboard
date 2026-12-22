@@ -298,3 +298,48 @@ it("renders every card when one quota window carries a malformed conflict or an 
   expect(codex.textContent).toContain("55% remaining");
   expect(container.textContent).not.toMatch(/NaN|Invalid Date|undefined/);
 });
+
+it("shows reset credits as one compact indicator, never as a usage row", async () => {
+  const credits = (available, extra = {}) => ({
+    available, status: "current", observed_at: ago(60_000), fresh_until: ago(-14 * 60_000), expires_at: null, ...extra,
+  });
+  const window = { status: "current", last_used_percent: 30, resets_at: ago(-2 * HOUR), observed_at: ago(60_000), last_changed_at: ago(60_000), fresh_until: ago(-14 * 60_000), window_seconds: null };
+  const imported = (id, providerId, value, extra) => provider(id, providerId, {
+    source: "t3_code",
+    metrics: [
+      { label: providerId === "codex" ? "session_remaining_percent" : "five_hour_remaining_percent", value: 70, unit: "%" },
+      ...(providerId === "codex" ? [] : [{ label: "five_hour_used_percent", value: 30, unit: "%" }]),
+      { label: "reset_credits_available", value, unit: "credits" },
+    ],
+    raw: { t3_code: { state: "current", observed_at: ago(60_000), windows: { [providerId === "codex" ? "session" : "five_hour"]: window }, reset_credits: credits(value, extra) } },
+  });
+  vi.spyOn(api, "usage").mockResolvedValue([
+    provider(1, "codex", { metrics: [{ label: "session_remaining_percent", value: 60, unit: "%" }, { label: "reset_credits_available", value: 2 }] }),
+    provider(2, "codex", { metrics: [{ label: "session_remaining_percent", value: 60, unit: "%" }, { label: "reset_credits_available", value: 0 }] }),
+    imported(3, "claude_code", 3),
+    imported(4, "codex", 1, { status: "stale" }),
+    provider(5, "codex", { metrics: [{ label: "session_remaining_percent", value: 60, unit: "%" }] }),
+    provider(6, "custom_http", { metrics: [{ label: "reset_credits_available", value: 7 }] }),
+  ]);
+  await render();
+
+  const indicator = (card) => card.querySelector(".reset-credits");
+  const [positive, zero, claude, stale, missing, custom] = cards();
+  expect(indicator(positive).getAttribute("aria-label")).toBe("Reset credits available: 2");
+  expect(indicator(positive).className).toContain("reset-credits-available");
+  expect(indicator(zero).getAttribute("aria-label")).toBe("Reset credits available: 0");
+  expect(indicator(zero).className).toContain("reset-credits-none");
+  expect(indicator(claude).getAttribute("aria-label")).toBe("Reset credits available: 3");
+  expect(indicator(stale).getAttribute("aria-label")).toBe("Reset credits available: 1 (last known)");
+  expect(indicator(stale).className).toContain("reset-credits-stale");
+  expect(indicator(missing)).toBeNull();
+  // Information, not an action, and not repeated as a metric row.
+  for (const card of [positive, zero, claude, stale]) {
+    expect(indicator(card).closest("button, a")).toBeNull();
+    expect(indicator(card).getAttribute("tabindex")).toBeNull();
+    expect([...card.querySelectorAll(".metric-label")].map((label) => label.textContent)).not.toContain("reset credits available");
+  }
+  // A custom endpoint's own metric of that name is still its reading.
+  expect(indicator(custom)).toBeNull();
+  expect(custom.textContent).toContain("reset credits available");
+});

@@ -337,7 +337,14 @@ export function overallUsageGroups(items, now = Date.now()) {
         if (typeof metric.value !== 'number' || inResetWindow(metric.label, resetPrefixes)) return
 
         const windowName = metric.label.replace(/_(remaining|used)_percent$/, '')
-        const window = item.config.source === 't3_code' ? snapshot.raw?.t3_code?.windows?.[windowName] : null
+        const t3 = item.config.source === 't3_code' ? snapshot.raw?.t3_code : null
+        // Imported reset credits age like a window that has no reset; a passed grant expiry is last known.
+        const credits = metric.label === 'reset_credits_available' && t3 ? t3.reset_credits : undefined
+        const expiresAt = parseTimestamp(credits?.expires_at)
+        const window = credits !== undefined
+          ? credits && { status: expiresAt !== null && expiresAt <= now ? 'stale' : credits.status, fresh_until: credits.fresh_until }
+          : t3?.windows?.[windowName]
+        if (metric.label === 'reset_credits_available' && t3 && !window) return
         const windowStatus = window ? t3WindowStatus(window, now) : null
         if (windowStatus === 'expired') return
         const metricLabel = formatMetricLabel(metric.label, provider)

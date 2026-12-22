@@ -19,12 +19,13 @@ import { api } from "../api.js";
 import { HermesDataSourcesCards } from "../components/HermesPanels.jsx";
 import ProviderHealthDot from "../components/ProviderHealthDot.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
+import ResetCreditsIndicator from "../components/ResetCreditsIndicator.jsx";
 import QuotaBar, { QuotaPaceDetails } from "../components/QuotaBar.jsx";
 import { providerNameWithLabel } from "../lib/analyticsFormat.js";
 import { DEFAULT_DISPLAY_OPTIONS as DEFAULT_DISPLAY, useDisplayOptions } from "../lib/displayPreferences.js";
 import { providerAccent } from "../lib/providerTheme.js";
 import { subscriptionCommitment } from "../lib/claudeCodeCollector.js";
-import { currentAlerts, nextExpiry, providerHealth, quotaDisplay } from "../lib/providerHealth.js";
+import { currentAlerts, isResetCreditMetric, nextExpiry, providerHealth, quotaDisplay, resetCredits } from "../lib/providerHealth.js";
 import { isT3Source } from "../lib/t3Code.js";
 import { USAGE_READ_TIMEOUT_MS, USAGE_REFRESH_MS, useNow, useVisibleInterval } from "../lib/useClock.js";
 import {
@@ -525,7 +526,10 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
     config.provider === "firecrawl" ? firecrawlSummary(metrics) : null;
   const isT3 = isT3Source(config);
   const commitment = config.provider === "claude_code" ? subscriptionCommitment(config) : null;
-  const { sections, metrics: listMetrics, resetPrefixes } = quotaDisplay(item, now);
+  const { sections, metrics: quotaMetrics, resetPrefixes } = quotaDisplay(item, now);
+  // Reset credits are shown in the header, never as a usage row.
+  const credits = resetCredits(item, now);
+  const listMetrics = quotaMetrics.filter(({ label }) => !isResetCreditMetric(config.provider, label));
   // Keyed by the provider, not the source: the same account looks the same
   // whether it arrives directly, from the collector or from T3 Code.
   const accent = providerAccent(config.provider, displayOptions.mode, { enabled: displayOptions.providerColors });
@@ -569,6 +573,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
             </Box>
           </Stack>
           <div className="provider-actions">
+            <ResetCreditsIndicator credits={credits} />
             {providerUsageUrl && (
               <a
                 className="provider-usage-link"

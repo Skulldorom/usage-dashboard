@@ -701,6 +701,30 @@ input {
     border-color 0.18s ease,
     background 0.18s ease;
 }
+.reset-credits {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 26px;
+  color: #81798c;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: default;
+}
+.reset-credits-icon {
+  font-size: 1.05rem !important;
+}
+.reset-credits-available {
+  color: var(--brand-soft);
+}
+.reset-credits-available .reset-credits-icon {
+  color: var(--brand-accent);
+}
+.reset-credits-stale {
+  opacity: 0.7;
+}
 .provider-usage-link:hover {
   color: #fff;
   border-color: color-mix(in srgb, var(--brand-accent) 65%, transparent);
@@ -2113,6 +2137,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   border-color: color-mix(in srgb, var(--brand-accent) 30%, transparent);
   background: color-mix(in srgb, var(--brand-accent) 5%, transparent);
 }
+:root[data-theme="light"] .reset-credits { color: #6b6578; }
+:root[data-theme="light"] .reset-credits-available { color: var(--brand-hover); }
 :root[data-theme="light"] .provider-usage-link:hover { color: var(--brand-hover); border-color: color-mix(in srgb, var(--brand-accent) 60%, transparent); background: color-mix(in srgb, var(--brand-accent) 10%, transparent); }
 :root[data-theme="light"] .sparkline-tooltip,
 :root[data-theme="light"] .usage-chart-tooltip {

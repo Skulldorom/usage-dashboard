@@ -371,13 +371,58 @@ function readingState(item, now) {
   }
 }
 
+export const RESET_CREDITS_METRIC = 'reset_credits_available'
+// Sources that report banked manual resets: direct Codex, and Codex or Claude
+// Code through T3 Code. The Claude Code collector never sees them.
+const RESET_CREDIT_PROVIDERS = new Set(['codex', 'claude_code'])
+const isCount = (value) => Number.isInteger(value) && value >= 0
+
+// Whether a metric is the reset-credit count that cards show in their header.
+export const isResetCreditMetric = (provider, label) => label === RESET_CREDITS_METRIC && RESET_CREDIT_PROVIDERS.has(provider)
+
+/**
+ * The reset credits to show on a card: `{ count, current }`, or null when the
+ * source does not report them, did not in its newest reading, or sent a count
+ * that is not a whole number of at least 0. `current` is false for a count that
+ * is only the last known one: the reading is out of date, failed, or (for T3
+ * Code) aged, expired or no longer tied to a live binding. Never a usage value.
+ */
+export function resetCredits(item, now = Date.now()) {
+  const config = item?.config
+  if (!RESET_CREDIT_PROVIDERS.has(config?.provider) || isCollector(config)) return null
+  const snapshot = displaySnapshot(item)
+  if (isT3Source(config)) {
+    const view = snapshot?.raw?.t3_code
+    const credits = view?.reset_credits
+    if (!credits || !isCount(credits.available)) return null
+    // Once the soonest credit expires, the count no longer says what is left.
+    const unexpired = (credits.expires_at ?? null) === null || ahead(credits.expires_at, now)
+    const current = config.is_enabled !== false && credits.status === 'current' && T3_LIVE_STATES.has(view.state)
+      && ahead(credits.fresh_until, now) && unexpired
+    return { count: credits.available, current }
+  }
+  const metric = (snapshot?.metrics || []).find((entry) => entry?.label === RESET_CREDITS_METRIC)
+  if (!metric || !isCount(metric.value)) return null
+  const { failing, outdated } = readingState(item, now)
+  const current = config.is_enabled !== false && !failing && !outdated
+    && item.health?.status === 'healthy' && ahead(item.health.fresh_until, now)
+  return { count: metric.value, current }
+}
+
+export function resetCreditsLabel(credits) {
+  return credits ? `Reset credits available: ${credits.count}${credits.current ? '' : ' (last known)'}` : null
+}
+
 // The next moment a window, reading or connection on these cards expires.
 export function nextExpiry(items, now) {
   const times = (items || []).flatMap((item) => {
     const { metrics = [], raw } = displaySnapshot(item) || {}
     const windows = Object.values({ ...raw?.t3_code?.windows, ...raw?.collector?.windows })
+    const credits = raw?.t3_code?.reset_credits
     return [
       item.health?.fresh_until,
+      credits?.fresh_until,
+      credits?.expires_at,
       ...(metrics || []).filter(({ label }) => isWindowEnd(label)).map(({ value }) => value),
       ...windows.flatMap((window) => [window?.resets_at, window?.fresh_until]),
     ].map(parseTimestamp)
@@ -395,6 +440,8 @@ export function currentAlerts(item, now = Date.now()) {
   const status = new Map(sections.map((section) => [section.key, section.status]))
   const isOutdated = ({ metric }) => {
     if (inResetWindow(metric, resetPrefixes)) return true
+    // Imported credits belong to the account, not a window: current only while the count is.
+    if (isT3Source(item.config) && metric === RESET_CREDITS_METRIC) return !resetCredits(item, now)?.current
     const windowStatus = status.get(/^(.+)_(remaining|used)_percent$/.exec(metric)?.[1])
     return isT3Source(item.config) ? windowStatus !== 'current' : windowStatus === 'expired'
   }
