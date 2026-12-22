@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CONFIRM_GRACE_MS, awaitsTokenDecision, createExtensionPairing } from './extensionPairing.js'
+import { CONFIRM_GRACE_MS, createExtensionPairing, hasUnresolvedToken } from './extensionPairing.js'
+import { RECOVERY_KEY, createRecoveryStore } from './extensionPairingRecovery.js'
 
 const CHALLENGE = '123e4567-e89b-42d3-a456-426614174000'
+const NAME = 'Chrome / Brave extension · pairing ABC123'
 const target = { key: 'chrome', id: 'chrome-id', transport: 'chromium' }
 
-/** A scripted pairing port: `replies` answer posts in order; a function reply runs lazily. */
+/** A scripted pairing port: `replies` answer posts in order. */
 function scriptedPort(replies) {
   const sent = []
   let waiter = null
@@ -18,7 +20,7 @@ function scriptedPort(replies) {
       sent.push(message)
       const reply = replies.shift()
       if (reply === undefined || reply === 'silent') return true
-      queueMicrotask(() => port.push(typeof reply === 'function' ? reply(message) : reply))
+      queueMicrotask(() => port.push(reply))
       return true
     },
     push(result) {
@@ -55,15 +57,69 @@ function scriptedPort(replies) {
   return port
 }
 
+function memoryStorage() {
+  const data = new Map()
+  return {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => data.set(key, String(value)),
+    removeItem: (key) => data.delete(key),
+    raw: () => data.get(RECOVERY_KEY),
+  }
+}
+
+/** Web Locks semantics for `ifAvailable`, shared between "tabs". */
+function lockManager() {
+  const held = new Set()
+  const waiting = []
+  return {
+    async request(name, options, callback) {
+      if (options?.mode === 'shared') {
+        // Only used to wait for release; granted once no tab holds the lock.
+        while (held.has(name)) await new Promise((resolve) => waiting.push(resolve))
+        return callback({ name, mode: 'shared' })
+      }
+      if (held.has(name)) return callback(null)
+      held.add(name)
+      try {
+        return await callback({ name })
+      } finally {
+        held.delete(name)
+        waiting.splice(0).forEach((resolve) => resolve())
+      }
+    },
+    async query() {
+      return { held: [...held].map((name) => ({ name, mode: 'exclusive' })) }
+    },
+  }
+}
+
+/** A fake token API backed by a list, like the real one (revocation deletes). */
+function fakeApi(overrides = {}) {
+  const tokens = []
+  let nextId = 7
+  const api = {
+    tokens,
+    createApiToken: vi.fn(async (payload) => {
+      const row = { id: nextId++, name: payload.name, scopes: payload.scopes, last_used_at: null }
+      tokens.push(row)
+      return { ...row, token: 'udt_new_secret', token_prefix: 'udt_new' }
+    }),
+    revokeApiToken: vi.fn(async (id) => {
+      const index = tokens.findIndex((row) => row.id === id)
+      if (index < 0) throw Object.assign(new Error('API token not found'), { status: 404 })
+      tokens.splice(index, 1)
+    }),
+    apiTokens: vi.fn(async () => tokens.map((row) => ({ ...row }))),
+    ...overrides,
+  }
+  return api
+}
+
 const challenge = { response: { ok: true, protocolVersion: 2, challenge: CHALLENGE, expiresInMs: 120000 } }
 const rejection = (code) => ({ response: { ok: false, protocolVersion: 2, code } })
+const committed = { response: { ok: true, protocolVersion: 2, configured: true } }
 
-function setup({ detect = { status: 'available', protocol: 2, target }, port, legacy = {}, api: apiOverrides = {} } = {}) {
-  const api = {
-    createApiToken: vi.fn(async () => ({ id: 7, name: 'Chrome / Brave extension', token: 'udt_new_secret', token_prefix: 'udt_new' })),
-    revokeApiToken: vi.fn(async () => null),
-    ...apiOverrides,
-  }
+function setup({ detect = { status: 'available', protocol: 2, target }, port, legacy = {}, api = fakeApi(), storage = memoryStorage(), locks = lockManager(), settleMs = 0 } = {}) {
   const bridge = {
     detect: vi.fn(async () => detect),
     openPairingPort: vi.fn(() => port),
@@ -71,10 +127,13 @@ function setup({ detect = { status: 'available', protocol: 2, target }, port, le
     legacyConfigure: vi.fn(async () => legacy.configure ?? { status: 'connected' }),
   }
   const log = vi.fn()
-  const pairing = createExtensionPairing({ bridge, api, locks: null, log })
+  const make = () => createExtensionPairing({
+    bridge, api, locks, log, settleMs, store: createRecoveryStore(storage), tokenName: () => NAME,
+  })
+  const pairing = make()
   const onTokensChanged = vi.fn()
-  const start = (options = {}) => pairing.start({ tokenPayload: { name: 'Chrome / Brave extension' }, onTokensChanged, ...options })
-  return { api, bridge, pairing, start, log, onTokensChanged }
+  const start = (options = {}) => pairing.start({ tokenPayload: { name: 'Chrome / Brave extension', scopes: ['usage:read', 'poll:write'] }, onTokensChanged, ...options })
+  return { api, bridge, pairing, start, log, onTokensChanged, storage, locks, make }
 }
 
 beforeEach(() => {
@@ -88,20 +147,33 @@ afterEach(() => {
 })
 
 describe('secure pairing', () => {
-  it('mints after the challenge, sends configure once and keeps the token on commit', async () => {
-    const port = scriptedPort([challenge, { response: { ok: true, protocolVersion: 2, configured: true } }])
-    const { api, pairing, start, onTokensChanged } = setup({ port })
+  it('mints a uniquely named token after the challenge, sends once and clears recovery on commit', async () => {
+    const port = scriptedPort([challenge, committed])
+    const { api, pairing, start, storage } = setup({ port })
     await start()
     expect(port.sent).toEqual([
       { type: 'usage-dashboard:authorize-origin', protocolVersion: 2 },
       { type: 'usage-dashboard:configure', protocolVersion: 2, challenge: CHALLENGE, token: 'udt_new_secret' },
     ])
-    expect(port.sent[1]).not.toHaveProperty('replaceExisting')
-    expect(api.createApiToken).toHaveBeenCalledTimes(1)
+    expect(api.createApiToken).toHaveBeenCalledWith({ name: NAME, scopes: ['usage:read', 'poll:write'] })
     expect(api.revokeApiToken).not.toHaveBeenCalled()
-    expect(onTokensChanged).toHaveBeenCalled()
-    expect(pairing.getState()).toMatchObject({ phase: 'done', protocol: 2, outcome: 'connected', token: { id: 7 } })
-    expect(port.close).toHaveBeenCalled()
+    expect(pairing.getState()).toMatchObject({ phase: 'done', protocol: 2, outcome: 'connected', recovery: null })
+    expect(storage.raw()).toBeUndefined()
+  })
+
+  it('records recovery before minting and before sending, without secrets', async () => {
+    const snapshots = []
+    const storage = memoryStorage()
+    const setItem = storage.setItem
+    storage.setItem = (key, value) => {
+      snapshots.push(JSON.parse(value).kind)
+      setItem(key, value)
+    }
+    const port = scriptedPort([challenge, { disconnected: true }])
+    const { start } = setup({ port, storage })
+    await start()
+    expect(snapshots.slice(0, 3)).toEqual(['minting', 'unused', 'sent'])
+    expect(storage.raw()).not.toMatch(/udt_|123e4567|token_prefix/)
   })
 
   it.each(['pairing-not-enabled', 'pairing-busy', 'invalid-sender'])('stops before minting on %s', async (code) => {
@@ -109,7 +181,7 @@ describe('secure pairing', () => {
     const { api, pairing, start } = setup({ port })
     await start()
     expect(api.createApiToken).not.toHaveBeenCalled()
-    expect(pairing.getState()).toMatchObject({ outcome: 'rejected', code })
+    expect(pairing.getState()).toMatchObject({ outcome: 'rejected', code, recovery: null })
   })
 
   it('stops before minting when the port closes before a challenge (service worker restart)', async () => {
@@ -124,39 +196,29 @@ describe('secure pairing', () => {
     'pairing-cancelled', 'permission-denied', 'candidate-verification-failed',
     'configuration-failed', 'invalid-challenge', 'pairing-not-enabled',
   ])('revokes only the new token after a definitive %s', async (code) => {
+    const api = fakeApi()
+    api.tokens.push({ id: 1, name: 'Previous extension token', last_used_at: null })
     const port = scriptedPort([challenge, rejection(code)])
-    const { api, pairing, start } = setup({ port })
+    const { pairing, start } = setup({ port, api })
     await start()
-    expect(api.revokeApiToken).toHaveBeenCalledTimes(1)
-    expect(api.revokeApiToken).toHaveBeenCalledWith(7)
-    expect(pairing.getState()).toMatchObject({ outcome: 'rejected', code, tokenRevoked: true })
-  })
-
-  it('treats an already deleted token as revoked', async () => {
-    const port = scriptedPort([challenge, rejection('candidate-verification-failed')])
-    const { pairing, start } = setup({ port, api: { revokeApiToken: vi.fn(async () => { throw Object.assign(new Error('API token not found'), { status: 404 }) }) } })
-    await start()
-    expect(pairing.getState()).toMatchObject({ tokenRevoked: true, revokeFailed: false })
-  })
-
-  it('reports a failed cleanup separately', async () => {
-    const port = scriptedPort([challenge, rejection('pairing-cancelled')])
-    const { pairing, start } = setup({ port, api: { revokeApiToken: vi.fn(async () => { throw new Error('offline') }) } })
-    await start()
-    expect(pairing.getState()).toMatchObject({ outcome: 'rejected', tokenRevoked: false, revokeFailed: true })
+    expect(api.revokeApiToken.mock.calls).toEqual([[7]])
+    expect(api.tokens.map((row) => row.id)).toEqual([1])
+    expect(pairing.getState()).toMatchObject({ outcome: 'rejected', code, tokenRevoked: true, recovery: null })
   })
 
   it.each([
     ['a disconnect after sending (lost acknowledgement)', { disconnected: true }, 'disconnected'],
     ['an unexpected reply', { response: { ok: true, protocolVersion: 2 } }, 'unexpected-response'],
     ['an unknown rejection code', rejection('something-new'), 'unexpected-response'],
-  ])('keeps the token after %s', async (_name, reply, code) => {
+  ])('keeps the token after %s and blocks new attempts', async (_name, reply, code) => {
     const port = scriptedPort([challenge, reply])
-    const { api, pairing, start } = setup({ port })
+    const { api, bridge, pairing, start } = setup({ port })
     await start()
     expect(api.revokeApiToken).not.toHaveBeenCalled()
-    expect(pairing.getState()).toMatchObject({ outcome: 'ambiguous', code })
-    expect(awaitsTokenDecision(pairing.getState())).toBe(true)
+    expect(pairing.getState()).toMatchObject({ outcome: 'ambiguous', code, recovery: { kind: 'sent', tokenId: 7, baselineKnown: true } })
+    expect(hasUnresolvedToken(pairing.getState())).toBe(true)
+    await start()
+    expect(bridge.detect).toHaveBeenCalledTimes(1)
   })
 
   it('waits for the challenge lifetime plus grace, then keeps the token', async () => {
@@ -196,104 +258,290 @@ describe('secure pairing', () => {
   it('does not send and revokes when the challenge expires while minting', async () => {
     let clock = 0
     const port = scriptedPort([{ response: { ...challenge.response, expiresInMs: 2000 } }])
-    const { api, bridge, pairing, log } = setup({ port })
-    const slowMint = vi.fn(async () => {
+    const api = fakeApi()
+    const create = api.createApiToken
+    api.createApiToken = vi.fn(async (payload) => {
       clock += 1500
-      return { id: 9, name: 'n', token: 'udt_x' }
+      return create(payload)
     })
-    const controller = createExtensionPairing({ bridge, api: { ...api, createApiToken: slowMint }, locks: null, now: () => clock, log })
-    await controller.start({ tokenPayload: {} })
-    expect(port.sent).toHaveLength(1)
-    expect(api.revokeApiToken).toHaveBeenCalledWith(9)
-    expect(controller.getState()).toMatchObject({ outcome: 'rejected', code: 'expired', tokenRevoked: true })
-    expect(pairing.getState().phase).toBe('idle')
-  })
-
-  it('does not send and revokes when the port closes while minting', async () => {
-    const port = scriptedPort([challenge])
-    const { api, pairing, start } = setup({
-      port,
-      api: { createApiToken: vi.fn(async () => { port.disconnected = true; return { id: 3, name: 'n', token: 'udt_x' } }) },
+    const storage = memoryStorage()
+    const pairing = createExtensionPairing({
+      bridge: { detect: async () => ({ status: 'available', protocol: 2, target }), openPairingPort: () => port },
+      api, locks: null, now: () => clock, log: vi.fn(), store: createRecoveryStore(storage), tokenName: () => NAME,
     })
-    await start()
+    await pairing.start({ tokenPayload: {} })
     expect(port.sent).toHaveLength(1)
-    expect(api.revokeApiToken).toHaveBeenCalledWith(3)
-    expect(pairing.getState()).toMatchObject({ outcome: 'failed', code: 'pairing-ended' })
+    expect(api.revokeApiToken).toHaveBeenCalledWith(7)
+    expect(pairing.getState()).toMatchObject({ outcome: 'rejected', code: 'expired', tokenRevoked: true, recovery: null })
   })
 
   it('does not send and revokes when the user cancels while minting', async () => {
     const port = scriptedPort([challenge])
+    const api = fakeApi()
+    const create = api.createApiToken
     let pairingRef
-    const { api, pairing, start } = setup({
-      port,
-      api: { createApiToken: vi.fn(async () => { pairingRef.cancel(); return { id: 4, name: 'n', token: 'udt_x' } }) },
+    api.createApiToken = vi.fn(async (payload) => {
+      pairingRef.cancel()
+      return create(payload)
     })
+    const { pairing, start } = setup({ port, api })
     pairingRef = pairing
     await start()
     expect(port.sent).toHaveLength(1)
-    expect(api.revokeApiToken).toHaveBeenCalledWith(4)
-    expect(pairing.getState()).toMatchObject({ outcome: 'cancelled' })
-  })
-
-  it('distinguishes a definitive mint failure from a lost mint response', async () => {
-    const definitive = setup({ port: scriptedPort([challenge]), api: { createApiToken: vi.fn(async () => { throw Object.assign(new Error('Admin privileges are required'), { status: 403 }) }) } })
-    await definitive.start()
-    expect(definitive.pairing.getState()).toMatchObject({ outcome: 'failed', code: 'mint-failed', error: 'Admin privileges are required' })
-
-    const lost = setup({ port: scriptedPort([challenge]), api: { createApiToken: vi.fn(async () => { throw new TypeError('Failed to fetch') }) } })
-    await lost.start()
-    expect(lost.pairing.getState()).toMatchObject({ outcome: 'failed', code: 'mint-unknown' })
-    expect(lost.onTokensChanged).toHaveBeenCalled()
-  })
-
-  it('allows one attempt at a time and needs a token decision before retrying', async () => {
-    const port = scriptedPort([challenge, { disconnected: true }])
-    const { api, bridge, pairing, start } = setup({ port })
-    const first = start()
-    await start()
-    await first
-    expect(bridge.detect).toHaveBeenCalledTimes(1)
-    expect(pairing.getState().outcome).toBe('ambiguous')
-
-    await start()
-    expect(bridge.detect).toHaveBeenCalledTimes(1)
-
-    await pairing.revokeUnconfirmedToken()
     expect(api.revokeApiToken).toHaveBeenCalledWith(7)
-    expect(awaitsTokenDecision(pairing.getState())).toBe(false)
-  })
-
-  it('refuses to start while another tab holds the pairing lock', async () => {
-    const locks = { request: vi.fn(async (_name, _options, callback) => callback(null)) }
-    const { bridge, api } = setup()
-    const pairing = createExtensionPairing({ bridge, api, locks, log: vi.fn() })
-    await pairing.start({ tokenPayload: {} })
-    expect(bridge.detect).not.toHaveBeenCalled()
-    expect(pairing.getState()).toMatchObject({ outcome: 'unavailable', code: 'other-tab' })
+    expect(pairing.getState()).toMatchObject({ outcome: 'cancelled', recovery: null })
   })
 
   it('logs only fixed outcome fields', async () => {
-    const port = scriptedPort([challenge, { response: { ok: true, protocolVersion: 2, configured: true } }])
+    const port = scriptedPort([challenge, committed])
     const { start, log } = setup({ port })
     await start()
     expect(log).toHaveBeenCalledWith({ protocol: 2, outcome: 'connected', code: 'connected' })
-    expect(JSON.stringify(log.mock.calls)).not.toMatch(/udt_|123e4567/)
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/udt_|123e4567|pairing ABC/)
+  })
+})
+
+describe('token creation outcomes', () => {
+  it.each([
+    [401, 'mint-unauthorized'],
+    [403, 'mint-forbidden'],
+    [422, 'mint-rejected'],
+  ])('treats HTTP %i as definitive and clears recovery', async (status, code) => {
+    const api = fakeApi({ createApiToken: vi.fn(async () => { throw Object.assign(new Error('server detail <b>x</b>'), { status }) }) })
+    const { pairing, start } = setup({ port: scriptedPort([challenge]), api })
+    await start()
+    expect(pairing.getState()).toMatchObject({ outcome: 'failed', code, recovery: null })
+    expect(JSON.stringify(pairing.getState())).not.toContain('server detail')
+  })
+
+  it.each([
+    ['HTTP 500 after the commit', 500],
+    ['a gateway timeout', 504],
+    ['HTTP 408', 408],
+    ['a lost response', undefined],
+  ])('keeps a find-by-name recovery after %s', async (_name, status) => {
+    const api = fakeApi()
+    const create = api.createApiToken
+    api.createApiToken = vi.fn(async (payload) => {
+      await create(payload) // the server committed the token
+      throw status ? Object.assign(new Error('Bad gateway'), { status }) : new TypeError('Failed to fetch')
+    })
+    const port = scriptedPort([challenge])
+    const { pairing, start } = setup({ port, api })
+    await start()
+    expect(port.sent).toHaveLength(1)
+    expect(pairing.getState()).toMatchObject({ outcome: 'failed', code: 'mint-unknown', recovery: { kind: 'minting', tokenId: null, tokenName: NAME } })
+
+    await pairing.checkRecovery()
+    expect(pairing.getState().recovery).toMatchObject({ kind: 'unused', tokenId: 7 })
+    await pairing.revokeRecoveredToken()
+    expect(api.tokens).toEqual([])
+    expect(pairing.getState()).toMatchObject({ recovery: null, recoveryResult: 'revoked', recoveryResultName: NAME })
+  })
+
+  it('reports when an interrupted creation left no token, without guessing', async () => {
+    const api = fakeApi({ createApiToken: vi.fn(async () => { throw Object.assign(new Error('x'), { status: 502 }) }) })
+    const { pairing, start } = setup({ port: scriptedPort([challenge]), api })
+    await start()
+    await pairing.revokeRecoveredToken()
+    expect(api.revokeApiToken).not.toHaveBeenCalled()
+    expect(pairing.getState()).toMatchObject({ recovery: { kind: 'minting' }, recoveryView: 'not-found' })
+    await pairing.acknowledgeRecovery()
+    expect(pairing.getState().recovery).toBeNull()
+  })
+
+  it('revokes a token from a malformed success response without sending it', async () => {
+    const api = fakeApi()
+    const create = api.createApiToken
+    api.createApiToken = vi.fn(async (payload) => ({ id: (await create(payload)).id }))
+    const port = scriptedPort([challenge])
+    const { pairing, start } = setup({ port, api })
+    await start()
+    expect(port.sent).toHaveLength(1)
+    expect(api.tokens).toEqual([])
+    expect(pairing.getState()).toMatchObject({ code: 'error', tokenRevoked: true, recovery: null })
+  })
+})
+
+describe('recovery', () => {
+  async function ambiguousAttempt(options = {}) {
+    const ctx = setup({ port: scriptedPort([challenge, { disconnected: true }]), ...options })
+    await ctx.start()
+    return ctx
+  }
+
+  it('takes the baseline after in-flight extension requests settle, so they are not evidence', async () => {
+    const api = fakeApi()
+    const ctx = setup({ port: scriptedPort([challenge, { disconnected: true }]), api, settleMs: 200 })
+    const running = ctx.start()
+    await vi.waitFor(() => expect(ctx.storage.raw()).toContain('"code":"disconnected"'), { interval: 1 })
+    // An aborted verification request reaches the server just after the disconnect.
+    api.tokens[0].last_used_at = '2026-01-01T00:00:05Z'
+    await running
+    await ctx.pairing.checkRecovery()
+    expect(ctx.pairing.getState()).toMatchObject({ recovery: { kind: 'sent' }, recoveryView: 'not-used-since' })
+  })
+
+  it('without Web Locks, treats a recent record from another tab as possibly live', async () => {
+    let clock = Date.parse('2026-12-22T10:00:00Z')
+    const storage = memoryStorage()
+    const api = fakeApi()
+    const tabA = createExtensionPairing({
+      bridge: { detect: vi.fn(async () => ({ status: 'available', protocol: 2, target })), openPairingPort: () => scriptedPort([challenge, { disconnected: true }]) },
+      api, locks: null, log: vi.fn(), settleMs: 0, now: () => clock,
+      store: createRecoveryStore(storage), tokenName: () => NAME,
+    })
+    await tabA.start({ tokenPayload: { name: 'x', scopes: [] } })
+    // The tab that wrote the record may act on it.
+    expect(tabA.getState()).toMatchObject({ recovery: { kind: 'sent' }, recoveryElsewhere: false })
+    const tabB = createExtensionPairing({ bridge: {}, api, locks: null, log: vi.fn(), now: () => clock, store: createRecoveryStore(storage) })
+    await tabB.checkRecovery()
+    expect(tabB.getState().recoveryElsewhere).toBe('possible')
+    expect(api.apiTokens).toHaveBeenCalledTimes(1)
+    clock += 5 * 60 * 1000
+    await tabB.checkRecovery()
+    expect(tabB.getState()).toMatchObject({ recoveryElsewhere: false, recoveryView: 'not-used-since' })
+  })
+
+  it('without Web Locks, stops before minting when another tab recorded an attempt meanwhile', async () => {
+    const storage = memoryStorage()
+    const ctx = setup({ port: scriptedPort([challenge]), storage, locks: null })
+    ctx.bridge.detect.mockImplementation(async () => {
+      createRecoveryStore(storage).write({ version: 1, id: 'other', kind: 'minting', tokenName: NAME, tokenId: null, protocol: 2 })
+      return { status: 'available', protocol: 2, target }
+    })
+    await ctx.start()
+    expect(ctx.api.createApiToken).not.toHaveBeenCalled()
+    expect(ctx.pairing.getState()).toMatchObject({ code: 'recovery-required', recovery: { id: 'other' } })
+  })
+
+  it('survives a page reload and blocks a new attempt until resolved', async () => {
+    const { make, api, bridge } = await ambiguousAttempt()
+    const reloaded = make()
+    expect(reloaded.getState().recovery).toMatchObject({ kind: 'sent', tokenId: 7, tokenName: NAME })
+    await reloaded.start({ tokenPayload: {} })
+    expect(bridge.detect).toHaveBeenCalledTimes(1)
+    await reloaded.acknowledgeRecovery()
+    expect(reloaded.getState()).toMatchObject({ recovery: null, recoveryResult: 'kept' })
+    expect(api.tokens.map((row) => row.id)).toEqual([7])
+  })
+
+  it('resolves in another tab under the shared lock', async () => {
+    const { make, api, storage } = await ambiguousAttempt()
+    const otherTab = make()
+    await otherTab.revokeRecoveredToken()
+    expect(api.tokens).toEqual([])
+    expect(storage.raw()).toBeUndefined()
+  })
+
+  it('confirms the token is in use when it was used after pairing ended', async () => {
+    const { make, api } = await ambiguousAttempt()
+    api.tokens[0].last_used_at = '2099-01-01T00:00:00'
+    const tab = make()
+    await tab.checkRecovery()
+    expect(tab.getState()).toMatchObject({ recovery: null, recoveryResult: 'in-use' })
+    expect(api.revokeApiToken).not.toHaveBeenCalled()
+  })
+
+  it('handles same-origin replacement with a lost acknowledgement: verification use is not evidence', async () => {
+    // The extension verified the candidate (using it) before the acknowledgement was lost.
+    const api = fakeApi()
+    const create = api.createApiToken
+    api.createApiToken = vi.fn(async (payload) => {
+      const created = await create(payload)
+      api.tokens.at(-1).last_used_at = '2026-12-22T10:00:01'
+      return created
+    })
+    api.tokens.push({ id: 1, name: 'Previous extension token', last_used_at: '2026-12-22T09:59:00' })
+    const { pairing } = await ambiguousAttempt({ api })
+    expect(pairing.getState().recovery).toMatchObject({ baselineKnown: true, baselineUsedAt: '2026-12-22T10:00:01' })
+    await pairing.checkRecovery()
+    expect(pairing.getState()).toMatchObject({ recovery: { kind: 'sent' }, recoveryView: 'not-used-since' })
+    expect(api.revokeApiToken).not.toHaveBeenCalled()
+  })
+
+  it('keeps a failed revocation recoverable and retries it', async () => {
+    const api = fakeApi()
+    const revoke = api.revokeApiToken
+    api.revokeApiToken = vi.fn(async () => { throw Object.assign(new Error('offline'), { status: 503 }) })
+    const { pairing, start, bridge } = setup({ port: scriptedPort([challenge, rejection('pairing-cancelled')]), api })
+    await start()
+    expect(pairing.getState()).toMatchObject({ outcome: 'rejected', tokenRevoked: false, recovery: { kind: 'unused', tokenId: 7, revokeFailed: true } })
+    await start()
+    expect(bridge.detect).toHaveBeenCalledTimes(1)
+
+    await pairing.revokeRecoveredToken()
+    expect(pairing.getState()).toMatchObject({ recovery: { revokeFailed: true }, recoveryView: 'revoke-failed' })
+    api.revokeApiToken = revoke
+    await pairing.revokeRecoveredToken()
+    expect(pairing.getState()).toMatchObject({ recovery: null, recoveryResult: 'revoked' })
+    expect(api.tokens).toEqual([])
+  })
+
+  it('never revokes a recorded ID that now names a different token', async () => {
+    const { make, api } = await ambiguousAttempt()
+    api.tokens[0].name = 'Somebody else'
+    const tab = make()
+    await tab.revokeRecoveredToken()
+    expect(api.revokeApiToken).not.toHaveBeenCalled()
+    expect(tab.getState()).toMatchObject({ recoveryView: 'name-mismatch', recovery: { kind: 'sent' } })
+  })
+
+  it('refuses recovery actions while another tab is pairing, and pairing while recovering', async () => {
+    const storage = memoryStorage()
+    const locks = lockManager()
+    const tabA = setup({ port: scriptedPort([challenge, 'silent']), storage, locks })
+    const running = tabA.start()
+    await vi.waitFor(() => expect(tabA.pairing.getState().phase).toBe('confirming'))
+    const tabB = tabA.make()
+    expect(tabB.getState().recovery).toMatchObject({ kind: 'sent' })
+    await tabB.revokeRecoveredToken()
+    expect(tabA.api.revokeApiToken).not.toHaveBeenCalled()
+    expect(tabB.getState().recoveryView).toBe('other-tab')
+    // Tab B recognizes the live attempt and hides recovery actions until tab A
+    // releases the lock.
+    await vi.waitFor(() => expect(tabB.getState().recoveryElsewhere).toBe(true))
+    tabA.pairing.cancel()
+    await running
+    await vi.waitFor(() => expect(tabB.getState().recoveryElsewhere).toBe(false))
+    expect(tabB.getState()).toMatchObject({ recovery: { kind: 'sent' }, recoveryView: null })
+    await tabB.revokeRecoveredToken()
+    expect(tabB.getState()).toMatchObject({ recovery: null, recoveryResult: 'revoked' })
+
+    // A new unresolved record (from some other attempt) is being recovered in tab B.
+    createRecoveryStore(storage).write({ version: 1, id: 'r2', kind: 'minting', tokenName: NAME, tokenId: null, protocol: 2 })
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    const api = tabA.api
+    api.apiTokens = vi.fn(async () => { await held; return api.tokens.map((row) => ({ ...row })) })
+    const recovering = tabB.checkRecovery()
+    await tabA.pairing.start({ tokenPayload: {} })
+    expect(tabA.bridge.detect).toHaveBeenCalledTimes(1)
+    release()
+    await recovering
+  })
+
+  it('clears a record whose token was already revoked elsewhere', async () => {
+    const { pairing, api } = await ambiguousAttempt()
+    api.tokens.length = 0
+    await pairing.checkRecovery()
+    expect(pairing.getState()).toMatchObject({ recovery: null, recoveryResult: 'already-gone' })
   })
 })
 
 describe('legacy pairing', () => {
   const legacyDetect = { status: 'available', protocol: 1, target }
 
-  it('authorizes before minting and keeps the token on success', async () => {
+  it('authorizes before minting and clears recovery on success', async () => {
     const { api, bridge, pairing, start } = setup({ detect: legacyDetect })
     await start({ replaceExisting: true })
     expect(bridge.openPairingPort).not.toHaveBeenCalled()
     expect(bridge.legacyAuthorize.mock.invocationCallOrder[0]).toBeLessThan(api.createApiToken.mock.invocationCallOrder[0])
     expect(bridge.legacyConfigure).toHaveBeenCalledWith({ target, token: 'udt_new_secret', replaceExisting: true })
-    expect(pairing.getState()).toMatchObject({ protocol: 1, outcome: 'connected' })
+    expect(pairing.getState()).toMatchObject({ protocol: 1, outcome: 'connected', recovery: null })
   })
 
-  it('does not mint when authorization is denied', async () => {
+  it('does not mint without access', async () => {
     const { api, pairing, start } = setup({ detect: legacyDetect, legacy: { authorize: { status: 'legacy-access-required' } } })
     await start()
     expect(api.createApiToken).not.toHaveBeenCalled()
@@ -307,15 +555,24 @@ describe('legacy pairing', () => {
     })
     await start()
     expect(api.revokeApiToken).toHaveBeenCalledWith(7)
-    expect(pairing.getState()).toMatchObject({ replacementRequired: true, tokenRevoked: true })
+    expect(pairing.getState()).toMatchObject({ replacementRequired: true, tokenRevoked: true, recovery: null })
   })
 
   it('keeps the token after a legacy timeout', async () => {
     const { api, pairing, start } = setup({ detect: legacyDetect, legacy: { configure: { status: 'timeout', definitive: false } } })
     await start()
     expect(api.revokeApiToken).not.toHaveBeenCalled()
-    expect(pairing.getState()).toMatchObject({ outcome: 'ambiguous', code: 'timeout' })
+    expect(pairing.getState()).toMatchObject({ outcome: 'ambiguous', code: 'timeout', recovery: { kind: 'sent', protocol: 1 } })
   })
+})
+
+it('refuses to start while another tab holds the pairing lock', async () => {
+  const locks = { request: vi.fn(async (_name, _options, callback) => callback(null)) }
+  const { bridge, api } = setup()
+  const pairing = createExtensionPairing({ bridge, api, locks, log: vi.fn(), store: createRecoveryStore(memoryStorage()) })
+  await pairing.start({ tokenPayload: {} })
+  expect(bridge.detect).not.toHaveBeenCalled()
+  expect(pairing.getState()).toMatchObject({ outcome: 'unavailable', code: 'other-tab' })
 })
 
 it('reports detection failures without creating tokens', async () => {

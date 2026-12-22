@@ -4,6 +4,8 @@ import { extensionPairingNotice } from './extensionPairingNotice.js'
 
 const origin = 'https://usage.example:8443'
 const state = (patch) => ({ ...initialPairingState, phase: 'done', ...patch })
+const recovery = (patch) => ({ version: 1, id: 'r1', kind: 'sent', tokenName: 'Chrome / Brave extension · pairing ABC123', tokenId: 7, protocol: 2, ...patch })
+const ids = (notice) => notice.actions.map((action) => action.id)
 
 describe('extensionPairingNotice', () => {
   it('shows nothing when idle', () => {
@@ -20,25 +22,79 @@ describe('extensionPairingNotice', () => {
   })
 
   it('explains how to arm pairing', () => {
-    const notice = extensionPairingNotice(state({ protocol: 2, outcome: 'rejected', code: 'pairing-not-enabled' }), origin)
-    expect(notice.text).toContain('Options → Pair from dashboard')
+    expect(extensionPairingNotice(state({ protocol: 2, outcome: 'rejected', code: 'pairing-not-enabled' }), origin).text)
+      .toContain('Options → Pair from dashboard')
   })
 
-  it('offers a keep-or-revoke decision for ambiguous outcomes without revealing secrets', () => {
+  it('does not treat a matching address as proof for an unconfirmed token', () => {
     const notice = extensionPairingNotice(state({
-      protocol: 2, outcome: 'ambiguous', code: 'disconnected', token: { id: 7, name: 'Chrome / Brave extension' },
+      outcome: 'ambiguous', code: 'disconnected', recovery: recovery(),
     }), origin)
-    expect(notice).toMatchObject({ severity: 'warning', decision: true })
-    expect(notice.text).toContain('No token was revoked automatically')
-    expect(notice.text).toContain(origin)
+    expect(notice.severity).toBe('warning')
+    expect(notice.text).toContain('the connection to the extension closed')
+    expect(notice.text).toContain('cannot tell you which token it holds')
+    expect(notice.text).toContain('keep it')
+    expect(ids(notice)).toEqual(['check', 'acknowledge', 'revoke'])
     expect(notice.text).not.toMatch(/udt_|\b7\b/)
   })
 
-  it('reports cleanup results', () => {
-    expect(extensionPairingNotice(state({ outcome: 'rejected', code: 'pairing-cancelled', tokenRevoked: true }), origin).notes)
-      .toEqual(['The unused token created for this attempt was revoked.'])
-    expect(extensionPairingNotice(state({ outcome: 'rejected', code: 'pairing-cancelled', revokeFailed: true, token: { name: 'X' } }), origin).notes[0])
-      .toContain('Revoke “X” under API tokens')
+  it('shows recovery from another tab or after a reload without the original outcome', () => {
+    const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery(), recoveryView: 'not-used-since' }, origin)
+    expect(notice.text).toContain('did not confirm it')
+    expect(notice.notes[0]).toContain('has not been used since pairing ended')
+  })
+
+  it('offers retry or acknowledgement after a failed revocation', () => {
+    const notice = extensionPairingNotice(state({
+      outcome: 'rejected', code: 'pairing-cancelled', recovery: recovery({ kind: 'unused', revokeFailed: true }),
+    }), origin)
+    expect(notice.severity).toBe('error')
+    expect(notice.notes[0]).toContain('Pairing was cancelled')
+    expect(notice.actions[0]).toMatchObject({ id: 'revoke', label: 'Retry revocation' })
+    expect(ids(notice)).toContain('acknowledge')
+  })
+
+  it('never claims nothing was created after an uncertain token request', () => {
+    const notice = extensionPairingNotice(state({
+      outcome: 'failed', code: 'mint-unknown', recovery: recovery({ kind: 'minting', tokenId: null }),
+    }), origin)
+    expect(notice.text).toContain('cannot tell whether it exists')
+    expect(notice.text).not.toContain('No token was created')
+    expect(ids(notice)).toEqual(['revoke', 'acknowledge'])
+  })
+
+  it('keeps the uncertainty after another tab resolves the record', () => {
+    const text = extensionPairingNotice(state({ outcome: 'failed', code: 'mint-unknown' }), origin).text
+    expect(text).toContain('cannot confirm whether a token was created')
+    expect(text).not.toContain('No token was created')
+  })
+
+  it('uses fixed text for definitive token request failures', () => {
+    const notice = extensionPairingNotice(state({ outcome: 'failed', code: 'mint-rejected', error: '<script>' }), origin)
+    expect(notice.text).toContain('no token was created')
+    expect(JSON.stringify(notice)).not.toContain('<script>')
+  })
+
+  it('reports recovery results by token name', () => {
+    expect(extensionPairingNotice({ ...initialPairingState, recoveryResult: 'in-use', recoveryResultName: 'X' }, origin).text)
+      .toContain('The extension used “X” after pairing ended')
+    expect(extensionPairingNotice({ ...initialPairingState, recoveryResult: 'revoked', recoveryResultName: 'X' }, origin).text)
+      .toBe('“X” was revoked.')
+  })
+
+  it('offers no recovery actions while another tab holds the pairing lock', () => {
+    const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery({ kind: 'unused' }), recoveryElsewhere: true }, origin)
+    expect(notice).toMatchObject({ busy: true, actions: [], text: expect.stringContaining('running in another tab') })
+  })
+
+  it('says recovery may still be running elsewhere without Web Locks', () => {
+    const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery(), recoveryElsewhere: 'possible' }, origin)
+    expect(notice).toMatchObject({ actions: [], text: expect.stringContaining('may still be running') })
+  })
+
+  it('shows a neutral progress state while the unconfirmed outcome settles', () => {
+    expect(extensionPairingNotice({ ...initialPairingState, phase: 'settling', protocol: 2 }, origin))
+      .toMatchObject({ busy: true, text: expect.stringContaining('did not confirm') })
   })
 
   it('shows progress with the confirmation deadline', () => {

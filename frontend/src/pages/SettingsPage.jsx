@@ -57,8 +57,8 @@ import {
   stageLabel,
 } from "../lib/usageFormat.js";
 import {
-  awaitsTokenDecision,
   extensionPairing,
+  hasUnresolvedToken,
   isPairingActive,
 } from "../lib/extensionPairing.js";
 import { extensionPairingNotice } from "../lib/extensionPairingNotice.js";
@@ -444,7 +444,7 @@ export default function SettingsPage() {
     extensionPairing.getState,
   );
   const pairingBusy = isPairingActive(pairing);
-  const pairingNeedsDecision = awaitsTokenDecision(pairing);
+  const pairingNeedsDecision = hasUnresolvedToken(pairing);
   const [draggingConfigId, setDraggingConfigId] = useState(null);
   const [dragOverConfigId, setDragOverConfigId] = useState(null);
   const dragCommitRef = useRef(null);
@@ -552,6 +552,12 @@ export default function SettingsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // An earlier attempt (here, in another tab, or before a reload) may have left
+  // a token that needs a decision. Checking reads the token list only.
+  useEffect(() => {
+    if (extensionPairing.getState().recovery) extensionPairing.checkRecovery();
+  }, []);
 
   function payloadFromForm() {
     const payload = {
@@ -813,6 +819,13 @@ export default function SettingsPage() {
     } catch (err) {
       setError(err.message);
     }
+  }
+  function runPairingRecovery(action) {
+    const options = { onTokensChanged: reloadApiTokens };
+    if (action === "check") extensionPairing.checkRecovery(options);
+    else if (action === "revoke")
+      extensionPairing.revokeRecoveredToken(options);
+    else extensionPairing.acknowledgeRecovery();
   }
   function connectExtension({ replaceExisting = false } = {}) {
     setError("");
@@ -1751,7 +1764,7 @@ export default function SettingsPage() {
                       role={extensionConnectNotice.busy ? "status" : "alert"}
                       onClose={
                         extensionConnectNotice.busy ||
-                        extensionConnectNotice.decision
+                        extensionConnectNotice.actions
                           ? undefined
                           : () => extensionPairing.dismiss()
                       }
@@ -1775,40 +1788,25 @@ export default function SettingsPage() {
                           {note}
                         </Typography>
                       ))}
-                      {extensionConnectNotice.detail && (
-                        <Typography
-                          component="span"
-                          variant="caption"
-                          sx={{ display: "block", mt: 0.5 }}
-                        >
-                          Details: {extensionConnectNotice.detail}
-                        </Typography>
-                      )}
-                      {extensionConnectNotice.decision && (
+                      {extensionConnectNotice.actions && (
                         <Stack
                           direction="row"
                           spacing={1}
                           useFlexGap
                           sx={{ mt: 1, flexWrap: "wrap" }}
                         >
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            color="inherit"
-                            onClick={() => extensionPairing.dismiss()}
-                          >
-                            Extension is connected — keep token
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            color="warning"
-                            onClick={() =>
-                              extensionPairing.revokeUnconfirmedToken()
-                            }
-                          >
-                            Not connected — revoke token
-                          </Button>
+                          {extensionConnectNotice.actions.map((action) => (
+                            <Button
+                              key={action.id}
+                              size="small"
+                              variant={action.variant}
+                              color={action.color || "inherit"}
+                              disabled={extensionConnectNotice.busy}
+                              onClick={() => runPairingRecovery(action.id)}
+                            >
+                              {action.label}
+                            </Button>
+                          ))}
                         </Stack>
                       )}
                     </Alert>
@@ -3136,6 +3134,11 @@ export default function SettingsPage() {
             This extension is already connected to another Usage Dashboard.
             Replace that connection with this dashboard?
           </Typography>
+          {pairingNeedsDecision && (
+            <Typography variant="body2" color="warning.main" sx={{ mt: 1.5 }}>
+              Choose Cancel and resolve the unused token from this attempt first.
+            </Typography>
+          )}
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 3 }}>
           <Button
@@ -3147,6 +3150,7 @@ export default function SettingsPage() {
           <Button
             variant="contained"
             color="warning"
+            disabled={pairingNeedsDecision}
             onClick={() => connectExtension({ replaceExisting: true })}
           >
             Replace connection

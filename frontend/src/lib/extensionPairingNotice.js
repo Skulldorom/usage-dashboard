@@ -1,8 +1,12 @@
 const ARM_STEPS = 'In the extension, open Options → Pair from dashboard, enter this dashboard URL exactly and choose Enable pairing. Keep that tab open, then choose Connect extension here within two minutes.'
 const RETRY = 'Enable pairing again in the extension, then choose Connect extension.'
 
-function time(deadline) {
-  return new Date(deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+function time(value) {
+  return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function quoted(name) {
+  return name ? `“${name}”` : 'the new extension token'
 }
 
 const PROGRESS = {
@@ -12,10 +16,12 @@ const PROGRESS = {
     ? 'Browser access granted. Creating a dedicated extension token…'
     : 'Pairing accepted. Creating a dedicated extension token…',
   confirming: (state, origin) => `Switch to the extension's “Connect Usage Dashboard” tab and confirm the connection to ${origin}. Waiting until ${time(state.deadline)}.`,
-  authorizing: () => 'Allow access to this dashboard in the browser permission prompt…',
+  authorizing: () => 'Asking the extension for access to this dashboard…',
   configuring: () => 'Sending the token to the extension…',
+  settling: () => 'The extension did not confirm the connection. Checking the new token…',
 }
 
+// Fixed text only: server and extension error details are never shown.
 const OUTCOMES = {
   // Secure (v2) results
   'pairing-not-enabled': ['warning', `Secure pairing is not enabled for this dashboard. ${ARM_STEPS}`],
@@ -32,8 +38,8 @@ const OUTCOMES = {
   'pairing-ended': ['warning', `The extension ended pairing before the token was sent (pairing was cancelled, its tab closed, or the extension restarted). ${RETRY}`],
   cancelled: ['info', 'Pairing cancelled. No token was sent to the extension.'],
   // Legacy (v1) results
-  'replacement-confirmation-required': ['warning', 'The extension is already connected to another dashboard. Confirm replacement to continue.'],
   'legacy-access-required': ['warning', 'This extension version uses legacy pairing and needs access to this dashboard first. In the extension Options, save this dashboard URL and allow access when asked, then choose Connect extension again. Updating the extension enables secure pairing.'],
+  'replacement-confirmation-required': ['warning', 'The extension is already connected to another dashboard. Confirm replacement to continue.'],
   'protocol-changed': ['warning', 'The extension was updated during setup. Choose Connect extension again to use secure pairing.'],
   // Detection and availability
   'not-installed': ['warning', 'No Usage Dashboard extension responded. Install or enable it, or use manual setup.'],
@@ -44,7 +50,12 @@ const OUTCOMES = {
   'legacy-unsupported': ['warning', 'This extension version cannot be set up from the dashboard. Update the extension, or use manual setup.'],
   'unsupported-browser': ['warning', 'This browser does not let the dashboard talk to extensions. Use manual setup.'],
   'other-tab': ['warning', 'Extension pairing is already running in another tab of this dashboard. Finish or close it, then try again.'],
-  'mint-failed': ['error', 'The extension token could not be created, so nothing was sent to the extension.'],
+  'recovery-required': ['warning', 'A token from an earlier pairing attempt needs a decision first.'],
+  // Token creation: definitive rejections created nothing.
+  'mint-unauthorized': ['error', 'Your dashboard session ended before the extension token was created. Sign in again, then retry. No token was created.'],
+  'mint-forbidden': ['error', 'This session is not allowed to create API tokens. No token was created.'],
+  'mint-unknown': ['error', 'The token request did not complete, so the dashboard cannot confirm whether a token was created. Nothing was sent to the extension.'],
+  'mint-rejected': ['error', 'The dashboard rejected the extension token request, so no token was created. Check the token expiry in Manual setup, then retry.'],
 }
 
 const AMBIGUOUS_CAUSE = {
@@ -52,23 +63,113 @@ const AMBIGUOUS_CAUSE = {
   disconnected: 'the connection to the extension closed',
   'stopped-waiting': 'you stopped waiting',
   'unexpected-response': 'the extension sent an unexpected reply',
-  'configuration-failed': 'the legacy extension reported an error after receiving the token',
+}
+
+const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1)
+
+const RECOVERY_RESULTS = {
+  'in-use': ['success', (name) => `The extension used ${name} after pairing ended, so it saved it. The token was kept.`],
+  kept: ['success', (name) => `${capitalized(name)} was kept.`],
+  revoked: ['success', (name) => `${capitalized(name)} was revoked.`],
+  'already-gone': ['info', (name) => `${capitalized(name)} no longer exists, so there is nothing left to resolve.`],
+  acknowledged: ['info', (name) => `The dashboard stopped tracking ${name}. Manage it under API tokens.`],
+}
+
+const RECOVERY_VIEWS = {
+  'other-tab': 'Pairing is running in another tab of this dashboard. Try again when it has finished.',
+  'request-failed': 'The token list could not be loaded. Try again.',
+  'revoke-failed': 'Revoking the token failed. Retry, or revoke it under API tokens.',
+  'not-found': 'No token with that name exists. If one appears under API tokens later, revoke it there.',
+  'duplicate-names': 'More than one token has this name, so the dashboard will not choose one. Review them under API tokens.',
+  'name-mismatch': 'The recorded token no longer has the expected name, so the dashboard will not change it. Review it under API tokens.',
 }
 
 /**
- * Turns pairing state into the Settings notice: severity, text, protocol label
- * and token notes. Never includes token values, prefixes or raw extension text.
+ * Recovery guidance for a token an earlier (or this) attempt left behind. The
+ * same record is shown in every tab and after reloads.
+ */
+function recoveryNotice(state, origin) {
+  const recovery = state.recovery
+  const name = quoted(recovery.tokenName)
+  const view = RECOVERY_VIEWS[state.recoveryView]
+  const notes = view ? [view] : []
+  const protocolLabel = recovery.protocol === 2 ? 'Secure pairing' : 'Legacy pairing'
+  const busy = state.recoveryBusy
+
+  if (state.recoveryElsewhere) {
+    return {
+      severity: 'info', protocolLabel, busy: true, notes: [], actions: [],
+      text: state.recoveryElsewhere === 'possible'
+        ? 'Extension pairing may still be running in another tab of this dashboard. Recovery options appear here within four minutes, once it cannot still be running.'
+        : 'Extension pairing is running in another tab of this dashboard. This tab updates when it finishes.',
+    }
+  }
+
+  if (recovery.kind === 'sent') {
+    const cause = state.phase === 'done' && state.outcome === 'ambiguous' && AMBIGUOUS_CAUSE[state.code]
+      ? `, but ${AMBIGUOUS_CAUSE[state.code]}`
+      : ', but the pairing attempt did not confirm it'
+    const text = `The extension may have saved ${name}${cause}. The extension shows only the dashboard address, so it cannot tell you which token it holds, especially when this replaced a connection to ${origin}. To check, open the extension popup, choose Refresh, wait for fresh data, then choose Check again here. A token used after pairing ended is in use. Until you are sure it is unused, keep it.`
+    if (state.recoveryView === 'not-used-since') notes.unshift(`${name} has not been used since pairing ended. If it is still unused after the extension refreshes, the extension is not using it.`)
+    return {
+      severity: 'warning', protocolLabel, text, notes, busy,
+      actions: [
+        { id: 'check', label: 'Check again', variant: 'contained' },
+        { id: 'acknowledge', label: 'Keep token', variant: 'outlined' },
+        { id: 'revoke', label: 'Revoke token', variant: 'outlined', color: 'warning' },
+      ],
+    }
+  }
+  if (recovery.kind === 'unused') {
+    const text = recovery.revokeFailed
+      ? `The extension did not keep ${name}, but the dashboard could not revoke it.`
+      : `A pairing attempt stopped before the extension accepted ${name}, so the token is unused and can be revoked safely.`
+    return {
+      severity: recovery.revokeFailed ? 'error' : 'warning', protocolLabel, text, notes, busy,
+      actions: [
+        { id: 'revoke', label: recovery.revokeFailed ? 'Retry revocation' : 'Revoke unused token', variant: 'contained' },
+        { id: 'acknowledge', label: 'Leave it under API tokens', variant: 'outlined' },
+      ],
+    }
+  }
+  return {
+    severity: 'warning', protocolLabel, busy, notes,
+    text: `Creating ${name} was interrupted, so the dashboard cannot tell whether it exists. It was never sent to the extension, so it is safe to revoke.`,
+    actions: [
+      { id: 'revoke', label: 'Find and revoke', variant: 'contained' },
+      { id: 'acknowledge', label: 'Stop tracking', variant: 'outlined' },
+    ],
+  }
+}
+
+/**
+ * Turns pairing state into the Settings notice: severity, text, protocol label,
+ * notes and recovery actions. Never includes token values, prefixes, challenges,
+ * or raw server or extension text.
  */
 export function extensionPairingNotice(state, origin) {
-  if (!state || state.phase === 'idle') return null
+  if (!state) return null
   const protocolLabel = state.protocol === 2 ? 'Secure pairing' : state.protocol === 1 ? 'Legacy pairing' : null
-  const tokenName = state.token?.name ? `“${state.token.name}”` : 'the new extension token'
-  const notes = []
-  if (state.tokenRevoked) notes.push('The unused token created for this attempt was revoked.')
-  if (state.revokeFailed) notes.push(`The unused token created for this attempt could not be revoked automatically. Revoke ${tokenName} under API tokens.`)
 
   const progress = PROGRESS[state.phase]
-  if (progress) return { severity: 'info', busy: true, protocolLabel, text: progress(state, origin), notes }
+  if (progress) return { severity: 'info', busy: true, protocolLabel, text: progress(state, origin), notes: [] }
+
+  if (state.recovery) {
+    const notice = recoveryNotice(state, origin)
+    // Keep the failure that led here visible above the recovery guidance.
+    if (state.phase === 'done' && state.outcome !== 'ambiguous' && OUTCOMES[state.code] && state.code !== 'recovery-required') {
+      notice.notes.unshift(OUTCOMES[state.code][1])
+    }
+    return notice
+  }
+
+  if (state.recoveryResult && RECOVERY_RESULTS[state.recoveryResult]) {
+    const [severity, text] = RECOVERY_RESULTS[state.recoveryResult]
+    return { severity, protocolLabel: null, text: text(quoted(state.recoveryResultName)), notes: [] }
+  }
+
+  if (state.phase === 'idle') return null
+  const notes = state.tokenRevoked ? ['The unused token created for this attempt was revoked.'] : []
 
   if (state.outcome === 'connected') {
     const text = state.protocol === 2
@@ -84,20 +185,6 @@ export function extensionPairingNotice(state, origin) {
       notes,
     }
   }
-  if (state.outcome === 'ambiguous') {
-    const cause = AMBIGUOUS_CAUSE[state.code] || 'the result could not be confirmed'
-    const text = `The extension may have saved the new connection, but ${cause}. Open the extension popup: if it shows ${origin} connected, keep ${tokenName}. If it does not, revoke that token. No token was revoked automatically.`
-    return { severity: 'warning', protocolLabel, text, notes, decision: !state.tokenRevoked }
-  }
-  if (state.code === 'mint-unknown') {
-    return {
-      severity: 'warning',
-      protocolLabel,
-      text: 'The dashboard did not get a reply while creating the extension token, so one may have been created. Nothing was sent to the extension. Check API tokens for a new extension token and revoke it.',
-      notes,
-    }
-  }
   const [severity, text] = OUTCOMES[state.code] || OUTCOMES.error
-  const detail = state.code === 'mint-failed' && state.error ? state.error : ''
-  return { severity, protocolLabel, text, notes, detail }
+  return { severity, protocolLabel, text, notes }
 }
