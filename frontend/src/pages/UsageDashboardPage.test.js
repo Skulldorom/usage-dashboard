@@ -45,3 +45,12 @@ it('renders remaining-only readings and preserves overage in visible and accessi
   expect(overage).toContain('aria-valuenow="0"')
   expect(overage).toContain('aria-valuetext="0% remaining"')
 })
+
+it('hides retained quota values and the bar after the reset deadline', () => {
+  const html = renderToString(React.createElement(QuotaWindow, {
+    window: { label: 'weekly', used_pct: 53, remaining_pct: 47, reset_at: '2020-01-01T00:00:00Z' },
+  }))
+  expect(html).toContain('Unavailable')
+  expect(html).not.toContain('role="progressbar"')
+  expect(html).not.toContain('53% used')
+})

@@ -60,14 +60,23 @@ export function Overview({ hermes, economics, overview, selectedProvider }) {
 }
 
 export function QuotaWindow({ window }) {
-  const status = quotaStatus(window)
-  const capacity = quotaCapacity(window.used_pct, window.remaining_pct)
+  const resetAt = window.reset_at ? Date.parse(window.reset_at) : NaN
+  const [resetCheck, recheckReset] = useState(0)
+  const expired = Number.isFinite(resetAt) && resetAt <= Date.now()
+  useEffect(() => {
+    if (!Number.isFinite(resetAt) || expired) return
+    const timer = setTimeout(() => recheckReset((count) => count + 1),
+      Math.min(2_147_483_647, Math.max(0, resetAt - Date.now())))
+    return () => clearTimeout(timer)
+  })
+  const status = expired ? 'unavailable' : quotaStatus(window)
+  const capacity = expired ? null : quotaCapacity(window.used_pct, window.remaining_pct)
   const overage = capacity?.overage > 0 ? ` / ${Math.round(capacity.overage)}% over limit` : ''
   const label = capacity
     ? `${Math.round(capacity.used)}% used${capacity.overage > 0 || window.used_pct == null ? ` / ${Math.round(capacity.remaining)}% remaining` : ''}${overage}`
     : 'Unavailable'
   const tooltip = quotaTooltipLabel(window)
-  const conflict = quotaConflictNote(window)
+  const conflict = expired ? null : quotaConflictNote(window)
   return (
     <Box className="usage-quota-window">
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
