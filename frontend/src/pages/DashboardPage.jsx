@@ -36,6 +36,7 @@ import {
   metricBarPercent,
   formatDateTime,
   formatMetricLabel,
+  formatMetricRowLabel,
   formatMetricValue,
   inResetWindow,
   metricPercent,
@@ -669,7 +670,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
                       sx={{ justifyContent: "space-between" }}
                     >
                       <Typography className="metric-label" variant="body2">
-                        {formatMetricLabel(metric.label, config.provider)}
+                        {formatMetricRowLabel(metric.label, config.provider)}
                       </Typography>
                       <Typography className="metric-value" variant="body2">
                         {value}
@@ -678,7 +679,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
                     {bar !== null && (
                       <GraphProgress
                         value={bar}
-                        title={`${displayName} · ${formatMetricLabel(metric.label, config.provider)}: ${value}`}
+                        title={`${displayName} · ${formatMetricRowLabel(metric.label, config.provider)}: ${value}`}
                         accent={accent}
                         sx={{ mt: 1 }}
                       />

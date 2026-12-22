@@ -16,7 +16,6 @@ from sqlalchemy import and_, asc, delete, desc, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.quota_format import quota_left_text
 from app.analytics.native_ingestion import upsert_native_observations
 from app.analytics.normalizer import normalize_snapshots, parse_time
 from app.core.auth import (
@@ -35,6 +34,7 @@ from app.core.auth import (
 )
 from app.core.config import settings
 from app.core.crypto import CryptoError, CryptoService
+from app.core.quota_format import quota_left_text
 from app.core.thresholds import build_alerts, provider_alert_state
 from app.database import engine, get_session
 from app.health import (

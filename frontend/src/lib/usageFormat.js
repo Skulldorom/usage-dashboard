@@ -118,6 +118,12 @@ export function formatMetricLabel(label, provider) {
   return label.replaceAll('_', ' ')
 }
 
+// The label for a metric shown with its value: a used share is shown as the
+// share left (see formatMetricValue), so its label says so too.
+export function formatMetricRowLabel(label, provider) {
+  return formatMetricLabel(provider === 'custom_http' ? label : label.replace(/used_percent$/, 'remaining_percent'), provider)
+}
+
 export function formatMetricValue(metric, provider, percent) {
   if (isPercentBasedMetric(metric) && Number.isFinite(metric.value) && provider !== 'custom_http') {
     const used = USED_LABEL.test(metric.label)
@@ -360,7 +366,7 @@ export function overallUsageGroups(items, now = Date.now()) {
         const capacity = quotaPair && metric.label === `${windowName}_remaining_percent`
           ? quotaCapacity(percentages.get(`${windowName}_used_percent`), metric.value)
           : null
-        const metricLabel = formatMetricLabel(metric.label, provider)
+        const metricLabel = formatMetricRowLabel(metric.label, provider)
         const label = windowStatus === 'stale' ? `${metricLabel} (last known)` : metricLabel
         const percent = metricPercent(metric, provider)
         const value = capacity ? quotaCapacityLabel(capacity) : formatMetricValue(metric, provider, percent)

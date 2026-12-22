@@ -8,6 +8,7 @@ import {
   formatAge,
   formatDateTime,
   formatMetricLabel,
+  formatMetricRowLabel,
   formatMetricValue,
   formatRelativeReset,
   formatResetTime,
@@ -68,6 +69,12 @@ describe('metricPercent', () => {
 })
 
 describe('formatMetricLabel', () => {
+  it('labels a used share shown as the share left as remaining', () => {
+    expect(formatMetricRowLabel('five_hour_used_percent', 'minimax')).toBe('five hour remaining percent')
+    expect(formatMetricLabel('five_hour_used_percent', 'minimax')).toBe('five hour used percent')
+    expect(formatMetricRowLabel('used_percent', 'custom_http')).toBe('used percent')
+  })
+
   it('replaces underscores with spaces', () => {
     expect(formatMetricLabel('credits_remaining', 'firecrawl')).toBe('credits remaining')
   })
@@ -168,7 +175,7 @@ describe('overallUsageGroups', () => {
     }
     const raw = { t3_code: { windows: { five_hour: { status: 'current', resets_at: at(30), fresh_until: at(10) } } } }
     expect(labels({ source: 't3_code' }, raw, now + 11 * 60_000)[0]).toContain('(last known)')
-    expect(labels({ source: 'direct' }, {}, now)).toEqual(['five hour used percent', 'five hour limit'])
+    expect(labels({ source: 'direct' }, {}, now)).toEqual(['five hour remaining percent', 'five hour limit'])
     expect(labels({ source: 'direct' }, {}, now + 31 * 60_000)).toEqual(['five hour limit'])
   })
 

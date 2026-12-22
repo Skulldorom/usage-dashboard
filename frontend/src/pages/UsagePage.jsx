@@ -611,7 +611,7 @@ function AttentionRisks({ overview }) {
             </Stack>
             <Typography variant="body2" sx={{ mt: 0.75 }}>{currentCapacityLabel(row)}</Typography>
             <Typography variant="caption" color="text.secondary">
-              {row.reason || ''}{row.forecast_pct ? ` · projected ${formatPercent(row.forecast_pct)}` : ''}
+              {[row.reason, row.forecast_pct ? `Projected ${formatPercent(row.forecast_pct)}` : null].filter(Boolean).join(' · ')}
             </Typography>
           </Box>
         </Grid>
