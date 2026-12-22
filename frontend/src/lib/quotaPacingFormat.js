@@ -36,6 +36,7 @@ const REASONS = {
   inconsistent_window: 'the reset time does not fit the window length',
   malformed: 'the reading could not be used',
   unlimited: 'no limit applies',
+  disabled: 'collection is switched off, so no new reading arrives',
 }
 
 export const paceReason = (pace) => (pace?.reason ? REASONS[pace.reason] || 'there is not enough reliable data' : null)
@@ -86,9 +87,26 @@ const deltaText = (delta) => {
   return `${size} pp ${delta > 0 ? 'more' : 'less'} used than budget`
 }
 
+// How old the reading behind a budget pace is, once that is worth saying. The
+// budget compares an old reading with the clock now; use since then is unknown.
+function readingAge(pace) {
+  if (!pace.observationOld) return null
+  const ago = formatDuration(pace.observationAgeMs)
+  return pace.observationKind === 'last_change'
+    ? { short: `Last changed ${ago} ago`, long: `This budget pace uses the value as it last changed, ${ago} ago. Use since then is not known, so there is no estimate.` }
+    : { short: `Reading ${ago} old`, long: `This budget pace uses a reading from ${ago} ago. Use since then is not known, so there is no estimate.` }
+}
+
+const ESTIMATE_GAPS = {
+  projection_passed: 'No estimate: at the rate up to the latest reading the allowance would already be used up, so that rate no longer applies.',
+  too_early: 'No estimate yet: too little of the window had passed at the latest reading.',
+  unknown_observation: 'No estimate: the source did not say when this reading was measured.',
+}
+
 /**
  * Everything the card shows about a pace. Fields are null when they do not apply.
- * `estimate` is labelled as an estimate wherever it appears.
+ * `estimate` is labelled as an estimate wherever it appears. `readingAge` says
+ * when the budget pace rests on an old reading.
  */
 export function paceSummary(pace, now) {
   if (!pace) return null
@@ -102,9 +120,12 @@ export function paceSummary(pace, now) {
   }
   let estimate = null
   if (timed && pace.estimate) {
+    // The rate is the window's average up to its latest reading, not a forecast
+    // of how use will change.
+    const rate = `at this window's average rate up to the latest reading (${trimmed(pace.estimate.ratePercentPerHour)}% per hour)`
     estimate = pace.estimate.beforeReset
-      ? { short: `Est. empty ${formatClock(pace.estimate.exhaustsAt, now)}`, long: `Estimate: at this window's average rate so far (${trimmed(pace.estimate.ratePercentPerHour)}% per hour), the allowance runs out around ${formatClock(pace.estimate.exhaustsAt, now)}, before it resets.` }
-      : { short: 'Est. lasts to reset', long: `Estimate: at this window's average rate so far (${trimmed(pace.estimate.ratePercentPerHour)}% per hour), the allowance lasts until it resets.` }
+      ? { short: `Est. empty ${formatClock(pace.estimate.exhaustsAt, now)}`, long: `Estimate: ${rate}, the allowance runs out around ${formatClock(pace.estimate.exhaustsAt, now)}, before it resets.` }
+      : { short: 'Est. lasts to reset', long: `Estimate: ${rate}, the allowance lasts until it resets.` }
   }
   return {
     state: pace.state,
@@ -115,6 +136,8 @@ export function paceSummary(pace, now) {
     countdown,
     planning,
     estimate,
+    estimateGap: timed && !pace.estimate ? ESTIMATE_GAPS[pace.estimateReason] || null : null,
+    readingAge: timed ? readingAge(pace) : null,
     reason: paceReason(pace),
   }
 }
@@ -139,7 +162,9 @@ export function paceExplanation(pace, { remaining, used, overage } = {}, now) {
     if (pace.durationSource === 't3_code') {
       lines.push(`The ${formatWindowLength(pace.windowSeconds)} window length comes from T3 Code, which may estimate it from the plan.`)
     }
+    if (summary.readingAge) lines.push(summary.readingAge.long)
     if (summary.estimate) lines.push(summary.estimate.long)
+    else if (summary.estimateGap) lines.push(summary.estimateGap)
   } else if (pace.state === 'limit_reached') {
     lines.push('Limit reached: nothing remains until the window resets.')
   } else if (pace.state === 'not_started') {

@@ -54,6 +54,12 @@ it beside the reading (`raw.quota_windows`, not a metric) and uses it for
 [pacing](/using/quotas#pacing). Without it, the window has no pace: plans differ,
 so a session window is never assumed to be five hours.
 
+Usage percentages are clamped to 0–100% for the metrics. When clamping changed
+a value, what Codex sent is kept as `raw.quota_windows.<window>.reported_used_percent`,
+so pacing can reject a value below 0%. A usage value that is not a finite number
+(such as `NaN`) is treated as reported without a value, never as an exhausted
+window.
+
 Configure Codex as a subscription with your real commitment. Quota percentages
 are allowance state, not PAYG spend. Hermes can supply model/token workload for
 API-equivalent value when mapped to this provider.

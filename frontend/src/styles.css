@@ -1951,6 +1951,12 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   text-underline-offset: 2px;
   cursor: help;
 }
+/* An old reading behind a budget pace: a qualification, not an alarm. */
+.quota-reading-age {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: help;
+}
 /* The provider's accent tints its badge; the card itself stays neutral. */
 .provider-card .provider-logo {
   background: color-mix(in srgb, var(--provider-accent, #06c8ff) 16%, transparent);

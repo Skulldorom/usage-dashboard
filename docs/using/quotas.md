@@ -83,12 +83,28 @@ Below the bar the card shows the reset countdown and the status, plus:
 - **Even pace**: about the rate (per hour, or per day when the reset is more than
   two days away) that uses the rest evenly until the reset.
 
-Both are calculated from the clock and the reading, not reported by the provider,
-so they are shown with "≈".
 - **Est. empty** / **Est. lasts to reset**: an *estimate* from this window's own
-  average rate since it opened. It is shown only once at least 10 minutes and 5%
-  of the window have passed, and it is labelled as an estimate everywhere. It is
-  not a provider reading and not the analytics forecast.
+  average rate from its start up to the latest reading. It is labelled as an
+  estimate everywhere, and it is neither a provider reading nor the analytics
+  forecast.
+
+Budget headroom and even pace are calculated from the clock and the reading, not
+reported by the provider, so they are shown with "≈".
+
+The budget pace is clock-based: it compares the latest reading with the time
+passed now. The estimate is a rate, and it is measured at the reading, not at the
+page's clock, so a reading that is not renewed never looks like slower use. There
+is no estimate:
+
+- until at least 10 minutes and 5% of the window had passed at the reading;
+- when nothing has been used;
+- when the reading is older than 30 minutes or 10% of the window, whichever is
+  longer. The budget pace stays, labelled **Reading 45m old**, or for the Claude
+  Code collector **Last changed 1h 30m ago**. The collector only reports when a
+  value changes, and use on other devices shows up after the next report;
+- when, at that rate, the allowance would already be gone, which shows the rate
+  has changed;
+- when the source does not say when the reading was measured.
 
 The hover or focus tooltip on each bar explains the marker and every figure.
 
@@ -99,11 +115,21 @@ last-known value) when:
 
 - the reading is stale, the last refresh failed, the provider's freshness deadline
   has passed, or a T3 Code or collector window is out of date;
+- the provider is disabled, so no new reading arrives;
+- the T3 Code connection or binding is offline, paused, unconfirmed, failed or
+  bound to a changed account, or the collector is offline, revoked or its newest
+  report was rejected;
+- the reported usage is out of range, for example below 0% (Codex values the
+  dashboard clamps for its metrics are checked as Codex sent them);
 - the window has reset, is missing, or was not reported;
 - reports conflict (collector sessions disagree, or used and remaining do not add
-  up to 100% within one point);
+  up to 100% within one point, or within one point of 0% remaining when over the
+  limit);
 - the reset time is missing or unreadable, or lies further away than the window is long;
 - the window length is unknown.
+
+Each window is judged on its own: a window that has reset or gone stale does
+not stop a current sibling from being paced.
 
 Windows of providers that are never paced (see the table below) show their bar and
 countdown with no pace status at all.

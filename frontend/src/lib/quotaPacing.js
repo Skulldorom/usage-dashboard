@@ -53,9 +53,16 @@ const resetTolerance = (durationMs) => Math.max(60_000, durationMs * 0.01)
 // Used plus remaining may differ from 100 by rounding, not by more.
 const SHARE_TOLERANCE = 1
 
-// An estimate needs this much of the window behind it.
-const ESTIMATE_MIN_ELAPSED_MS = 10 * 60_000
-const ESTIMATE_MIN_ELAPSED_SHARE = 0.05
+// An estimate needs this much of the window behind its reading. A reading older
+// than the larger of maxReadingAgeMs and maxReadingAgeShare of the window is
+// "old": it still has a budget pace, labelled with its age, but no estimate,
+// since nothing says how much was used after it.
+export const ESTIMATE_LIMITS = Object.freeze({
+  minElapsedMs: 10 * 60_000,
+  minElapsedShare: 0.05,
+  maxReadingAgeMs: 30 * 60_000,
+  maxReadingAgeShare: 0.1,
+})
 
 const round = (value, places = 6) => {
   const factor = 10 ** places
@@ -113,18 +120,26 @@ function toMillis(value) {
   return Number.isFinite(time) ? time : null
 }
 
-// The used and remaining shares of a reading, or why there are none.
+// Whether a reported remaining share agrees with a reported used share. Over
+// the limit, remaining may be written as 100 - used (negative) or as 0.
+function sharesAgree(used, remaining) {
+  if (Math.abs(used + remaining - 100) <= SHARE_TOLERANCE) return true
+  return used >= 100 && Math.abs(remaining) <= SHARE_TOLERANCE
+}
+
+// The used and remaining shares of a reading, or why there are none. The
+// values are checked as reported, before anything is clamped: used below 0 or
+// remaining above 100 is no reading, and two shares that disagree are a conflict.
+// A negative remaining share is usage over the limit.
 function shares(usedInput, remainingInput) {
   const hasUsed = usedInput !== null && usedInput !== undefined
   const hasRemaining = remainingInput !== null && remainingInput !== undefined
   if (!hasUsed && !hasRemaining) return { reason: 'missing' }
   if ((hasUsed && !isNumber(usedInput)) || (hasRemaining && !isNumber(remainingInput))) return { reason: 'malformed' }
-  if ((hasUsed && usedInput < 0) || (hasRemaining && (remainingInput < 0 || remainingInput > 100))) return { reason: 'malformed' }
-  if (hasUsed && hasRemaining && usedInput <= 100 && Math.abs(usedInput + remainingInput - 100) > SHARE_TOLERANCE) {
-    return { reason: 'conflict' }
-  }
+  if ((hasUsed && usedInput < 0) || (hasRemaining && remainingInput > 100)) return { reason: 'malformed' }
+  if (hasUsed && hasRemaining && !sharesAgree(usedInput, remainingInput)) return { reason: 'conflict' }
   const used = hasUsed ? usedInput : 100 - remainingInput
-  const remaining = used >= 100 ? 0 : (hasRemaining ? remainingInput : 100 - used)
+  const remaining = used >= 100 ? 0 : Math.max(0, hasRemaining ? remainingInput : 100 - used)
   return { used: round(used), remaining: round(remaining), overage: round(Math.max(0, used - 100)) }
 }
 
@@ -145,6 +160,10 @@ function empty(reason, extra = {}) {
     windowSeconds: null,
     resetAt: null,
     estimate: null,
+    estimateReason: null,
+    observedAt: null,
+    observationAgeMs: null,
+    observationOld: null,
     ...extra,
   }
 }
@@ -165,6 +184,10 @@ export function classifyDelta(deltaPp) {
  * - `usedPercent`, `remainingPercent`: either or both, as the provider reports them.
  * - `resetAt`: when the window ends (ISO 8601 or milliseconds).
  * - `windowSeconds`: the window length from `resolveWindowDuration`.
+ * - `observedAt`: when the reading was measured (ISO 8601 or milliseconds).
+ *   Omitted, the reading counts as measured at `now`. The budget pace always
+ *   compares the reading with the clock; the estimate uses the rate up to the
+ *   reading, so a reading that is not renewed never looks like slower use.
  * - `freshness`: 'current', 'stale', 'expired', 'missing' or 'unavailable'. Only
  *   a current reading gets live pacing.
  * - `conflict`: the sources disagree about this window.
@@ -180,6 +203,7 @@ export function computeQuotaPace(input = {}, now) {
     remainingPercent = null,
     resetAt = null,
     windowSeconds = null,
+    observedAt = null,
     freshness = 'current',
     conflict = false,
     inactive = false,
@@ -195,8 +219,18 @@ export function computeQuotaPace(input = {}, now) {
 
   const share = shares(usedPercent, remainingPercent)
   if (share.reason) return empty(share.reason)
+  const observedInput = observedAt === null || observedAt === undefined ? now : toMillis(observedAt)
+  if (observedInput === null) return empty('malformed')
+  // A reading from a little in the future is clock skew, not a later reading.
+  const observedMs = Math.min(observedInput, now)
   const { used, remaining, overage } = share
-  const reading = { usedPercent: used, remainingPercent: remaining, overagePercent: overage }
+  const reading = {
+    usedPercent: used,
+    remainingPercent: remaining,
+    overagePercent: overage,
+    observedAt: observedMs,
+    observationAgeMs: now - observedMs,
+  }
 
   const resetMs = resetAt === null || resetAt === undefined ? null : toMillis(resetAt)
   const resetUnreadable = resetAt !== null && resetAt !== undefined && resetMs === null
@@ -216,7 +250,10 @@ export function computeQuotaPace(input = {}, now) {
   const seconds = validSeconds(windowSeconds)
   if (seconds === null) return empty('unknown_duration', { ...reading, ...timing })
   const durationMs = seconds * 1000
-  if (timeRemainingMs > durationMs + resetTolerance(durationMs)) {
+  const tolerance = resetTolerance(durationMs)
+  // A reset further away than the window is long, or a reading from before the
+  // window began, contradicts the window.
+  if (timeRemainingMs > durationMs + tolerance || observedMs < resetMs - durationMs - tolerance) {
     return empty('inconsistent_window', { ...reading, ...timing, windowSeconds: seconds })
   }
 
@@ -227,17 +264,36 @@ export function computeQuotaPace(input = {}, now) {
   const deltaPp = round(used - elapsedPercent)
   const hoursLeft = timeRemainingMs / 3_600_000
 
-  // Linear projection from this window's own average rate. Only the current
-  // window counts: the reading starts at 0% used when the window opens.
+  // Linear projection from this window's own average rate up to its reading.
+  // Only the current window counts: it starts at 0% used when it opens. The
+  // rate is measured at the reading, never at the page's clock, so time passing
+  // without a new reading cannot lower it.
+  const elapsedAtReadingMs = Math.max(0, durationMs - (resetMs - observedMs))
+  const observationOld = now - observedMs > Math.max(ESTIMATE_LIMITS.maxReadingAgeMs, durationMs * ESTIMATE_LIMITS.maxReadingAgeShare)
   let estimate = null
-  if (used > 0 && elapsedMs >= Math.max(ESTIMATE_MIN_ELAPSED_MS, durationMs * ESTIMATE_MIN_ELAPSED_SHARE)) {
-    const ratePerMs = used / elapsedMs
-    const exhaustsAt = Math.round(now + remaining / ratePerMs)
-    estimate = {
-      kind: 'linear_window_average',
-      ratePercentPerHour: round(ratePerMs * 3_600_000),
-      exhaustsAt: exhaustsAt < resetMs ? exhaustsAt : null,
-      beforeReset: exhaustsAt < resetMs,
+  let estimateReason = null
+  if (used <= 0) {
+    estimateReason = 'no_usage'
+  } else if (elapsedAtReadingMs < Math.max(ESTIMATE_LIMITS.minElapsedMs, durationMs * ESTIMATE_LIMITS.minElapsedShare)) {
+    estimateReason = 'too_early'
+  } else if (observationOld) {
+    estimateReason = 'old_reading'
+  } else {
+    const ratePerMs = used / elapsedAtReadingMs
+    const exhaustsAt = Math.round(observedMs + remaining / ratePerMs)
+    if (exhaustsAt <= now) {
+      // At that rate the allowance would be gone already, which the reading does
+      // not show: the rate has changed, so it says nothing about the future.
+      estimateReason = 'projection_passed'
+    } else {
+      estimate = {
+        kind: 'linear_window_average',
+        basis: 'reading',
+        observedAt: observedMs,
+        ratePercentPerHour: round(ratePerMs * 3_600_000),
+        exhaustsAt: exhaustsAt < resetMs ? exhaustsAt : null,
+        beforeReset: exhaustsAt < resetMs,
+      }
     }
   }
 
@@ -255,6 +311,8 @@ export function computeQuotaPace(input = {}, now) {
     windowSeconds: seconds,
     resetAt: resetMs,
     estimate,
+    estimateReason,
+    observationOld,
   }
 }
 

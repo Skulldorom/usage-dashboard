@@ -24,6 +24,7 @@ export default function QuotaBar({ remaining, pace, showPacing = true, accent, l
     summary ? summary.label : null,
     timed ? `${Math.round(pace.expectedRemainingPercent)}% expected` : null,
     summary?.countdown ? `resets in ${summary.countdown}` : null,
+    summary?.readingAge ? summary.readingAge.short.toLowerCase() : null,
   ].filter(Boolean).join(", ");
   return (
     <Tooltip
@@ -86,8 +87,13 @@ export function QuotaPaceDetails({ pace, showPacing = true, now, resetLabel, rel
           </span>
         )}
       </Box>
-      {summary?.timed && (summary.planning.length > 0 || summary.estimate) && (
+      {summary?.timed && (summary.planning.length > 0 || summary.estimate || summary.readingAge) && (
         <Typography variant="caption" color="text.secondary" className="quota-planning" component="p">
+          {summary.readingAge && (
+            <span className="quota-reading-age" title={summary.readingAge.long}>
+              {summary.readingAge.short}
+            </span>
+          )}
           {summary.planning.map((item) => (
             <span key={item.key}>{item.label} {item.value}</span>
           ))}

@@ -12,9 +12,12 @@ import {
 const fixtures = JSON.parse(readFileSync(new URL('./quotaPacing.fixtures.json', import.meta.url), 'utf8'))
 
 // Times in the fixtures are ISO strings; the contract returns milliseconds.
+const time = (value) => (typeof value === 'string' ? Date.parse(value) : value)
 function comparable(key, value) {
-  if (key === 'resetAt' && typeof value === 'string') return Date.parse(value)
-  if (key === 'estimate' && value) return { ...value, exhaustsAt: value.exhaustsAt === null ? null : Date.parse(value.exhaustsAt) }
+  if ((key === 'resetAt' || key === 'observedAt') && typeof value === 'string') return Date.parse(value)
+  if (key === 'estimate' && value) {
+    return { ...value, exhaustsAt: time(value.exhaustsAt), ...('observedAt' in value ? { observedAt: time(value.observedAt) } : {}) }
+  }
   return value
 }
 

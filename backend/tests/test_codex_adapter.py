@@ -351,3 +351,60 @@ def test_codex_provider_key_cannot_pose_as_a_window_length():
         {"quota_windows": {"session": {"window_seconds": 60}}, "rate_limit": {"primary_window": {"used_percent": 1}}}
     )
     assert usage.raw["quota_windows"] == {}
+
+
+@pytest.mark.parametrize("used", [float("nan"), float("inf"), float("-inf"), "nan", "NaN%", "inf"])
+def test_codex_non_finite_usage_is_missing_not_exhausted(used):
+    # Clamped, NaN used to become 100% used: a fabricated exhausted window.
+    usage = CodexAdapter.parse_usage(
+        {
+            "rate_limit": {
+                "primary_window": {"used_percent": used, "reset_at": 1787836140, "limit_window_seconds": 18000}
+            }
+        }
+    )
+    session = {metric.label: metric.value for metric in usage.metrics}
+    assert "session_remaining_percent" in session
+    assert session["session_remaining_percent"] is None
+    assert usage.raw["quota_windows"] == {"session": {"window_seconds": 18000}}
+    assert "None" not in usage.summary and "nan" not in usage.summary.lower()
+
+
+def test_codex_json_nan_literal_is_missing_not_exhausted():
+    import json
+
+    data = json.loads('{"rate_limit": {"primary_window": {"used_percent": NaN, "reset_at": 1787836140}}}')
+    usage = CodexAdapter.parse_usage(data)
+    assert {metric.label: metric.value for metric in usage.metrics}["session_remaining_percent"] is None
+
+
+@pytest.mark.parametrize(
+    ("window", "remaining", "reported"),
+    [
+        ({"used_percent": -5}, 100, -5),
+        ({"used_percent": 150}, 0, 150),
+        ({"used_percent": "120%"}, 0, 120.0),
+        ({"remaining_percent": 130}, 100, -30),
+        ({"used_percent": 40}, 60, None),
+        ({"used_percent": 100}, 0, None),
+        ({"remaining_percent": 0}, 0, None),
+    ],
+)
+def test_codex_clamped_usage_is_kept_for_pacing_only(window, remaining, reported):
+    usage = CodexAdapter.parse_usage({"rate_limit": {"primary_window": {**window, "reset_at": 1787836140}}})
+    metrics = {metric.label: metric.value for metric in usage.metrics}
+    # The metric keeps its clamped meaning for analytics, health and alerts.
+    assert metrics["session_remaining_percent"] == remaining
+    expected = {} if reported is None else {"session": {"reported_used_percent": reported}}
+    assert usage.raw["quota_windows"] == expected
+    assert not any("reported_used" in label for label in metrics)
+
+
+def test_codex_provider_key_cannot_pose_as_a_clamped_value():
+    usage = CodexAdapter.parse_usage(
+        {
+            "quota_windows": {"session": {"reported_used_percent": -1}},
+            "rate_limit": {"primary_window": {"used_percent": 30}},
+        }
+    )
+    assert usage.raw["quota_windows"] == {}

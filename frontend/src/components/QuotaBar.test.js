@@ -59,6 +59,35 @@ describe('QuotaPaceDetails', () => {
     expect(html).toContain('in 2h 30m')
   })
 
+  it('says when the budget pace rests on an old reading, and gives no estimate', () => {
+    const old = { ...computeQuotaPace({ usedPercent: 50, resetAt: reset, windowSeconds: 18000, observedAt: NOW - 90 * 60_000 }, NOW), observationKind: 'last_change' }
+    const html = details({ pace: old })
+    expect(html).toContain('Last changed 1h 30m ago')
+    expect(html).not.toContain('Est.')
+    expect(render({ remaining: 50, pace: old })).toContain('aria-valuetext="50% remaining, On pace, 50% expected, resets in 2h 30m, last changed 1h 30m ago"')
+    const lines = paceExplanation(old, { remaining: 50 }, NOW).join(' ')
+    expect(lines).toContain('uses the value as it last changed, 1h 30m ago. Use since then is not known, so there is no estimate.')
+    const polled = computeQuotaPace({ usedPercent: 50, resetAt: reset, windowSeconds: 18000, observedAt: NOW - 45 * 60_000 }, NOW)
+    expect(details({ pace: polled })).toContain('Reading 45m old')
+  })
+
+  it('shows no age for a recent reading and words the estimate by its basis', () => {
+    const recent = computeQuotaPace({ usedPercent: 60, resetAt: reset, windowSeconds: 18000, observedAt: NOW - 10 * 60_000 }, NOW)
+    expect(details({ pace: recent })).not.toMatch(/Reading .* old|Last changed/)
+    expect(paceExplanation(recent, { remaining: 40 }, NOW).join(' ')).toContain("at this window's average rate up to the latest reading")
+  })
+
+  it('explains why a projection that has already passed is not shown', () => {
+    const passed = computeQuotaPace({ usedPercent: 90, resetAt: reset, windowSeconds: 18000, observedAt: NOW - 20 * 60_000 }, NOW)
+    expect(passed.estimateReason).toBe('projection_passed')
+    expect(paceExplanation(passed, { remaining: 10 }, NOW).join(' ')).toContain('the allowance would already be used up, so that rate no longer applies')
+  })
+
+  it('says when pacing stops because collection is off', () => {
+    const off = { ...computeQuotaPace({ usedPercent: 30, resetAt: reset, windowSeconds: 18000, freshness: 'stale' }, NOW), reason: 'disabled' }
+    expect(details({ pace: off })).toContain('collection is switched off, so no new reading arrives')
+  })
+
   it('leaves out headroom that would round to nothing', () => {
     expect(details({ pace: pace(49.97) })).not.toContain('Budget headroom')
   })
