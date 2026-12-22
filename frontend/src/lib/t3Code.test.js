@@ -136,7 +136,7 @@ describe('provider card', () => {
   it('names T3 Code as the source and keeps its times for the status details', () => {
     const output = text(render(UsageCard, { item: item({ session: window('current') }, metrics) }))
     expect(output).toContain('Via T3 Code')
-    expect(output).toContain('60% remaining')
+    expect(output).toContain('60% left')
     expect(output).not.toContain('Imported')
   })
 
@@ -155,11 +155,11 @@ describe('provider card', () => {
     Object.assign(claude.config, { provider: 'claude_code', pricing_model: 'subscription', subscription_amount: 100, billing_cadence: 'monthly' })
     const output = text(render(UsageCard, { item: claude }))
     expect(output).toContain('Claude Code')
-    expect(output).toContain('25% used / 75% remaining')
+    expect(output).toContain('75% left')
     expect(output).toContain('Stale: last known value.')
     expect(output).toContain('This window has reset.')
-    expect(output).toContain('Weekly usage limit · Opus')
-    expect(output).toContain('30% used / 70% remaining')
+    expect(output).toContain('Weekly Usage Limit · Opus')
+    expect(output).toContain('70% left')
     expect(output).toContain('Subscription commitment: 100.00 USD / month')
     expect(output).not.toContain('42%')
     expect(output).not.toContain('Waiting for the collector')
@@ -169,10 +169,10 @@ describe('provider card', () => {
     const claude = item({ five_hour: window('current') }, [{ label: 'five_hour_used_percent', value: 25 }])
     claude.config.provider = 'claude_code'
     const output = text(render(UsageCard, { item: claude }))
-    expect(output).toContain('Weekly usage limit Unavailable')
+    expect(output).toContain('Weekly Usage Limit Unavailable')
     expect(output).toContain('T3 Code has no quota reading for this window yet.')
-    expect(output.match(/25% used \/ 75% remaining/g)).toHaveLength(1)
-    expect(output).not.toContain('100% remaining')
+    expect(output.match(/75% left/g)).toHaveLength(1)
+    expect(output).not.toContain('100% left')
   })
 
   it('leaves direct providers unlabelled', () => {
@@ -187,7 +187,7 @@ describe('provider card', () => {
     stale.health = { status: 'stale', is_stale: true }
     const output = text(render(UsageCard, { item: stale }))
     expect(output).toContain('Stale: last known value.')
-    expect(output).toContain('60% remaining')
+    expect(output).toContain('60% left')
     expect(output).not.toContain('latest refresh failed')
   })
 

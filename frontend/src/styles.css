@@ -119,10 +119,6 @@ input {
 .brand-mark {
   width: 45px;
   height: 42px;
-  padding: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.035);
   object-fit: contain;
   flex: 0 0 auto;
 }
@@ -2027,7 +2023,6 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 :root[data-theme="light"] .mobile-brand strong { color: #17131f; }
 :root[data-theme="light"] .brand-lockup span,
 :root[data-theme="light"] .sidebar-copyright { color: #6b6578; }
-:root[data-theme="light"] .brand-mark { background: #f4f5f9; border-color: rgba(23, 19, 31, 0.08); }
 :root[data-theme="light"] .nav-link,
 :root[data-theme="light"] .nav-submenu-link { color: #5b5568; }
 :root[data-theme="light"] .nav-link:hover,

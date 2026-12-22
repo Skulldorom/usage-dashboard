@@ -36,6 +36,7 @@ import {
   metricBarPercent,
   formatDateTime,
   formatMetricLabel,
+  formatMetricRowLabel,
   formatMetricValue,
   inResetWindow,
   metricPercent,
@@ -273,7 +274,7 @@ function UsageHistory({ config, latest }) {
                   variant="body2"
                   sx={{ textTransform: "capitalize" }}
                 >
-                  {formatMetricLabel(selected.label, config.provider)}
+                  {formatMetricLabel(selected.label)}
                 </Typography>
                 <Typography
                   variant="caption"
@@ -285,7 +286,7 @@ function UsageHistory({ config, latest }) {
               </Stack>
               <Sparkline
                 points={points}
-                label={`${formatMetricLabel(selected.label, config.provider)} history`}
+                label={`${formatMetricLabel(selected.label)} history`}
               />
               {first && last && (
                 <Typography variant="caption" color="text.secondary">
@@ -669,7 +670,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
                       sx={{ justifyContent: "space-between" }}
                     >
                       <Typography className="metric-label" variant="body2">
-                        {formatMetricLabel(metric.label, config.provider)}
+                        {formatMetricRowLabel(metric.label, config.provider)}
                       </Typography>
                       <Typography className="metric-value" variant="body2">
                         {value}
@@ -678,7 +679,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
                     {bar !== null && (
                       <GraphProgress
                         value={bar}
-                        title={`${displayName} · ${formatMetricLabel(metric.label, config.provider)}: ${value}`}
+                        title={`${displayName} · ${formatMetricRowLabel(metric.label, config.provider)}: ${value}`}
                         accent={accent}
                         sx={{ mt: 1 }}
                       />

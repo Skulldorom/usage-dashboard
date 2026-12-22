@@ -22,7 +22,7 @@ const snapshot = (used, resetAt, status = 'recently_changed') => ({
 describe('claudeCodeLimitSections', () => {
   it('keeps a genuine zero and marks the missing window unavailable', () => {
     const [five, weekly] = claudeCodeLimitSections(snapshot(0, '2030-01-01T01:00:00Z'), now)
-    expect(five).toMatchObject({ remaining: 100, remainingLabel: '0% used / 100% remaining', relativeLabel: 'in 1h' })
+    expect(five).toMatchObject({ remaining: 100, remainingLabel: '100% left', relativeLabel: 'in 1h' })
     expect(weekly).toMatchObject({ status: 'unavailable', remaining: null, remainingLabel: 'Unavailable', resetLabel: null })
   })
 

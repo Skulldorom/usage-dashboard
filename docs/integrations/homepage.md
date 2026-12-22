@@ -56,10 +56,15 @@ The `list` array contains one flat object per enabled provider config:
 - `label` → left side (for example `DeepSeek` for one configuration, or
   `DeepSeek - work` and `DeepSeek - personal` when duplicate configurations
   need disambiguation)
-- `value` → right side (prefers remaining credits/usage, then percent-used, then
+- `value` → right side (prefers remaining credits/usage, then percentage left, then
   summary fallback)
 
-Claude Code rows read like `Session/5h 76.5% • Weekly 59% (stale)`. Each window
+Percentage quotas read as whole percentages left, with short window names to
+suit narrow widgets: `Session` is the 5-hour window, then `Weekly`, `Monthly`,
+and `Credit limit`. Overage and conflicting used/left reports are kept, as in
+`Weekly 0% left · 6% over limit`.
+
+Claude Code rows read like `Session 77% left • Weekly 59% left (stale)`. Each window
 has its own note: `(last known)`, `(stale)`, or `(uncertain)`. A window that is
 over reads `reset`, and a missing one is left out. `(collector offline)` or
 `(disconnected)` at the end applies to the whole row. When neither window is

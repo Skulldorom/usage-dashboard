@@ -56,7 +56,7 @@ it('describes quota bars with usage, remaining, status, reset, and source', () =
     label: 'weekly', used_pct: 77, remaining_pct: 23,
     reset_at: '2026-09-10T08:39:00Z', source: 'provider_native',
   })
-  expect(label).toContain('Weekly · 77% used · 23% remaining · warning')
+  expect(label).toContain('Weekly · 23% left · warning')
   expect(label).toContain('Resets')
   expect(label).toContain('provider native')
 })

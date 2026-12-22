@@ -1,3 +1,4 @@
+import { quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
 // Pure formatting/data-shaping helpers for the Usage analytics page, extracted
 // so filter/format logic is unit-testable without rendering React components.
 import { parseTimestamp } from './quotaPacing.js'
@@ -303,12 +304,16 @@ export function riskRows(overview) {
   return sortedCapacityProviders(overview?.providers).filter((provider) => provider.utilization_pct >= 70)
 }
 
-export function utilizationOverflowLabel(provider) {
-  const utilization = provider?.utilization_pct
-  if (typeof utilization !== 'number') return ''
-  const overage = typeof provider?.overage_pct === 'number' ? provider.overage_pct : Math.max(0, utilization - 100)
-  if (overage > 0) return `${formatPercent(utilization)} used · ${formatPercent(overage)} over allowance`
-  return `${formatPercent(utilization)} used`
+// A quota row's current capacity: the share left, derived from the share used
+// when only that is reported. Null when neither share is known.
+export function currentCapacity({ utilization_pct, remaining_pct, overage_pct } = {}) {
+  const capacity = quotaCapacity(utilization_pct, remaining_pct)
+  return capacity && { ...capacity, overage: Number.isFinite(overage_pct) ? overage_pct : capacity.overage }
+}
+
+export function currentCapacityLabel(row) {
+  const capacity = currentCapacity(row)
+  return capacity ? quotaCapacityLabel(capacity) : ''
 }
 
 export function utilizationChartScale(comparison) {

@@ -15,7 +15,7 @@ it('keeps connection health, range quality and quota apart', () => {
   expect(html).toContain('aria-label="OpenAI Codex status: Live"')
   expect(html).toContain('health-dot-live')
   expect(html).toContain('Range data incomplete')
-  expect(html).toContain('100% used')
+  expect(html).toContain('0% left')
 })
 
 it('claims nothing about a connection it knows nothing about', () => {
@@ -38,12 +38,12 @@ it('renders remaining-only readings and preserves overage in visible and accessi
   const renderWindow = (window) => renderToString(React.createElement(QuotaWindow, { window: { label: 'weekly', ...window } }))
   const remainingOnly = renderWindow({ remaining_pct: 47 })
   expect(remainingOnly).toContain('aria-valuenow="47"')
-  expect(remainingOnly).toContain('aria-valuetext="47% remaining"')
-  expect(remainingOnly).toContain('53% used / 47% remaining')
+  expect(remainingOnly).toContain('aria-valuetext="47% left"')
+  expect(remainingOnly).toContain('47% left')
   const overage = renderWindow({ used_pct: 104, remaining_pct: 0 })
-  expect(overage).toContain('104% used / 0% remaining / 4% over limit')
+  expect(overage).toContain('0% left · 4% over limit')
   expect(overage).toContain('aria-valuenow="0"')
-  expect(overage).toContain('aria-valuetext="0% remaining"')
+  expect(overage).toContain('aria-valuetext="0% left · 4% over limit"')
 })
 
 it('hides retained quota values and the bar after the reset deadline', () => {

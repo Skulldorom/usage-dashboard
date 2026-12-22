@@ -1,3 +1,4 @@
+import { formatPercent, quotaCapacityLabel } from "../lib/quotaCapacity.js";
 import { Box, Tooltip, Typography } from "@mui/material";
 import { isTimedPace } from "../lib/quotaPacing.js";
 import { formatDuration, paceExplanation, paceSummary } from "../lib/quotaPacingFormat.js";
@@ -17,12 +18,16 @@ export default function QuotaBar({ remaining, pace, showPacing = true, accent, l
   const timed = showPacing && isTimedPace(pace);
   const marker = timed ? clamp(pace.expectedRemainingPercent) : null;
   const shownPace = showPacing ? pace : null;
-  const lines = paceExplanation(shownPace, { remaining, ...details }, now);
+  const capacityLabel = quotaCapacityLabel({ remaining, overage: details?.overage });
+  const lines = [
+    `${capacityLabel}. The filled part of the bar is what remains; the striped part is used.`,
+    ...paceExplanation(shownPace, {}, now),
+  ];
   const summary = shownPace ? paceSummary(shownPace, now) : null;
   const valueText = [
-    `${Math.round(remaining)}% remaining`,
+    capacityLabel,
     summary ? summary.label : null,
-    timed ? `${Math.round(pace.expectedRemainingPercent)}% expected` : null,
+    timed ? `${formatPercent(pace.expectedRemainingPercent)} expected` : null,
     summary?.countdown ? `resets in ${summary.countdown}` : null,
     summary?.readingAge ? summary.readingAge.short.toLowerCase() : null,
   ].filter(Boolean).join(", ");

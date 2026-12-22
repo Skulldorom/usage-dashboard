@@ -1,4 +1,4 @@
-import { quotaCapacity } from './quotaCapacity.js'
+import { quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
 import { compactNumber, formatMoney, providerNameWithLabel } from './analyticsFormat.js'
 import { formatResetTime } from './usageFormat.js'
 
@@ -140,13 +140,11 @@ export function quotaTooltipLabel(window) {
   const label = String(window?.label || 'Quota').replace(/^./, (letter) => letter.toUpperCase())
   const capacity = quotaCapacity(window?.used_pct, window?.remaining_pct)
   if (!capacity) return `${label} · Quota unavailable · ${status}`
-  const { used, remaining, overage } = capacity
-  const excess = overage > 0 ? ` · ${Math.round(overage)}% over limit` : ''
   const resetLabel = formatResetTime(window.reset_at)
   const reset = resetLabel ? ` · Resets ${resetLabel}` : ''
   const conflict = quotaConflictNote(window)
   const source = window.source ? ` · ${window.source.replaceAll('_', ' ')}` : ''
-  return `${label} · ${Math.round(used)}% used · ${Math.round(remaining)}% remaining${excess} · ${status}${reset}${source}${conflict ? ` · ${conflict}` : ''}`
+  return `${label} · ${quotaCapacityLabel(capacity)} · ${status}${reset}${source}${conflict ? ` · ${conflict}` : ''}`
 }
 
 export function billingLabel(row) {

@@ -142,7 +142,7 @@ describe('direct quota windows', () => {
     expect(sections.map(({ key, status, remaining }) => [key, status, remaining])).toEqual([['session', 'expired', null], ['weekly', 'current', 70]])
     const result = providerHealth(item, later)
     expect(result).toMatchObject({ level: 'degraded', title: 'Partly out of date' })
-    expect(result.windows).toEqual([{ title: '5 hour usage limit', note: 'Has reset; waiting for a new reading' }])
+    expect(result.windows).toEqual([{ title: '5-Hour Usage Limit', note: 'Has reset; waiting for a new reading' }])
   })
 
   it('has nothing left once every window reset', () => {
@@ -175,7 +175,7 @@ describe('missing quota windows', () => {
     const item = direct('codex', [...session, ...weekly], partial)
     const result = providerHealth(item, NOW)
     expect(result).toMatchObject({ level: 'degraded', title: 'Incomplete' })
-    expect(result.windows).toEqual([{ title: 'Weekly usage limit', note: 'Expected, but its usage is missing' }])
+    expect(result.windows).toEqual([{ title: 'Weekly Usage Limit', note: 'Expected, but its usage is missing' }])
     expect(quotaDisplay(item, NOW).sections[1]).toMatchObject({ status: 'missing', remaining: null, remainingLabel: 'Unavailable' })
   })
 
@@ -262,7 +262,7 @@ describe('current quota windows for the usage page', () => {
   it('takes values, resets and freshness from the latest reading', () => {
     const item = direct('codex', metrics)
     const [session, weekly] = currentQuotaWindows(item, rows, NOW)
-    expect(session).toMatchObject({ label: 'session', source: 'snapshot', used_pct: 60, remaining_pct: 40, reset_at: at(10 * MINUTE), is_expired: false, is_stale: false })
+    expect(session).toMatchObject({ label: '5-Hour Usage Limit', source: 'snapshot', used_pct: 60, remaining_pct: 40, reset_at: at(10 * MINUTE), is_expired: false, is_stale: false })
     expect(weekly).toMatchObject({ used_pct: 100, remaining_pct: 0 })
     expect(currentQuotaWindows(item, rows, NOW + 11 * MINUTE)[0]).toMatchObject({ used_pct: null, reset_at: null, is_expired: true, is_stale: false })
     expect(currentQuotaWindows(item, rows, NOW + 116 * MINUTE)[1]).toMatchObject({ used_pct: 100, is_stale: true })
@@ -270,7 +270,7 @@ describe('current quota windows for the usage page', () => {
 
   it('shows a window that appeared since, and no old value for one that is gone', () => {
     const windows = currentQuotaWindows(direct('codex', metrics.slice(2)), rows.slice(0, 1), NOW)
-    expect(windows.map(({ label, used_pct }) => [label, used_pct])).toEqual([['session', null], ['weekly', 100]])
+    expect(windows.map(({ label, used_pct }) => [label, used_pct])).toEqual([['session', null], ['Weekly Usage Limit', 100]])
   })
 
   it('reads windows that have no section, and quotas in money or credits', () => {
@@ -292,7 +292,7 @@ describe('current quota windows for the usage page', () => {
       item.latest.raw = { collector: { state: 'last_known', connection: 'connected', uncertain: true, windows: { five_hour: window }, ...view } }
       return currentQuotaWindows(item, [], NOW)
     }
-    expect(claude({}, health())).toEqual([expect.objectContaining({ label: '5h', used_pct: 30, is_stale: false, is_uncertain: true, conflicting_used_pct: 20 })])
+    expect(claude({}, health())).toEqual([expect.objectContaining({ label: '5-Hour Usage Limit', used_pct: 30, is_stale: false, is_uncertain: true, conflicting_used_pct: 20 })])
     expect(claude({ state: 'collector_offline', connection: 'offline' }, health('stale'))[0].is_stale).toBe(true)
   })
 })
@@ -325,7 +325,7 @@ describe('T3 Code', () => {
     const item = t3({ session: window('current'), weekly: window('stale'), monthly: window('expired', { resets_at: at(-HOUR) }) }, { state: 'partly_stale', message: 'Some quota windows have reset or are out of date' }, health('stale'))
     const result = providerHealth(item, NOW)
     expect(result).toMatchObject({ level: 'degraded', title: 'Partly out of date', critical: null })
-    expect(result.windows.map(({ title }) => title)).toEqual(['Weekly usage limit', 'Monthly usage limit'])
+    expect(result.windows.map(({ title }) => title)).toEqual(['Weekly Usage Limit', 'Monthly Usage Limit'])
   })
 
   it('is unavailable when every window expired, and recovers with a new reading', () => {
@@ -353,12 +353,12 @@ describe('T3 Code', () => {
     expect(providerHealth(item, NOW)).toMatchObject({ level: 'live', steady: false, title: 'Live', windows: [] })
     expect(quotaDisplay(item, NOW).metrics).toEqual([])
     expect(currentAlerts(item, NOW).state).toBe('warning')
-    expect(currentQuotaWindows(item, [], NOW).map(({ label, used_pct }) => [label, used_pct])).toEqual([['5h', 40], ['weekly', 40], ['Weekly usage limit · Opus', 40]])
+    expect(currentQuotaWindows(item, [], NOW).map(({ label, used_pct }) => [label, used_pct])).toEqual([['5-Hour Usage Limit', 40], ['Weekly Usage Limit', 40], ['Weekly Usage Limit · Opus', 40]])
 
     const later = NOW + 3 * MINUTE
     const result = providerHealth(item, later)
     expect(result).toMatchObject({ level: 'degraded', title: 'Partly out of date' })
-    expect(result.windows).toEqual([{ title: 'Weekly usage limit · Opus', note: 'Out of date, last changed or reported 13 minutes ago' }])
+    expect(result.windows).toEqual([{ title: 'Weekly Usage Limit · Opus', note: 'Out of date, last changed or reported 13 minutes ago' }])
     expect(currentAlerts(item, later).state).toBe('normal')
     expect(providerHealth(item, NOW + 3 * HOUR).level).toBe('unavailable')
   })
@@ -389,7 +389,7 @@ describe('Claude Code collector', () => {
     expect(fact(result, 'Collector last seen')).toBeTruthy()
     expect(fact(result, 'Last Claude Code report')).toBeTruthy()
     expect(fact(result, 'Weekly quota last changed')).toBe('Never')
-    expect(result.windows).toEqual([{ title: 'Weekly usage limit', note: 'Not reported' }])
+    expect(result.windows).toEqual([{ title: 'Weekly Usage Limit', note: 'Not reported' }])
   })
 
   it('neither warns about a normal pause nor takes a heartbeat for fresh quota', () => {
@@ -402,7 +402,7 @@ describe('Claude Code collector', () => {
     expect(idle.guidance).toContain('does not prove that the quota is current')
     expect(fact(idle, 'Collector')).toBe('Connected')
     expect(fact(idle, 'Last Claude Code report')).not.toBe(fact(idle, 'Weekly quota last changed'))
-    expect(idle.windows).toEqual([{ title: 'Weekly usage limit', note: 'No recent change, last changed 10 minutes ago' }])
+    expect(idle.windows).toEqual([{ title: 'Weekly Usage Limit', note: 'No recent change, last changed 10 minutes ago' }])
   })
 
   it('goes from live to idle to stale on an open page, and back with a new value', () => {

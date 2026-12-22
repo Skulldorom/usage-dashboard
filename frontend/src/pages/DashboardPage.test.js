@@ -137,7 +137,7 @@ it("replaces the value of a direct window that reset", async () => {
   })]);
   await render();
   expect(level(cards()[0])).toBe("degraded");
-  expect(cards()[0].textContent).toContain("70% remaining");
+  expect(cards()[0].textContent).toContain("70% left");
   expect(container.textContent).not.toMatch(/40%/);
 });
 
@@ -293,9 +293,9 @@ it("renders every card when one quota window carries a malformed conflict or an 
   expect(cards()).toHaveLength(3);
   const [claude, codex] = cards();
   expect(claude.textContent).toContain("Uncertain: reports for this window disagree");
-  expect(claude.textContent).toContain("20% used / 80% remaining");
-  expect(codex.textContent).toContain("70% remaining");
-  expect(codex.textContent).toContain("55% remaining");
+  expect(claude.textContent).toContain("80% left");
+  expect(codex.textContent).toContain("70% left");
+  expect(codex.textContent).toContain("55% left");
   expect(container.textContent).not.toMatch(/NaN|Invalid Date|undefined/);
 });
 

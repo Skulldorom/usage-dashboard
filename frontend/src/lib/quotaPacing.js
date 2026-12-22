@@ -154,7 +154,7 @@ export function parseTimestamp(value) {
 
 // Whether a reported remaining share agrees with a reported used share. Over
 // the limit, remaining may be written as 100 - used (negative) or as 0.
-function sharesAgree(used, remaining) {
+export function sharesAgree(used, remaining) {
   if (Math.abs(used + remaining - 100) <= SHARE_TOLERANCE) return true
   return used >= 100 && Math.abs(remaining) <= SHARE_TOLERANCE
 }

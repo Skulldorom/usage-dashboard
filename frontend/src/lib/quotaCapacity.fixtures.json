@@ -1,0 +1,23 @@
+{
+  "contract": "usage-dashboard/quota-capacity-label",
+  "version": 1,
+  "notes": "Shared cases for the percentage quota text: quotaCapacityLabel(quotaCapacity(used, remaining)) in frontend/src/lib/quotaCapacity.js, quota_left_text in backend/app/core/quota_format.py and the extension's figure labels. A null share was not reported.",
+  "cases": [
+    { "name": "normal", "used": 31, "remaining": 69, "expected": "69% left" },
+    { "name": "used share only", "used": 22, "remaining": null, "expected": "78% left" },
+    { "name": "remaining share only", "used": null, "remaining": 39, "expected": "39% left" },
+    { "name": "fractional rounds half up", "used": 30.5, "remaining": 69.5, "expected": "70% left" },
+    { "name": "fractional remaining only", "used": null, "remaining": 64.5, "expected": "65% left" },
+    { "name": "fractional below half", "used": 0.4, "remaining": null, "expected": "100% left" },
+    { "name": "full allowance", "used": 0, "remaining": 100, "expected": "100% left" },
+    { "name": "nothing left", "used": 100, "remaining": 0, "expected": "0% left" },
+    { "name": "within the one-point tolerance", "used": 30, "remaining": 71, "expected": "71% left" },
+    { "name": "over limit, used share only", "used": 105, "remaining": null, "expected": "0% left · 5% over limit" },
+    { "name": "over limit, remaining written as zero", "used": 104, "remaining": 0, "expected": "0% left · 4% over limit" },
+    { "name": "over limit, remaining written as negative", "used": 105, "remaining": -5, "expected": "0% left · 5% over limit" },
+    { "name": "over limit, remaining share only", "used": null, "remaining": -5, "expected": "0% left · 5% over limit" },
+    { "name": "fractional overage", "used": 105.5, "remaining": null, "expected": "0% left · 6% over limit" },
+    { "name": "conflicting shares", "used": 28, "remaining": 64.5, "expected": "65% left · Conflicting reading: reported 28% used and 65% left" },
+    { "name": "conflicting shares over limit", "used": 105.5, "remaining": 15, "expected": "0% left · 6% over limit · Conflicting reading: reported 106% used and 15% left" }
+  ]
+}

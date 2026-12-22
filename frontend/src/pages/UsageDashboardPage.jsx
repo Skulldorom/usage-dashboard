@@ -1,4 +1,4 @@
-import { quotaCapacity } from '../lib/quotaCapacity.js'
+import { quotaCapacity, quotaCapacityLabel } from '../lib/quotaCapacity.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import {
@@ -72,10 +72,7 @@ export function QuotaWindow({ window, provider, displayOptions = DEFAULT_DISPLAY
   })
   const status = expired ? 'unavailable' : quotaStatus(window)
   const capacity = expired ? null : quotaCapacity(window.used_pct, window.remaining_pct)
-  const overage = capacity?.overage > 0 ? ` / ${Math.round(capacity.overage)}% over limit` : ''
-  const label = capacity
-    ? `${Math.round(capacity.used)}% used${capacity.overage > 0 || window.used_pct == null ? ` / ${Math.round(capacity.remaining)}% remaining` : ''}${overage}`
-    : 'Unavailable'
+  const label = capacity ? quotaCapacityLabel(capacity) : 'Unavailable'
   const tooltip = quotaTooltipLabel(window)
   const conflict = expired ? null : quotaConflictNote(window)
   const pace = expired ? null : window.pace || null
