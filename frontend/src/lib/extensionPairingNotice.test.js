@@ -113,6 +113,17 @@ describe('extensionPairingNotice', () => {
     expect(text).toContain('manual setup')
   })
 
+  it('shows this tab\'s own result while another tab\'s attempt is still running', () => {
+    const notice = extensionPairingNotice(state({ protocol: 1, outcome: 'connected', recovery: recovery(), recoveryElsewhere: 'possible' }), origin)
+    expect(notice).toMatchObject({ severity: 'success', text: expect.stringContaining('Extension connected') })
+    expect(notice.notes).toContain('Extension pairing is also running in another tab of this dashboard.')
+  })
+
+  it('mentions further tracked records', () => {
+    const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery({ kind: 'unused' }), recoveryPending: 1 }, origin)
+    expect(notice.notes.join(' ')).toContain('Another pairing attempt also has a token to track')
+  })
+
   it('says recovery may still be running elsewhere without Web Locks', () => {
     const notice = extensionPairingNotice({ ...initialPairingState, recovery: recovery(), recoveryElsewhere: 'possible' }, origin)
     expect(notice).toMatchObject({ actions: [], text: expect.stringContaining('may still be running') })

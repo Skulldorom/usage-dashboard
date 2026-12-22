@@ -80,6 +80,7 @@ const NOT_DURABLE = 'This browser could not save the latest state of this token,
 const RECOVERY_VIEWS = {
   'other-tab': 'Pairing is running in another tab of this dashboard. Try again when it has finished.',
   'request-failed': 'The token list could not be loaded. Try again.',
+  changed: 'This token\'s record changed in another tab while checking, so nothing was done. Review it again.',
   'revoke-failed': 'Revoking the token failed. Retry, or revoke it under API tokens.',
   'not-found': 'No token with that name exists. If one appears under API tokens later, revoke it there.',
   'duplicate-names': 'More than one token has this name, so the dashboard will not choose one. Review them under API tokens.',
@@ -96,6 +97,11 @@ function recoveryNotice(state, origin) {
   const view = RECOVERY_VIEWS[state.recoveryView]
   const notes = view ? [view] : []
   if (state.recoveryDurable === false) notes.push(NOT_DURABLE)
+  if (state.recoveryPending > 0) {
+    notes.push(state.recoveryPending === 1
+      ? 'Another pairing attempt also has a token to track; it is shown after this one.'
+      : `${state.recoveryPending} other pairing attempts also have tokens to track; they are shown after this one.`)
+  }
   const protocolLabel = recovery.protocol === 2 ? 'Secure pairing' : 'Legacy pairing'
   const busy = state.recoveryBusy
 
@@ -103,7 +109,7 @@ function recoveryNotice(state, origin) {
     return {
       severity: 'info', protocolLabel, busy: true, notes: [], actions: [],
       text: state.recoveryElsewhere === 'possible'
-        ? 'Extension pairing may still be running in another tab of this dashboard. Recovery options appear here within four minutes, once it cannot still be running.'
+        ? 'Extension pairing may still be running in another tab of this dashboard. Recovery options appear here when it finishes, or about a minute after its tab closes.'
         : 'Extension pairing is running in another tab of this dashboard. This tab updates when it finishes.',
     }
   }
@@ -172,7 +178,9 @@ export function extensionPairingNotice(state, origin) {
   const progress = PROGRESS[state.phase]
   if (progress) return { severity: 'info', busy: true, protocolLabel, text: progress(state, origin), notes: [] }
 
-  if (state.recovery) {
+  // Another tab's attempt is still running: show this tab's own result first.
+  const elsewhere = state.recovery && state.recoveryElsewhere && state.phase === 'done' && state.outcome !== 'ambiguous'
+  if (state.recovery && !elsewhere) {
     const notice = recoveryNotice(state, origin)
     // Keep the failure that led here visible above the recovery guidance.
     if (state.phase === 'done' && state.outcome !== 'ambiguous' && OUTCOMES[state.code] && state.code !== 'recovery-required') {
@@ -188,6 +196,7 @@ export function extensionPairingNotice(state, origin) {
 
   if (state.phase === 'idle') return null
   const notes = state.tokenRevoked ? ['The unused token created for this attempt was revoked.'] : []
+  if (elsewhere && state.code !== 'other-tab') notes.push('Extension pairing is also running in another tab of this dashboard.')
 
   if (state.outcome === 'connected') {
     const text = state.protocol === 2

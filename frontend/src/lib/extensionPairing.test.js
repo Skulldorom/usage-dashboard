@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CONFIRM_GRACE_MS, createExtensionPairing, hasUnresolvedToken } from './extensionPairing.js'
-import { RECOVERY_KEY, createRecoveryStore } from './extensionPairingRecovery.js'
+import { RECOVERY_KEY, createRecoveryStore, recoveryKey } from './extensionPairingRecovery.js'
 
 const CHALLENGE = '123e4567-e89b-42d3-a456-426614174000'
 const NAME = 'Chrome / Brave extension · pairing ABC123'
@@ -60,10 +60,17 @@ function scriptedPort(replies) {
 function memoryStorage() {
   const data = new Map()
   return {
+    data,
+    get length() { return data.size },
+    key: (index) => [...data.keys()][index] ?? null,
     getItem: (key) => (data.has(key) ? data.get(key) : null),
     setItem: (key, value) => data.set(key, String(value)),
     removeItem: (key) => data.delete(key),
-    raw: () => data.get(RECOVERY_KEY),
+    /** All recovery records, concatenated (undefined when there are none). */
+    raw: () => {
+      const values = [...data].filter(([key]) => key.startsWith(RECOVERY_KEY)).map(([, value]) => value)
+      return values.length ? values.join('\n') : undefined
+    },
   }
 }
 
@@ -382,23 +389,25 @@ describe('recovery', () => {
     expect(ctx.pairing.getState()).toMatchObject({ recovery: { kind: 'sent' }, recoveryView: 'not-used-since' })
   })
 
-  it('without Web Locks, treats a recent record from another tab as possibly live', async () => {
+  it('without Web Locks, holds back a running attempt\'s record in other tabs but not a finished one', async () => {
     let clock = Date.parse('2026-12-22T10:00:00Z')
     const storage = memoryStorage()
     const api = fakeApi()
+    const port = scriptedPort([challenge, 'silent'])
     const tabA = createExtensionPairing({
-      bridge: { detect: vi.fn(async () => ({ status: 'available', protocol: 2, target })), openPairingPort: () => scriptedPort([challenge, { disconnected: true }]) },
+      bridge: { detect: vi.fn(async () => ({ status: 'available', protocol: 2, target })), openPairingPort: () => port },
       api, locks: null, log: vi.fn(), settleMs: 0, now: () => clock,
       store: createRecoveryStore(storage), tokenName: () => NAME,
     })
-    await tabA.start({ tokenPayload: { name: 'x', scopes: [] } })
-    // The tab that wrote the record may act on it.
-    expect(tabA.getState()).toMatchObject({ recovery: { kind: 'sent' }, recoveryElsewhere: false })
+    const running = tabA.start({ tokenPayload: { name: 'x', scopes: [] } })
+    await vi.waitFor(() => expect(tabA.getState().phase).toBe('confirming'))
     const tabB = createExtensionPairing({ bridge: {}, api, locks: null, log: vi.fn(), now: () => clock, store: createRecoveryStore(storage) })
-    await tabB.checkRecovery()
-    expect(tabB.getState().recoveryElsewhere).toBe('possible')
-    expect(api.apiTokens).toHaveBeenCalledTimes(1)
-    clock += 5 * 60 * 1000
+    await tabB.revokeRecoveredToken()
+    expect(tabB.getState()).toMatchObject({ recovery: { kind: 'sent', active: true }, recoveryElsewhere: 'possible' })
+    expect(api.revokeApiToken).not.toHaveBeenCalled()
+    tabA.cancel() // ends unconfirmed: the record stays, no longer active
+    await running
+    expect(tabA.getState()).toMatchObject({ recovery: { kind: 'sent', active: false }, recoveryElsewhere: false })
     await tabB.checkRecovery()
     expect(tabB.getState()).toMatchObject({ recoveryElsewhere: false, recoveryView: 'not-used-since' })
   })
@@ -413,6 +422,20 @@ describe('recovery', () => {
     await ctx.start()
     expect(ctx.api.createApiToken).not.toHaveBeenCalled()
     expect(ctx.pairing.getState()).toMatchObject({ code: 'recovery-required', recovery: { id: 'other' } })
+  })
+
+  it('with Web Locks, recovers right away after a reload mid-attempt (record still marked active)', async () => {
+    const storage = memoryStorage()
+    const api = fakeApi()
+    api.tokens.push({ id: 7, name: NAME, last_used_at: null })
+    // The page died while sending: its record still says active, with a fresh lease.
+    createRecoveryStore(storage).write({ version: 1, id: 'r', kind: 'sent', tokenName: NAME, tokenId: 7, protocol: 2, startedAt: new Date().toISOString(), active: true, updatedAt: new Date().toISOString() })
+    const { make } = setup({ storage, api })
+    const reloaded = make()
+    await reloaded.checkRecovery()
+    expect(reloaded.getState()).toMatchObject({ recoveryElsewhere: false, recoveryView: 'baseline-recorded' })
+    await reloaded.revokeRecoveredToken()
+    expect(reloaded.getState()).toMatchObject({ recovery: null, recoveryResult: 'revoked' })
   })
 
   it('survives a page reload and blocks a new attempt until resolved', async () => {
@@ -462,17 +485,20 @@ describe('recovery', () => {
     expect(pairing.getState().recoveryView).toBe('likely-in-use')
   })
 
-  it('reports another tab, not blocked storage, when its record wins the read-back race', async () => {
+  it('stops before creating a token when another attempt\'s record appears, without touching it', async () => {
     const storage = memoryStorage()
     const setItem = storage.setItem
+    const other = { version: 1, id: 'other', kind: 'minting', tokenName: 'Other · pairing ZZZZZZ', tokenId: null, protocol: 2, startedAt: '2026-12-22T09:59:59Z', active: true, updatedAt: new Date().toISOString() }
+    // Another tab writes its record at the same moment this one writes its own.
     storage.setItem = (key, value) => {
       setItem(key, value)
-      setItem(key, JSON.stringify({ version: 1, id: 'other', kind: 'minting', tokenName: NAME, tokenId: null, protocol: 2 }))
+      setItem(recoveryKey('other'), JSON.stringify(other))
     }
     const { api, pairing, start } = setup({ port: scriptedPort([challenge]), storage, locks: null })
     await start()
     expect(api.createApiToken).not.toHaveBeenCalled()
-    expect(pairing.getState()).toMatchObject({ code: 'recovery-required', recovery: { id: 'other' } })
+    expect(pairing.getState()).toMatchObject({ code: 'other-tab', recovery: { id: 'other' }, recoveryElsewhere: 'possible' })
+    expect(createRecoveryStore(storage).list().map((r) => r.id)).toEqual(['other'])
   })
 
   it('creates no token when the recovery record cannot be stored', async () => {

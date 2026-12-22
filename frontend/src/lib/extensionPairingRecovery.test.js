@@ -1,9 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
-import { RECOVERY_KEY, createRecoveryStore, isValidRecovery, newRecoveryId, pairingTokenName, usedAfter } from './extensionPairingRecovery.js'
+import { RECOVERY_KEY, createRecoveryStore, recoveryKey, isValidRecovery, newRecoveryId, pairingTokenName, usedAfter } from './extensionPairingRecovery.js'
 
 function storage(initial) {
-  const data = new Map(initial ? [[RECOVERY_KEY, initial]] : [])
-  return { data, getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v), removeItem: (k) => data.delete(k) }
+  const data = new Map(initial ? [[recoveryKey('a'), initial]] : [])
+  return {
+    data,
+    get length() { return data.size },
+    key: (i) => [...data.keys()][i] ?? null,
+    getItem: (k) => data.get(k) ?? null,
+    setItem: (k, v) => data.set(k, v),
+    removeItem: (k) => data.delete(k),
+  }
 }
 const base = { version: 1, id: 'a', kind: 'sent', tokenName: 'n', tokenId: 3, protocol: 2, startedAt: '2026-12-22T10:00:00Z' }
 
@@ -11,18 +18,27 @@ describe('recovery store', () => {
   it('stores only recovery fields, never a token or challenge', () => {
     const s = storage()
     createRecoveryStore(s).write({ ...base, token: 'udt_secret', challenge: 'c', prefix: 'udt_s' })
-    expect(s.data.get(RECOVERY_KEY)).not.toMatch(/udt_|challenge|prefix/)
+    expect(s.data.get(recoveryKey('a'))).not.toMatch(/udt_|challenge|prefix/)
     expect(createRecoveryStore(s).read()).toMatchObject({ kind: 'sent', tokenId: 3 })
   })
 
-  it('clears only the record it acted on', () => {
+  it('keeps each attempt in its own record and clears only that one', () => {
     const s = storage()
-    const store = createRecoveryStore(s)
-    store.write(base)
-    expect(store.clear('other')).toBe(false)
-    expect(store.read()).not.toBeNull()
-    expect(store.clear('a')).toBe(true)
-    expect(store.read()).toBeNull()
+    const tabA = createRecoveryStore(s)
+    const tabB = createRecoveryStore(s)
+    tabA.write(base)
+    tabB.write({ ...base, id: 'b', tokenId: 4, startedAt: '2026-12-22T10:00:01Z' })
+    tabA.write({ ...base, kind: 'unused' })
+    expect(createRecoveryStore(s).list().map((r) => [r.id, r.kind])).toEqual([['a', 'unused'], ['b', 'sent']])
+    tabA.clear('a')
+    expect(createRecoveryStore(s).list().map((r) => r.id)).toEqual(['b'])
+  })
+
+  it('ignores a record under another attempt\'s key, and the single key of unreleased builds', () => {
+    const s = storage()
+    s.setItem(recoveryKey('x'), JSON.stringify(base))
+    s.setItem(RECOVERY_KEY, JSON.stringify(base))
+    expect(createRecoveryStore(s).read()).toBeNull()
   })
 
   it('sees another tab resolve the record instead of a stale copy', () => {
@@ -38,10 +54,10 @@ describe('recovery store', () => {
     const s = storage()
     const store = createRecoveryStore(s)
     store.write({ ...base, kind: 'sent' })
-    expect(store.durable()).toBe(true)
+    expect(store.durable('a')).toBe(true)
     s.setItem = () => { throw new Error('quota') }
     store.write({ ...base, kind: 'unused' })
-    expect(store.durable()).toBe(false)
+    expect(store.durable('a')).toBe(false)
     expect(store.read()).toMatchObject({ kind: 'unused' })
     expect(createRecoveryStore(s).read()).toMatchObject({ kind: 'sent' })
   })
@@ -51,8 +67,8 @@ describe('recovery store', () => {
     s.setItem = () => {}
     const store = createRecoveryStore(s)
     store.write(base)
-    expect(store.durable()).toBe(false)
-    expect(createRecoveryStore(null).durable()).toBe(true)
+    expect(store.durable('a')).toBe(false)
+    expect(createRecoveryStore(null).durable('a')).toBe(true)
   })
 
   it('keeps a record whose baseline is unreadable, without the baseline', () => {

@@ -36,11 +36,13 @@ export const CHALLENGE_TIMEOUT_MS = 5000
  */
 export const BASELINE_SETTLE_MS = 10000
 /**
- * Without Web Locks (an insecure context), a record this recent may belong to a
- * live attempt in another tab: longer than any attempt (two-minute challenge,
- * confirmation grace, settle, legacy timeouts).
+ * Without Web Locks (an insecure context), the tab running an attempt refreshes
+ * its record's `updatedAt` this often, and other tabs treat a record refreshed
+ * within the lease as belonging to a live attempt. The lease allows for timer
+ * throttling in background tabs.
  */
-export const UNLOCKED_ATTEMPT_MS = 4 * 60 * 1000
+export const HEARTBEAT_MS = 15 * 1000
+export const LEASE_MS = 60 * 1000
 /** Extra wait beyond the challenge deadline for the extension's storage commit and reply. */
 export const CONFIRM_GRACE_MS = 10000
 /** The extension arms pairing for at most two minutes; never wait on a longer claimed lifetime. */
@@ -86,6 +88,8 @@ export const initialPairingState = Object.freeze({
   recoveryElsewhere: false,
   /** False while the newest record exists only in this tab's memory. */
   recoveryDurable: true,
+  /** Further unresolved records, shown after this one is resolved. */
+  recoveryPending: 0,
 })
 
 export function isPairingActive(state) {
@@ -139,7 +143,10 @@ export function createExtensionPairing({
   tokenName = pairingTokenName,
   settleMs = BASELINE_SETTLE_MS,
 } = {}) {
-  let state = { ...initialPairingState, recovery: store.read() }
+  /** Records written by attempts in this tab (not persisted: a reload forgets them). */
+  const ownRecords = new Set()
+  let state = { ...initialPairingState, ...selectRecovery() }
+  let heartbeat = null
   let attempt = null
   const listeners = new Set()
   let watching = false
@@ -150,12 +157,34 @@ export function createExtensionPairing({
   }
 
   let waitingForOtherTab = false
-  /** Records written by attempts in this tab (not persisted: a reload forgets them). */
-  const ownRecords = new Set()
   let holdingLock = false
 
+  /** Without locks: whether a record belongs to a live attempt in another tab. */
+  function liveElsewhere(record) {
+    if (!record?.active || ownRecords.has(record.id)) return false
+    // Client clocks: a jump of the system clock can shorten the lease by up to
+    // one heartbeat, after which the owner's next refresh restores it.
+    const at = Date.parse(record.updatedAt ?? record.startedAt ?? '')
+    const age = now() - at
+    return Number.isFinite(at) && age > -LEASE_MS && age < LEASE_MS
+  }
+
+  /**
+   * The record to show: the oldest one that can be acted on here, otherwise the
+   * oldest one. Others wait their turn (`recoveryPending`).
+   */
+  function selectRecovery() {
+    const records = store.list()
+    const shown = (!locks?.request && records.find((record) => !liveElsewhere(record))) || records[0] || null
+    return {
+      recovery: shown,
+      recoveryDurable: shown ? store.durable(shown.id) : true,
+      recoveryPending: Math.max(0, records.length - 1),
+    }
+  }
+
   function syncRecovery(patch = {}) {
-    set({ recovery: store.read(), recoveryDurable: store.durable(), ...patch })
+    set({ ...selectRecovery(), ...patch })
     checkOtherTab()
   }
 
@@ -190,24 +219,29 @@ export function createExtensionPairing({
   }
 
   /**
-   * Without locks, tabs cannot see each other's attempts, so a recent record
-   * that this tab did not write is treated as possibly live until it is old
-   * enough that no attempt can still be running.
+   * Without locks, tabs cannot see each other's attempts. A record another tab
+   * refreshed within the lease is treated as a live attempt (no actions) until
+   * its lease lapses.
    */
   let unlockedTimer = null
   function checkUnlocked() {
-    const record = state.recovery
-    const started = Date.parse(record?.startedAt ?? '')
-    const age = now() - started
-    const live = !ownRecords.has(record.id) && Number.isFinite(started) && age >= -UNLOCKED_ATTEMPT_MS && age < UNLOCKED_ATTEMPT_MS
+    const live = liveElsewhere(state.recovery)
     const elsewhere = live ? 'possible' : false
     if (state.recoveryElsewhere !== elsewhere) set({ recoveryElsewhere: elsewhere })
     clearTimeout(unlockedTimer)
-    if (live) unlockedTimer = setTimeout(() => syncRecovery(), UNLOCKED_ATTEMPT_MS - age + 1000)
+    if (live) {
+      const at = Date.parse(state.recovery.updatedAt ?? state.recovery.startedAt)
+      unlockedTimer = setTimeout(() => syncRecovery(), Math.max(1000, at + LEASE_MS - now() + 1000))
+    }
   }
 
   function onStorage(event) {
-    if (event.key === null || event.key === RECOVERY_KEY) syncRecovery({ recoveryView: null })
+    if (event.key !== null && !event.key?.startsWith(`${RECOVERY_KEY}:`)) return
+    const next = selectRecovery()
+    // A heartbeat (only the lease changed) must not clear what this tab shows;
+    // any other change to the shown record does.
+    const content = (record) => record && JSON.stringify({ ...record, active: null, updatedAt: null })
+    syncRecovery(content(next.recovery) === content(state.recovery) ? {} : { recoveryView: null })
   }
 
   /** Runs work under the cross-tab pairing lock. Resolves false when another tab holds it. */
@@ -230,16 +264,30 @@ export function createExtensionPairing({
 
   function finish(current, patch) {
     if (attempt !== current) return
+    stopHeartbeat()
+    // The attempt has ended: its record no longer belongs to a live attempt.
+    if (current.record) current.record = store.write({ ...current.record, active: false, updatedAt: new Date(now()).toISOString() })
     syncRecovery({ ...patch, phase: 'done', cancellable: false })
     log({ protocol: state.protocol, outcome: state.outcome, code: state.code })
   }
 
-  /** Writes the attempt's record. Returns whether it is durable (in storage). */
+  /** Writes the attempt's own record. Returns whether it is durable (in storage). */
   function record(current, patch) {
-    current.record = store.write({ ...current.record, ...patch })
+    current.record = store.write({ ...current.record, ...patch, active: true, updatedAt: new Date(now()).toISOString() })
     ownRecords.add(current.record.id)
     syncRecovery()
-    return store.durable()
+    if (!heartbeat && !locks?.request) {
+      heartbeat = setInterval(() => {
+        if (attempt !== current || !current.record || !isPairingActive(state)) return stopHeartbeat()
+        current.record = store.write({ ...current.record, updatedAt: new Date(now()).toISOString() })
+      }, HEARTBEAT_MS)
+    }
+    return store.durable(current.record.id)
+  }
+
+  function stopHeartbeat() {
+    clearInterval(heartbeat)
+    heartbeat = null
   }
 
   function forget(current) {
@@ -332,10 +380,18 @@ export function createExtensionPairing({
       // token, so nothing is created.
       forget(current)
       syncRecovery()
-      // Without locks, another tab's new record can be what failed the read-back.
-      const other = store.read()
-      const code = other && other.id !== id ? 'recovery-required' : 'recovery-unavailable'
-      finish(current, { outcome: 'unavailable', code })
+      finish(current, { outcome: 'unavailable', code: 'recovery-unavailable' })
+      return null
+    }
+    // Without locks, another tab may have started at the same moment. Each
+    // attempt checks after writing its own record, so at least the later one
+    // usually sees the other and stops before creating a token. If neither sees
+    // the other in time, both continue, each with its own record.
+    const others = store.list().filter((entry) => entry.id !== id)
+    if (others.length) {
+      forget(current)
+      syncRecovery()
+      finish(current, { outcome: 'unavailable', code: others.some(liveElsewhere) ? 'other-tab' : 'recovery-required' })
       return null
     }
     let created
@@ -509,18 +565,20 @@ export function createExtensionPairing({
   async function recover(expectedId, action) {
     if (state.recoveryBusy || isPairingActive(state)) return
     if (!locks?.request) {
-      set({ recovery: store.read() })
-      if (state.recovery) checkUnlocked()
-    }
-    if (state.recoveryElsewhere) return
+      // Re-read now: never act on a record another tab's live attempt owns.
+      if (liveElsewhere(store.get(expectedId))) {
+        syncRecovery()
+        return
+      }
+    } else if (state.recoveryElsewhere) return
     set({ recoveryBusy: true, recoveryResult: null, recoveryResultName: null })
     let view = null
     let result = null
     let name = null
     try {
       const ran = await withLock(async () => {
-        const current = store.read()
-        if (!current || current.id !== expectedId) return
+        const current = store.get(expectedId)
+        if (!current) return
         name = current.tokenName
         ;({ view = null, result = null } = await action(current))
       })
@@ -528,7 +586,9 @@ export function createExtensionPairing({
     } catch {
       view = 'request-failed'
     } finally {
-      syncRecovery({ recoveryBusy: false, recoveryView: view, recoveryResult: result, recoveryResultName: result ? name : null })
+      // A note belongs to the record it was about; another record may be shown now.
+      const sameRecord = selectRecovery().recovery?.id === expectedId
+      syncRecovery({ recoveryBusy: false, recoveryView: sameRecord ? view : null, recoveryResult: result, recoveryResultName: result ? name : null })
     }
   }
 
@@ -548,9 +608,27 @@ export function createExtensionPairing({
     return { row }
   }
 
+  /** The record the user is looking at, refreshed from storage. */
+  function shownRecord() {
+    const { recovery } = selectRecovery()
+    return recovery
+  }
+
+  /**
+   * After a network call: true only while the record is exactly as recovery
+   * read it. Without locks another tab may have cleared or rewritten it
+   * meanwhile, and acting then could revive a resolved record or touch a token
+   * a resumed attempt is using.
+   */
+  function unchanged(record) {
+    const latest = store.get(record.id)
+    // With Web Locks this tab holds the lock, so no live attempt elsewhere can own it.
+    return Boolean(latest) && JSON.stringify(latest) === JSON.stringify(record) && (Boolean(locks?.request) || !liveElsewhere(latest))
+  }
+
   /** Re-reads the token list. Never revokes; resolves records that need nothing more. */
   async function checkRecovery({ onTokensChanged } = {}) {
-    const current = store.read()
+    const current = shownRecord()
     if (!current) {
       syncRecovery({ recoveryView: null })
       return
@@ -559,6 +637,7 @@ export function createExtensionPairing({
       const { row, duplicates, mismatch } = await locate(record)
       if (duplicates) return { view: 'duplicate-names' }
       if (mismatch) return { view: 'name-mismatch' }
+      if (!unchanged(record)) return { view: 'changed' }
       if (record.kind === 'minting') {
         if (!row) return { view: 'not-found' }
         store.write({ ...record, kind: 'unused', tokenId: row.id })
@@ -587,12 +666,13 @@ export function createExtensionPairing({
 
   /** Revokes the recorded token when the user chooses to, or retries a failed revocation. */
   async function revokeRecoveredToken({ onTokensChanged } = {}) {
-    const current = store.read()
+    const current = shownRecord()
     if (!current) return
     await recover(current.id, async (record) => {
       const { row, duplicates, mismatch } = await locate(record)
       if (duplicates) return { view: 'duplicate-names' }
       if (mismatch) return { view: 'name-mismatch' }
+      if (!unchanged(record)) return { view: 'changed' }
       if (!row) {
         if (record.kind === 'minting') return { view: 'not-found' }
         store.clear(record.id)
@@ -602,7 +682,7 @@ export function createExtensionPairing({
         store.clear(record.id)
         return { result: 'revoked' }
       }
-      store.write({ ...record, kind: record.kind === 'minting' ? 'unused' : record.kind, tokenId: row.id, revokeFailed: true })
+      if (unchanged(record)) store.write({ ...record, kind: record.kind === 'minting' ? 'unused' : record.kind, tokenId: row.id, revokeFailed: true })
       return { view: 'revoke-failed' }
     })
     onTokensChanged?.()
@@ -610,7 +690,7 @@ export function createExtensionPairing({
 
   /** The user keeps the token (in use) or leaves it under API tokens to handle there. */
   async function acknowledgeRecovery() {
-    const current = store.read()
+    const current = shownRecord()
     if (!current) return
     await recover(current.id, async (record) => {
       store.clear(record.id)
@@ -621,7 +701,7 @@ export function createExtensionPairing({
   function dismiss() {
     if (isPairingActive(state)) return
     attempt = null
-    set({ ...initialPairingState, recovery: store.read(), recoveryDurable: store.durable(), recoveryElsewhere: state.recoveryElsewhere })
+    set({ ...initialPairingState, ...selectRecovery(), recoveryElsewhere: state.recoveryElsewhere })
   }
 
   return {

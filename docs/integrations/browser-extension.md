@@ -80,10 +80,18 @@ previous connection uses. Revoke an old token under **API tokens** when you no
 longer need it. Pairing and recovery run one at a time across all tabs of the
 dashboard. While another tab is pairing, the others show that it is running and
 offer no recovery actions until it finishes. Browsers provide this coordination
-only on HTTPS or `localhost`. On a plain-HTTP address, such as a LAN IP, pairing
-still works, but other tabs wait up to four minutes after an attempt starts
-before offering recovery for it. HTTPS remains the recommended setup: plain HTTP
-sends the token and your admin session unencrypted over the network. Diagnostics
+(Web Locks) only on HTTPS or `localhost`.
+
+On a plain-HTTP address, such as a LAN IP, pairing still works, but tabs cannot
+reliably stop each other. If you choose **Connect extension** in two tabs at the
+same moment, both may create a token. Each attempt keeps its own record, so
+neither can overwrite or remove the other's, and every token that needs a
+decision is shown in turn. While an attempt runs, its tab refreshes its record
+every 15 seconds, and other tabs offer no actions for it. If that tab closes
+or crashes mid-attempt, other tabs offer recovery about a minute later.
+
+HTTPS remains the recommended setup: plain HTTP sends the token and your admin
+session unencrypted over the network. Diagnostics
 never include token values, prefixes, challenges, server error details or raw
 extension messages.
 

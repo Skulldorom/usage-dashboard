@@ -59,74 +59,113 @@ function sanitize(record) {
     baselineUsedAt: record.baselineUsedAt ?? null,
     // The baseline was taken at a later check, not when pairing ended.
     baselineLate: Boolean(record.baselineLate),
+    // Set while the owning tab's attempt runs; `updatedAt` is its liveness lease.
+    active: record.active === true,
+    updatedAt: isTimestamp(record.updatedAt) ? record.updatedAt : null,
   }
 }
 
+/** The key of one attempt's record. Each attempt writes and clears only its own key. */
+export function recoveryKey(id) {
+  return `${RECOVERY_KEY}:${id}`
+}
+
+function parseRecord(raw) {
+  if (raw === null || raw === undefined) return null
+  const parsed = JSON.parse(raw)
+  // An unreadable baseline only loses evidence; the record itself must survive.
+  if (isRecordObject(parsed) && !validBaseline(parsed.baselineUsedAt)) {
+    parsed.baselineKnown = false
+    parsed.baselineUsedAt = null
+  }
+  return isValidRecovery(parsed) ? sanitize(parsed) : null
+}
+
 /**
- * A localStorage-backed store. When a write cannot be persisted, the newest
- * record is kept in this tab's memory and `durable()` reports false.
+ * A localStorage-backed store of independent per-attempt records, so concurrent
+ * attempts in different tabs can never overwrite or remove each other's record
+ * (localStorage offers no atomic cross-tab update). When a write cannot be
+ * persisted, that attempt's newest record is kept in this tab's memory and
+ * `durable(id)` reports false.
  */
 export function createRecoveryStore(storage = defaultStorage()) {
-  let memory = null
+  /** id -> newest record that storage could not persist (this tab only). */
+  const memory = new Map()
+
+  function storedKeys() {
+    const keys = []
+    try {
+      for (let i = 0; i < (storage?.length ?? 0); i++) {
+        const key = storage.key(i)
+        if (key?.startsWith(`${RECOVERY_KEY}:`)) keys.push(key)
+      }
+    } catch {
+      // Storage unavailable: only memory records remain.
+    }
+    return keys
+  }
+
+  /** All unresolved records, oldest first. */
+  function list() {
+    const records = new Map()
+    for (const key of storedKeys()) {
+      try {
+        const record = parseRecord(storage.getItem(key))
+        // A key must hold its own attempt's record.
+        if (record && key === recoveryKey(record.id)) records.set(record.id, record)
+      } catch {
+        // Unreadable: ignored.
+      }
+    }
+    for (const [id, record] of memory) records.set(id, record)
+    return [...records.values()].sort((a, b) =>
+      String(a.startedAt ?? '').localeCompare(String(b.startedAt ?? '')) || a.id.localeCompare(b.id))
+  }
 
   function read() {
-    // Set only while storage cannot persist this tab's newest record.
-    if (memory) return memory
-    try {
-      const raw = storage?.getItem(RECOVERY_KEY)
-      if (raw === null || raw === undefined) return null
-      const parsed = JSON.parse(raw)
-      // An unreadable baseline only loses evidence; the record itself must survive.
-      if (isRecordObject(parsed) && !validBaseline(parsed.baselineUsedAt)) {
-        parsed.baselineKnown = false
-        parsed.baselineUsedAt = null
-      }
-      return isValidRecovery(parsed) ? sanitize(parsed) : null
-    } catch {
-      return null
-    }
+    return list()[0] ?? null
+  }
+
+  function get(id) {
+    return list().find((record) => record.id === id) ?? null
   }
 
   function write(record) {
     const value = sanitize(record)
     const json = JSON.stringify(value)
+    const key = recoveryKey(value.id)
     try {
       if (!storage) throw new Error('no storage')
-      storage.setItem(RECOVERY_KEY, json)
+      storage.setItem(key, json)
       // Durable only if it reads back: some browsers drop writes silently.
-      if (storage.getItem(RECOVERY_KEY) !== json) throw new Error('not persisted')
-      memory = null
+      if (storage.getItem(key) !== json) throw new Error('not persisted')
+      memory.delete(value.id)
     } catch {
-      // Keep the newest record for this tab only. Any older stored record is
-      // left in place: callers never send a token unless the record saying so
-      // is durable, so an older record is always at least as conservative.
-      memory = value
+      // Keep the newest record for this tab only. Any older stored copy of the
+      // same attempt is left in place: callers never send a token unless the
+      // record saying so is durable, so an older copy is at least as cautious.
+      memory.set(value.id, value)
     }
     return value
   }
 
-  /** Whether the current record is in storage, not only in this tab's memory. */
-  function durable() {
-    return memory === null
-  }
-
-  /** Clears the record only if it is still the one the caller acted on. */
+  /** Clears one attempt's record. Other attempts' records are never touched. */
   function clear(id) {
-    const current = read()
-    if (current && current.id !== id) return false
-    memory = null
+    memory.delete(id)
     try {
-      // Only remove the stored record if it is this one, never another tab's.
-      const stored = JSON.parse(storage?.getItem(RECOVERY_KEY) ?? 'null')
-      if (!isRecordObject(stored) || typeof stored.id !== 'string' || stored.id === id) storage?.removeItem(RECOVERY_KEY)
+      storage?.removeItem(recoveryKey(id))
     } catch {
-      // The stored record cannot be identified, so it is left in place rather
-      // than risk removing another tab's.
+      // Left in place; nothing else to do.
     }
     return true
   }
 
-  return { read, write, clear, durable }
+  /** Whether this attempt's record is in storage, not only in this tab's memory. */
+  function durable(id) {
+    return !memory.has(id)
+  }
+
+  return { list, read, get, write, clear, durable }
 }
 
 function defaultStorage() {
@@ -137,7 +176,6 @@ function defaultStorage() {
   }
 }
 
-/** A recognizable, unique token name, so an attempt's token can be found without its ID. */
 /**
  * A random attempt ID. `crypto.randomUUID` needs a secure context, so plain-HTTP
  * dashboards use an RFC 4122 version 4 UUID from `crypto.getRandomValues`.
@@ -153,6 +191,7 @@ export function newRecoveryId(cryptoApi = globalThis.crypto) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+/** A recognizable, unique token name, so an attempt's token can be found without its ID. */
 export function pairingTokenName(base, random = (n) => crypto.getRandomValues(new Uint8Array(n))) {
   const bytes = random(6)
   const suffix = Array.from(bytes, (byte) => NAME_ALPHABET[byte % NAME_ALPHABET.length]).join('')
