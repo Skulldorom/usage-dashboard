@@ -61,7 +61,7 @@ export function Overview({ hermes, economics, overview, selectedProvider }) {
 
 export function QuotaWindow({ window }) {
   const resetAt = window.reset_at ? Date.parse(window.reset_at) : NaN
-  const [resetCheck, recheckReset] = useState(0)
+  const [, recheckReset] = useState(0)
   const expired = Number.isFinite(resetAt) && resetAt <= Date.now()
   useEffect(() => {
     if (!Number.isFinite(resetAt) || expired) return
