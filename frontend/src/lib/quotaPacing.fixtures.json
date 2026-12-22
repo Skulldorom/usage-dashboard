@@ -82,6 +82,7 @@
     { "name": "A calendar date that does not exist is unreadable", "now": "2026-06-01T12:00:00Z", "input": { "usedPercent": 30, "resetAt": "2026-02-30T14:30:00Z", "windowSeconds": 18000 }, "expected": { "state": "unavailable", "reason": "invalid_reset" } },
     { "name": "A reset in milliseconds beyond the Date range is unreadable", "now": "2026-06-01T12:00:00Z", "input": { "usedPercent": 30, "resetAt": 1e16, "windowSeconds": 18000 }, "expected": { "state": "unavailable", "reason": "invalid_reset", "resetAt": null } },
     { "name": "A full window with an unreadable reset has no reset time", "now": "2026-06-01T12:00:00Z", "input": { "usedPercent": 100, "resetAt": 1e16, "windowSeconds": 18000 }, "expected": { "state": "limit_reached", "resetAt": null, "timeRemainingMs": null } },
-    { "name": "A reading time beyond the Date range is malformed", "now": "2026-06-01T12:00:00Z", "input": { "usedPercent": 30, "resetAt": "2026-06-01T14:30:00Z", "windowSeconds": 18000, "observedAt": "+275760-09-14T00:00:00Z" }, "expected": { "state": "unavailable", "reason": "malformed" } }
+    { "name": "A reading time beyond the Date range is malformed", "now": "2026-06-01T12:00:00Z", "input": { "usedPercent": 30, "resetAt": "2026-06-01T14:30:00Z", "windowSeconds": 18000, "observedAt": "+275760-09-14T00:00:00Z" }, "expected": { "state": "unavailable", "reason": "malformed" } },
+    { "name": "An overage too large to round stays finite", "now": "2026-06-01T12:00:00Z", "input": { "usedPercent": 1e305, "resetAt": "2026-06-01T14:30:00Z", "windowSeconds": 18000 }, "expected": { "state": "limit_reached", "reason": null, "usedPercent": 1e305, "remainingPercent": 0, "overagePercent": 1e305 } }
   ]
 }

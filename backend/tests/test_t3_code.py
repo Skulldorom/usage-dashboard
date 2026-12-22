@@ -2236,6 +2236,21 @@ async def test_reset_credits_age_expire_and_are_not_current_for_alerts(api, t3, 
     await push(api, t3, connection, [with_credits(codex(checked=now() + timedelta(seconds=1)), expired)])
     assert credits_view(await usage(api, config["id"]))["status"] == "stale"
 
+    # Banked credits belong to the account: windows that have ended do not age them.
+    checked = now() + timedelta(seconds=2)
+    ended = [
+        window("primary", "session", 40, -timedelta(minutes=1), checked),
+        window("secondary", "weekly", 20, -timedelta(minutes=1), checked),
+    ]
+    await push(api, t3, connection, [with_credits(provider(windows=ended, checked=checked), {"availableCount": 2})])
+    row = await usage(api, config["id"])
+    assert row["latest"]["raw"]["t3_code"]["state"] == "expired"
+    assert credits_view(row)["status"] == "current"
+    assert row["alert_state"] == "warning" and row["historical_alerts"] == []
+    # T3 revising only the count under the same time is kept, not mistaken for a late reading.
+    await push(api, t3, connection, [with_credits(provider(windows=ended, checked=checked), {"availableCount": 4})])
+    assert credits_view(await usage(api, config["id"]))["available"] == 4
+
 
 @pytest.mark.asyncio
 async def test_reset_credits_follow_only_the_bound_account(api, t3, db):

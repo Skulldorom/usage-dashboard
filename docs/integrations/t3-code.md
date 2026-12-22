@@ -267,11 +267,12 @@ How the dashboard treats it:
 | A count, including 0 | The badge. 0 is muted; a positive count uses the accent colour. |
 | No `resetCredits`, or a value that is not a whole number from 0 to 1000 | Nothing. Missing is never shown as 0, and a bad count never affects the windows. |
 | A newer reading without `resetCredits` | Nothing. The earlier count is dropped, not retained. |
-| Older than the stale limit, past `nextExpiresAt`, or the connection is not current | The last count, labelled **last known** and dimmed |
+| Older than the stale limit, past `nextExpiresAt`, or the connection is paused, offline, or its newest reading had a problem | The last count, labelled **last known** and dimmed |
 | Account changed, account unconfirmed, or disconnected | Nothing |
 
 The count is a balance at one moment. It is not usage, is never added to a
-total, is not stored in history, and belongs to the account, not to a window.
+total, is not stored in history, and belongs to the account, not to a window:
+windows that have reset or aged do not make it older.
 A threshold on `reset_credits_available` alerts only while the count is current;
 a last known count is listed with historical alerts. Switching the provider to
 another source or environment discards it.

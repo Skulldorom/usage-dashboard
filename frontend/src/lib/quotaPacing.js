@@ -66,6 +66,8 @@ export const ESTIMATE_LIMITS = Object.freeze({
 
 const round = (value, places = 6) => {
   const factor = 10 ** places
+  // Past about 1e302 the scaled value overflows; such a double is whole already.
+  if (!Number.isFinite(value * factor)) return value
   const rounded = Math.round(value * factor) / factor
   return Object.is(rounded, -0) ? 0 : rounded
 }
@@ -239,7 +241,8 @@ export function computeQuotaPace(input = {}, now) {
     inactive = false,
     unlimited = false,
   } = input || {}
-  if (!isNumber(now)) return empty('malformed')
+  // The clock must be a representable time, like every timestamp it is compared with.
+  if (!isNumber(now) || Math.abs(now) > MAX_TIME_MS) return empty('malformed')
   if (unlimited) return empty('unlimited')
   if (freshness === 'expired') return empty('expired')
   if (freshness === 'missing' || freshness === 'unavailable') return empty('missing')

@@ -616,6 +616,10 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
 
 # States in which nothing says the stored reading belongs to the provider's account.
 _UNATTRIBUTED_STATES = frozenset({"account_changed", "unconfirmed", "disconnected"})
+# States set only by the windows: the binding is attributed, enabled and connected,
+# and its newest reading had no problem. Banked credits belong to the account, so a
+# window that ended or aged does not make them any older.
+_WINDOW_STATES = frozenset({CURRENT, "partly_stale", STALE, EXPIRED, "awaiting"})
 
 
 def _credits_view(binding: T3Binding | None, state: str, stale_after: timedelta, now: datetime) -> dict | None:
@@ -636,9 +640,7 @@ def _credits_view(binding: T3Binding | None, state: str, stale_after: timedelta,
         return None
     fresh_until = observed + stale_after.total_seconds()
     current = (
-        state in {CURRENT, "partly_stale"}
-        and now.timestamp() < fresh_until
-        and (expires is None or now.timestamp() < expires)
+        state in _WINDOW_STATES and now.timestamp() < fresh_until and (expires is None or now.timestamp() < expires)
     )
     return {
         "available": available,
@@ -697,15 +699,17 @@ async def current_metrics(session: AsyncSession, config: ProviderConfig, now: da
 
 def current_window_metrics(view: dict) -> set[str]:
     """Metric labels for current windows in an already-derived view."""
-    if view["state"] not in {CURRENT, "partly_stale"}:
-        return set()
     credits = view.get("reset_credits")
-    return {
+    # Credits carry their own status, which does not follow the windows'.
+    current = {RESET_CREDITS_METRIC} if credits and credits["status"] == CURRENT else set()
+    if view["state"] not in {CURRENT, "partly_stale"}:
+        return current
+    return current | {
         f"{name}_{kind}_percent"
         for name, window in view["windows"].items()
         if window["status"] == CURRENT
         for kind in ("remaining", "used")
-    } | ({RESET_CREDITS_METRIC} if credits and credits["status"] == CURRENT else set())
+    }
 
 
 async def current_usage(

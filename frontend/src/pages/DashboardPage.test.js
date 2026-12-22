@@ -333,10 +333,11 @@ it("shows reset credits as one compact indicator, never as a usage row", async (
   expect(indicator(stale).getAttribute("aria-label")).toBe("Reset credits available: 1 (last known)");
   expect(indicator(stale).className).toContain("reset-credits-stale");
   expect(indicator(missing)).toBeNull();
-  // Information, not an action, and not repeated as a metric row.
+  // Information, not an action, but reachable by keyboard for its tooltip; not repeated as a metric row.
   for (const card of [positive, zero, claude, stale]) {
     expect(indicator(card).closest("button, a")).toBeNull();
-    expect(indicator(card).getAttribute("tabindex")).toBeNull();
+    expect(indicator(card).getAttribute("role")).toBe("img");
+    expect(indicator(card).getAttribute("tabindex")).toBe("0");
     expect([...card.querySelectorAll(".metric-label")].map((label) => label.textContent)).not.toContain("reset credits available");
   }
   // A custom endpoint's own metric of that name is still its reading.

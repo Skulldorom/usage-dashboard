@@ -104,7 +104,8 @@ length. When a T3 Code connection supplied the length, the dashboard labels it
 
 ### Calculation
 
-`computeQuotaPace(input, now)` with `now` in milliseconds. Times may be
+`computeQuotaPace(input, now)` with `now` in milliseconds; a `now` that is not a
+finite time within ±8.64e15 ms gives `malformed`. Times may be
 milliseconds or ISO 8601, read by the exported `parseTimestamp`:
 
 - A date-time without a zone is UTC, with a `T` or a space between date and
@@ -143,7 +144,8 @@ Local display stays local.
    reading observed before the window began (with the same tolerance) →
    `inconsistent_window`.
 5. elapsed% = 100 × clamp((length − time to reset) ÷ length, 0, 1);
-   expectedRemaining% = 100 − elapsed%; delta = used − elapsed% (all rounded to 6 decimals).
+   expectedRemaining% = 100 − elapsed%; delta = used − elapsed% (all rounded to 6 decimals;
+   a value too large to scale for rounding, above about 1e302, is kept as is).
 6. delta < −5 → `under_pace`; −5 ≤ delta ≤ 5 → `on_pace`; 5 < delta ≤ 20 →
    `ahead_of_pace`; delta > 20 → `far_ahead_of_pace`.
 7. headroom = max(0, elapsed% − used); sustainable %/hour = remaining ÷ hours to reset.

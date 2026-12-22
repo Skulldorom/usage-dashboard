@@ -63,6 +63,8 @@ describe('T3 Code', () => {
   it.each(['codex', 'claude_code'])('shows the %s count of a live binding as current', (provider) => {
     expect(resetCredits(imported(t3Credits(3), { provider }), NOW)).toEqual({ count: 3, current: true })
     expect(resetCredits(imported(t3Credits(0), { provider }), NOW)).toEqual({ count: 0, current: true })
+    // Ended or aged windows do not age the account's banked credits.
+    expect(resetCredits(imported(t3Credits(3), { provider, state: 'expired' }), NOW)).toEqual({ count: 3, current: true })
   })
 
   it('demotes a count that the server, the clock or an expiry has made old', () => {
@@ -71,7 +73,7 @@ describe('T3 Code', () => {
     expect(resetCredits(imported(t3Credits(3, { expires_at: at(MINUTE) })), NOW + MINUTE).current).toBe(false)
     expect(resetCredits(imported(t3Credits(3, { expires_at: 'soon' })), NOW).current).toBe(false)
     expect(resetCredits(imported(t3Credits(3, { fresh_until: null })), NOW).current).toBe(false)
-    for (const state of ['stale', 'offline', 'paused', 'failed', 'unavailable']) {
+    for (const state of ['offline', 'paused', 'failed', 'unavailable']) {
       expect(resetCredits(imported(t3Credits(3), { state }), NOW)).toEqual({ count: 3, current: false })
     }
     expect(nextExpiry([imported(t3Credits(3, { fresh_until: at(20 * MINUTE), expires_at: at(5 * MINUTE) }))], NOW)).toBe(NOW + 5 * MINUTE)

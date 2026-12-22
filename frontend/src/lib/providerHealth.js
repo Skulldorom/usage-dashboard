@@ -376,6 +376,9 @@ export const RESET_CREDITS_METRIC = 'reset_credits_available'
 // Code through T3 Code. The Claude Code collector never sees them.
 const RESET_CREDIT_PROVIDERS = new Set(['codex', 'claude_code'])
 const isCount = (value) => Number.isInteger(value) && value >= 0
+// T3 states set only by the windows: attributed, enabled, connected and without a
+// problem in the newest reading. Banked credits do not age with the windows.
+const T3_CREDIT_STATES = new Set(['current', 'partly_stale', 'stale', 'expired', 'awaiting'])
 
 // Whether a metric is the reset-credit count that cards show in their header.
 export const isResetCreditMetric = (provider, label) => label === RESET_CREDITS_METRIC && RESET_CREDIT_PROVIDERS.has(provider)
@@ -397,7 +400,7 @@ export function resetCredits(item, now = Date.now()) {
     if (!credits || !isCount(credits.available)) return null
     // Once the soonest credit expires, the count no longer says what is left.
     const unexpired = (credits.expires_at ?? null) === null || ahead(credits.expires_at, now)
-    const current = config.is_enabled !== false && credits.status === 'current' && T3_LIVE_STATES.has(view.state)
+    const current = config.is_enabled !== false && credits.status === 'current' && T3_CREDIT_STATES.has(view.state)
       && ahead(credits.fresh_until, now) && unexpired
     return { count: credits.available, current }
   }
