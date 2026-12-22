@@ -2107,3 +2107,31 @@ def test_the_first_window_to_end_decides_how_long_a_reading_is_healthy():
         "latest_error": "Some quota windows have reset or are out of date",
         "age_seconds": pytest.approx(301),
     }
+
+
+def test_window_length_reaches_the_view_only_when_t3_reported_it():
+    start = now()
+    binding = _binding()
+    account = _account(checked=start)
+    windows = tuple(
+        type(item)(item.id, item.kind, item.used, item.resets_at, 18_000.0 if item.id == "primary" else None)
+        for item in account.windows
+    )
+    importer.apply_reading(
+        binding,
+        type(account)(
+            **{name: getattr(account, name) for name in account.__slots__ if name != "windows"}, windows=windows
+        ),
+        start,
+    )
+    assert binding.windows["session"]["duration"] == 18_000.0
+    assert "duration" not in binding.windows["weekly"]
+    connection = T3Connection(id=1, name="x", is_enabled=True, stale_after_minutes=15)
+    view = importer.binding_view(binding, connection, start)
+    assert view["windows"]["session"]["window_seconds"] == 18_000.0
+    assert view["windows"]["weekly"]["window_seconds"] is None
+    # Windows stored before lengths were imported have none.
+    binding.windows = {
+        name: {k: v for k, v in window.items() if k != "duration"} for name, window in binding.windows.items()
+    }
+    assert importer.binding_view(binding, connection, start)["windows"]["session"]["window_seconds"] is None

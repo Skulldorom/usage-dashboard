@@ -15,6 +15,15 @@ OpenAI Codex can show **Session** and **Weekly**, while OpenCode Go can show
 **Session**, **Weekly**, and **Monthly**. A missing window is omitted; it is not
 shown as 0%.
 
+Each quota window has a bar filled by what remains, in the provider's colour, with
+the used part striped. Where the window length and reset are known, a marker shows
+where the bar would end if usage were spread evenly, with the pace, reset countdown
+and planning details below it. See [Pacing](./quotas.md#pacing). Colours follow
+the provider, not how its usage arrives: Claude Code looks the same from the
+collector, a direct connection or T3 Code. Health dots, alert borders and warning
+colours are unchanged. **Settings → Display** turns provider colours and pacing
+off separately and switches between light, dark and system appearance.
+
 Provider cards use the canonical provider name, such as **OpenAI Codex**. A
 configuration label is added when multiple connections of the same provider
 must be distinguished, such as **OpenAI Codex - work** and

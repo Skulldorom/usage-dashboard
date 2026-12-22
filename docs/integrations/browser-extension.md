@@ -52,6 +52,118 @@ Versions after 1.2.6 interpret `/usage` the same way the dashboard does:
 The extension needs no new permissions for this and still reads only
 `/usage`, `/poll/status`, and `/providers` with its existing token.
 
+## Quota pacing contract
+
+Version 1. The dashboard's pacing is defined by one dependency-free module,
+`frontend/src/lib/quotaPacing.js`, and pinned by the shared cases in
+`frontend/src/lib/quotaPacing.fixtures.json`. The extension can import the module
+as-is from a dashboard checkout (as its parity suite does with
+`providerHealth.js`) and must pass every fixture case. Wording lives separately
+in `quotaPacingFormat.js`.
+
+### Inputs from `/usage`
+
+No new endpoint or permission is needed. The simplest way to get the inputs
+right is to call `sectionPace` (or `quotaDisplay`) from
+`frontend/src/lib/providerHealth.js`, which the parity suite already runs. For
+each quota window:
+
+| Input | Source |
+| --- | --- |
+| used / remaining % | The window's `<key>_used_percent` and `<key>_remaining_percent` metrics, both passed as reported, never clamped. Direct Codex only sends remaining, clamped to 0–100 for analytics. When it had to clamp, `raw.quota_windows[<key>].reported_used_percent` holds what Codex sent, and that is passed as used |
+| reset | `<key>_reset_at`, or the collector/T3 window's `resets_at` |
+| reported length | Direct Codex: `raw.quota_windows[<key>].window_seconds`. T3 Code: `raw.t3_code.windows[<key>].window_seconds`. Both optional; older servers send neither |
+| observed | Direct: `health.last_success_at` (the poll). T3 Code: the window's `observed_at` (T3's `checkedAt`). Collector: the window's `last_changed_at`, because Claude Code does not say when Anthropic measured it |
+| freshness | Each window on its own; see below |
+| conflict | The collector window's `conflict` |
+
+A window is `current` only when all of these hold:
+
+- its own status is current: `current`, or collector `recently_changed` or `last_known`;
+- the provider config is enabled (`config.is_enabled`), since no new reading arrives otherwise;
+- for direct providers, `health.status` is `healthy` with a future `fresh_until`
+  and no failure, because one poll covers every window;
+- for T3 Code, the binding (`raw.t3_code.state`) is `current` or `partly_stale`.
+  In every other state (offline, paused, unconfirmed, account changed, failed,
+  unavailable, awaiting, disconnected) the server already marks each window
+  stale, and a client must not rely on that alone;
+- for the collector, it is not offline or revoked, its newest report was not
+  rejected (`incomplete`), and its healthy `fresh_until` has not passed on an open
+  page. Its overall `stale` health only sums up its windows. A window that reset
+  or aged must not take a current sibling down with it.
+
+`resolveWindowDuration({ provider, key, reportedSeconds })` gives the length:
+fixed lengths are used for `claude_code` (`five_hour` 18000 s, `weekly` and
+`seven_day_*` 604800 s); a reported length is used only for anchored providers
+(`claude_code`, `codex`), between 1 s and 366 days, and must agree with a fixed one
+within 60 s (otherwise `conflicting_duration`). An anchored window without a
+usable length is `unknown_duration`. Every other provider's windows are
+`not_paced`: show no pace status for them at all. Window names alone never give a
+length. When a T3 Code connection supplied the length, the dashboard labels it
+`durationSource: "t3_code"`, since T3 Code may have estimated it from the plan.
+
+### Calculation
+
+`computeQuotaPace(input, now)` with `now` in milliseconds. Times may be
+milliseconds or ISO 8601:
+
+1. `unlimited` → unavailable. Freshness other than `current` → unavailable
+   (`expired`, `missing`, `stale` or `malformed`). `conflict` → unavailable.
+2. The shares are checked as reported, before any clamping. Non-numbers, used
+   below 0 or remaining above 100 → `malformed`. Both given and disagreeing →
+   `conflict`. They agree when used + remaining is within 1 of 100. Over the
+   limit, remaining may also be written as 0. used = reported used, else
+   100 − remaining, so a negative remaining alone is usage over the limit.
+   remaining = 0 when used ≥ 100, else the reported remaining (at least 0), else
+   100 − used. Used above 100 is kept as `overagePercent`. An unreadable
+   `observedAt` → `malformed`; one slightly in the future is clock skew and
+   counts as `now`. Omitted, the reading counts as observed at `now`.
+3. A reset at or before `now` → `expired`. Otherwise used ≥ 100 → `limit_reached`,
+   even when the reset is missing or unreadable. An explicit `inactive` window with
+   0 used → `not_started`.
+4. Unreadable reset → `invalid_reset`; no reset → `no_reset`; no length → `unknown_duration`.
+   Time to reset beyond the length plus max(60 s, 1% of the length), or a
+   reading observed before the window began (with the same tolerance) →
+   `inconsistent_window`.
+5. elapsed% = 100 × clamp((length − time to reset) ÷ length, 0, 1);
+   expectedRemaining% = 100 − elapsed%; delta = used − elapsed% (all rounded to 6 decimals).
+6. delta < −5 → `under_pace`; −5 ≤ delta ≤ 5 → `on_pace`; 5 < delta ≤ 20 →
+   `ahead_of_pace`; delta > 20 → `far_ahead_of_pace`.
+7. headroom = max(0, elapsed% − used); sustainable %/hour = remaining ÷ hours to reset.
+8. The budget pace (steps 5–7) compares the latest reading with the clock now.
+   The `estimate` (kind `linear_window_average`, basis `reading`) is a rate, and
+   is measured at the reading, so time passing without a new reading never lowers
+   it. With elapsed-at-reading = length − (reset − observed):
+   - used = 0 → none, `estimateReason: "no_usage"`;
+   - elapsed-at-reading below max(10 min, 5% of the length) → none, `too_early`;
+   - a reading older than max(30 min, 10% of the length) → none, `old_reading`,
+     and `observationOld: true`. The budget pace stays, labelled with the age;
+   - otherwise rate = used ÷ elapsed-at-reading, exhaustion = observed +
+     remaining ÷ rate. If that is not after `now`, the rate has evidently changed:
+     none, `projection_passed`. Otherwise `exhaustsAt` is that time when it is
+     before the reset, else null with `beforeReset: false`.
+
+   The dashboard also drops the estimate (`unknown_observation`) when a source
+   gives no measurement time.
+
+Besides the figures, a result carries `observedAt`, `observationAgeMs`,
+`observationOld` (null when untimed), `estimate` and `estimateReason`.
+
+The result never contains NaN or infinities. Unavailable results carry a
+`reason` and null figures; show the last known bar without a marker. ISO
+date-times without a zone, with `T` or a space, are read as UTC.
+
+### Display rules
+
+The marker sits at `expectedRemainingPercent` from the left of a bar filled by
+remaining capacity. Show it only for the four timed states. Show the reset
+countdown whenever the reset is known, even with pacing off. Label estimates as
+estimates, and say how old the reading is when `observationOld` is true
+("Reading 45m old", or for the collector "Last changed 1h 30m ago"). Recompute on the popup's own clock; never request a refresh to
+update pace. Provider accents come from `frontend/src/lib/providerTheme.js`,
+keyed by canonical provider, never by source, with light and dark values. The
+two display preferences (provider colours, pacing) are independent.
+
 ## Overriding extension IDs (dev/testing)
 
 The frontend resolves browser extension IDs at runtime through

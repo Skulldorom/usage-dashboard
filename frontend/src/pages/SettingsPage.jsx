@@ -38,6 +38,7 @@ import NotificationsActiveRoundedIcon from "@mui/icons-material/NotificationsAct
 import { api } from "../api.js";
 import ClaudeCodeCollectorDialog from "../components/ClaudeCodeCollectorDialog.jsx";
 import DataSourcesSection from "../components/DataSourcesSection.jsx";
+import DisplayPreferencesPanel from "../components/DisplayPreferencesPanel.jsx";
 import T3ConnectionsSection from "../components/T3ConnectionsSection.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
 import {
@@ -2328,6 +2329,7 @@ export default function SettingsPage() {
           </Box>
         </Box>
       </Paper>
+      <DisplayPreferencesPanel />
       <Dialog
         open={open}
         onClose={() => setOpen(false)}

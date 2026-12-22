@@ -300,7 +300,7 @@ describe('rendered primary navigation', () => {
     await click(primary.find((link) => link.textContent === 'Settings'))
     expect(window.location.pathname).toBe('/settings')
     expect(sidebar().querySelector('a[aria-current="page"]').textContent).toBe('Settings')
-    expect(labels()).toEqual(['Provider settings', 'Data sources', 'Integrations', 'Integration tokens'])
+    expect(labels()).toEqual(['Provider settings', 'Data sources', 'Integrations', 'Integration tokens', 'Display'])
     for (const link of submenuLinks()) {
       await click(link)
       expect(window.location.hash).toBe(link.getAttribute('href'))

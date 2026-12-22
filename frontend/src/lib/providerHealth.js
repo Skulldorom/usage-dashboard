@@ -9,6 +9,7 @@ import {
   collectorStateMeta,
 } from './claudeCodeCollector.js'
 import { bindingState, isT3Source, t3StatusLines, withT3Windows } from './t3Code.js'
+import { computeQuotaPace, resolveWindowDuration } from './quotaPacing.js'
 import {
   CODEX_LIMIT_METRIC_LABELS,
   MINIMAX_LIMIT_METRIC_LABELS,
@@ -48,7 +49,7 @@ const isCollector = (config) => config?.provider === 'claude_code' && !isT3Sourc
 
 function expireDirectSections(sections, resetPrefixes) {
   return sections.map((section) => (resetPrefixes.includes(`${section.key}_`)
-    ? { ...section, status: 'expired', remaining: null, remainingPercent: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, relativeLabel: null, note: RESET_NOTE }
+    ? { ...section, status: 'expired', remaining: null, remainingPercent: null, percent: null, usedPercent: null, remainingLabel: 'Unavailable', resetLabel: null, relativeLabel: null, note: RESET_NOTE }
     // Adapters leave out windows the account does not have, so one that is
     // listed without a value is a gap in the reading.
     : section.remainingLabel ? { ...section, status: 'current' }
@@ -68,6 +69,119 @@ function missingPrefixes(metrics) {
 
 const windowTitle = (prefix) => prefix.replaceAll('_', ' ').trim().replace(/^./, (letter) => letter.toUpperCase())
 
+// The window length the reading itself reports: Codex through
+// ``raw.quota_windows``, T3 Code on each of its windows.
+function reportedWindowSeconds(item, key) {
+  const raw = displaySnapshot(item)?.raw
+  const window = isT3Source(item.config) ? raw?.t3_code?.windows?.[key] : raw?.quota_windows?.[key]
+  return window?.window_seconds ?? null
+}
+
+// T3 binding states in which each window keeps its own status. In any other
+// state (offline, paused, unconfirmed, account changed, failed, unavailable,
+// disconnected) the backend already marks every window stale; this is the same
+// rule as ``current_window_metrics``, kept here so pacing never relies on it alone.
+const T3_LIVE_STATES = new Set(['current', 'partly_stale'])
+
+// Whether a collector as a whole can still be believed. Its per-window statuses
+// say which windows are old, so its overall "stale" health, which only sums them
+// up, must not take a current window down with a stale or reset sibling.
+function collectorSilent(item, now) {
+  const collector = displaySnapshot(item)?.raw?.collector
+  const health = item.health || {}
+  // The deadline passing on an open page, before the next read says which part aged.
+  const aged = health.status === 'healthy' && Date.parse(health.fresh_until) <= now
+  return aged || collector?.connection === 'offline' || collector?.connection === 'revoked'
+}
+
+// Whether a window's value may be compared with the clock. Pacing needs a
+// reading that is current now, not merely the last one that was good. Each
+// window is judged on its own unless the whole source is in doubt.
+function sectionFreshness(item, section, now) {
+  if (section.status === 'expired') return 'expired'
+  if (section.status === 'missing' || section.status === 'unavailable') return 'missing'
+  if (section.status === 'stale') return 'stale'
+  // No new reading arrives while collection is switched off.
+  if (item.config.is_enabled === false) return 'stale'
+  const { direct, failing, outdated } = readingState(item, now)
+  if (direct) {
+    const health = item.health || {}
+    // Without a deadline nothing says how long the reading counts as current.
+    const proven = health.status === 'healthy' && Date.parse(health.fresh_until) > now
+    return failing || outdated || !proven ? 'stale' : 'current'
+  }
+  if (isCollector(item.config)) {
+    // The newest report was rejected, so what is shown is older than it.
+    if (collectorSilent(item, now) || displaySnapshot(item)?.raw?.collector?.incomplete) return 'stale'
+  } else {
+    const view = displaySnapshot(item)?.raw?.t3_code
+    if (!view || !T3_LIVE_STATES.has(view.state)) return 'stale'
+  }
+  return ['current', 'recently_changed', 'last_known'].includes(section.status) ? 'current' : 'stale'
+}
+
+// Absent becomes null; the pacing rules judge every other value as it is.
+const orNull = (value) => (value === undefined ? null : value)
+
+// The window's shares exactly as reported, before any clamping, so that a value
+// out of range or two values that disagree reach the pacing rules as they are.
+// Direct Codex keeps a value it had to clamp in ``raw.quota_windows``.
+function reportedShares(item, section) {
+  const snapshot = displaySnapshot(item)
+  const values = new Map((snapshot?.metrics || []).map(({ label, value }) => [label, value]))
+  const used = orNull(values.get(`${section.key}_used_percent`))
+  const remaining = orNull(values.get(`${section.key}_remaining_percent`))
+  const clamped = isT3Source(item.config) ? undefined : snapshot?.raw?.quota_windows?.[section.key]?.reported_used_percent
+  if (clamped !== undefined && clamped !== null) return { used: clamped, remaining }
+  if (used === null && remaining === null) return { used: section.usedPercent ?? null, remaining: null }
+  return { used, remaining }
+}
+
+// When the reading was measured: a T3 window's own time, the collector's last
+// change (it does not say when Anthropic measured it), or the direct poll.
+function observation(item, section) {
+  if (isCollector(item.config)) return { at: section.observedAt || null, kind: 'last_change' }
+  if (isT3Source(item.config)) return { at: section.observedAt || null, kind: 'reading' }
+  return { at: readingTime(item), kind: 'reading' }
+}
+
+/** The pace of one quota window on a card, by the canonical rules in quotaPacing.js. */
+export function sectionPace(item, section, now = Date.now()) {
+  const duration = resolveWindowDuration({
+    provider: item.config.provider,
+    key: section.key,
+    reportedSeconds: reportedWindowSeconds(item, section.key),
+  })
+  // A window without a value on the card (reset, missing) is judged on that alone.
+  const open = section.usedPercent !== null && section.usedPercent !== undefined
+  const shares = open ? reportedShares(item, section) : { used: null, remaining: null }
+  const observed = observation(item, section)
+  const pace = computeQuotaPace({
+    usedPercent: shares.used,
+    remainingPercent: shares.remaining,
+    resetAt: section.resetAt ?? null,
+    windowSeconds: duration.seconds,
+    observedAt: observed.at,
+    freshness: sectionFreshness(item, section, now),
+    conflict: Boolean(section.conflict),
+  }, now)
+  const disabled = item.config.is_enabled === false && pace.reason === 'stale' && section.status !== 'stale'
+  // Without a measurement time the reading's age is unknown, so no rate either.
+  const untimed = !observed.at && pace.estimate ? { estimate: null, estimateReason: 'unknown_observation' } : {}
+  return {
+    ...pace,
+    ...untimed,
+    reason: disabled ? 'disabled' : pace.reason === 'unknown_duration' && duration.reason ? duration.reason : pace.reason,
+    // A length T3 Code passes on may be its own plan-based figure.
+    durationSource: duration.source === 'reported' && isT3Source(item.config) ? 't3_code' : duration.source,
+    observationKind: observed.kind,
+  }
+}
+
+function withPace(item, sections, now) {
+  return sections.map((section) => ({ ...section, pace: sectionPace(item, section, now) }))
+}
+
 // The quota windows of a card and the metrics left for its plain list. The dot
 // and the card both use this, so they cannot disagree about a window.
 export function quotaDisplay(item, now = Date.now()) {
@@ -79,7 +193,7 @@ export function quotaDisplay(item, now = Date.now()) {
     const sections = claudeCodeLimitSections(display, now)
     const shown = new Set(sections.flatMap(({ key }) => ['remaining_percent', 'used_percent', 'reset_at'].map((suffix) => `${key}_${suffix}`)))
     return {
-      sections,
+      sections: withPace(item, sections, now),
       metrics: metrics.filter((metric) => !shown.has(metric.label)),
       resetPrefixes,
     }
@@ -91,7 +205,7 @@ export function quotaDisplay(item, now = Date.now()) {
     ? withT3Windows(built, display?.raw?.t3_code, now)
     : expireDirectSections(built, resetPrefixes)
   return {
-    sections: sections.map((section) => ({ ...section, bar: section[builder.bar] })),
+    sections: withPace(item, sections.map((section) => ({ ...section, bar: section[builder.bar] })), now),
     metrics: metrics.filter((metric) => !builder.labels.includes(metric.label)),
     resetPrefixes,
   }
@@ -301,7 +415,9 @@ export function currentQuotaWindows(item, rows = [], now = Date.now()) {
     if (!names.has(key) && status !== 'unavailable') names.set(key, { metric: `${key}_used_percent`, label: WINDOW_LABELS[key] || title })
   }
   const collector = displaySnapshot(item)?.raw?.collector
-  const silent = isCollector(item.config) && (outdated || collector?.connection === 'offline' || collector?.connection === 'revoked')
+  // Each collector window has its own status; only the whole collector going
+  // quiet makes every one of them stale.
+  const silent = isCollector(item.config) && collectorSilent(item, now)
   return [...names].map(([key, row]) => {
     const section = byKey.get(key)
     const expired = section ? section.status === 'expired' : inResetWindow(row.metric, resetPrefixes)
@@ -322,6 +438,8 @@ export function currentQuotaWindows(item, rows = [], now = Date.now()) {
       is_stale: known && (section?.status === 'stale' || silent || (direct && (failing || outdated))),
       is_uncertain: Boolean(conflict),
       conflicting_used_pct: conflict?.used_percent ?? null,
+      // Only windows on the card have a pace; an overview row alone has no timing.
+      pace: (!expired && section?.pace) || null,
     }
   })
 }

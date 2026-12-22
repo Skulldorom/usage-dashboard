@@ -415,7 +415,22 @@ class CodexAdapter(ProviderAdapter):
         if weekly["used_percent"] is not None:
             summary_parts.append(f"{_format_number(_remaining_percent(weekly['used_percent']))}% weekly left")
         summary = f"{plan} - {', '.join(summary_parts)}" if summary_parts else f"{plan} Codex usage available"
-        return ProviderUsage(status="healthy", summary=summary, metrics=metrics, raw=data)
+        # Window lengths as Codex reports them, and any usage it sent outside
+        # 0-100%, for dashboard pacing. Kept out of the metrics so that analytics,
+        # health and alerts never see them.
+        lengths = {
+            name: {key: window[key] for key in ("window_seconds", "reported_used_percent") if window[key] is not None}
+            for name, window in (
+                ("session", session),
+                ("weekly", weekly),
+                ("review_session", review_session),
+                ("review_weekly", review_weekly),
+            )
+            if (window["window_seconds"] is not None or window["reported_used_percent"] is not None)
+            and (review_limit or not name.startswith("review_"))
+        }
+        # Always set, so a key of the same name from Codex itself is never read as ours.
+        return ProviderUsage(status="healthy", summary=summary, metrics=metrics, raw={**data, "quota_windows": lengths})
 
 
 def _remaining_percent(used_percent: float | int | None) -> float | int | None:
@@ -675,7 +690,8 @@ def _find_review_limit(data: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _coerce_percent(value: Any) -> float | int | None:
+def _raw_percent(value: Any) -> float | int | None:
+    """A finite percentage as Codex sent it, before any clamping, or None."""
     if isinstance(value, str):
         cleaned = value.strip().removesuffix("%").strip()
         try:
@@ -683,6 +699,16 @@ def _coerce_percent(value: Any) -> float | int | None:
         except ValueError:
             return None
     if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    # NaN and infinities are no reading. Clamped, NaN would pass as 100% used.
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def _coerce_percent(value: Any) -> float | int | None:
+    value = _raw_percent(value)
+    if value is None:
         return None
     value = max(0, min(100, value))
     if isinstance(value, int) or float(value).is_integer():
@@ -742,28 +768,63 @@ def _normalize_reset_at(value: Any) -> str | None:
 
 def _window(limit: Any, key: str) -> dict[str, Any]:
     if not isinstance(limit, dict):
-        return {"used_percent": None, "reset_at": None, "reported": False}
+        return {
+            "used_percent": None,
+            "reset_at": None,
+            "reported": False,
+            "window_seconds": None,
+            "reported_used_percent": None,
+        }
     candidates = _window_candidates(limit, key)
     for window in candidates:
-        used = None
+        used = raw_used = None
         for used_key in ("used_percent", "percent_used", "usage_percent", "used_pct", "usedPct", "usagePct"):
             used = _coerce_percent(window.get(used_key))
             if used is not None:
+                raw_used = _raw_percent(window.get(used_key))
                 break
         if used is None:
             for remaining_key in ("remaining_percent", "percent_remaining", "remaining_pct", "remainingPct"):
                 remaining = _coerce_percent(window.get(remaining_key))
                 if remaining is not None:
                     used = 100 - remaining
+                    raw_used = 100 - _raw_percent(window.get(remaining_key))
                     break
         reset_at = _normalize_reset_at(
             window.get("reset_at") or window.get("resets_at") or window.get("resetAt") or window.get("reset_time")
         )
         if used is not None or reset_at is not None:
-            return {"used_percent": used, "reset_at": reset_at, "reported": True}
+            return {
+                "used_percent": used,
+                "reset_at": reset_at,
+                "reported": True,
+                "window_seconds": _window_seconds(window.get("limit_window_seconds")),
+                # The metrics hold the value clamped to 0-100. What Codex sent is
+                # kept only when clamping changed it, so pacing can reject it.
+                "reported_used_percent": raw_used if raw_used is not None and raw_used != used else None,
+            }
     # Null or absent means the plan has no such window; an object without usable
     # fields means the window applies but its usage is missing.
-    return {"used_percent": None, "reset_at": None, "reported": any(candidates)}
+    return {
+        "used_percent": None,
+        "reset_at": None,
+        "reported": any(candidates),
+        "window_seconds": None,
+        "reported_used_percent": None,
+    }
+
+
+# The longest window length accepted from Codex: a little over a year.
+MAX_WINDOW_SECONDS = 366 * 86_400
+
+
+def _window_seconds(value: Any) -> int | None:
+    """The window length Codex reports, or None. Never guessed from the window's position."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    if not float(value).is_integer() or not 0 < value <= MAX_WINDOW_SECONDS:
+        return None
+    return int(value)
 
 
 def _reset_credits(data: dict[str, Any], codex_limit: Any) -> int | None:

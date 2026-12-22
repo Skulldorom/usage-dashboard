@@ -128,6 +128,8 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
       status,
       observedAt: (t3 ? view.observed_at : view.last_changed_at) || null,
       remaining: open ? capacity.remaining : null,
+      usedPercent: open ? capacity.used : null,
+      resetAt: open ? resetAt : null,
       bar: open ? capacity.bar : null,
       remainingLabel: open ? `${trimPercent(capacity.used)} used / ${trimPercent(capacity.remaining)} remaining${overage}` : 'Unavailable',
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,

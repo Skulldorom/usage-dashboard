@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BrowserRouter,
   Link,
@@ -46,9 +46,10 @@ import {
 } from "./api.js";
 import UpdateNotification from "./components/UpdateNotification.jsx";
 import useUpdateStatus from "./lib/useUpdateStatus.js";
+import { useColorMode } from "./lib/displayPreferences.js";
 import "./styles.css";
 
-const theme = createTheme({
+const darkTheme = createTheme({
   palette: {
     mode: "dark",
     primary: {
@@ -227,6 +228,7 @@ const settingsSubmenuItems = [
   { href: "#data-sources", label: "Data sources" },
   { href: "#integrations", label: "Integrations" },
   { href: "#integration-tokens", label: "Integration tokens" },
+  { href: "#display-preferences", label: "Display" },
 ];
 
 function TopbarActions({ isAuthenticated, authStatus, onLogin, onLogout }) {
@@ -750,12 +752,88 @@ function Shell() {
   );
 }
 
+// The light theme keeps the dark theme's shape and type, with surfaces, text and
+// accents chosen for contrast on a light background.
+const LIGHT_INK = "rgba(23, 19, 31, %)";
+const ink = (alpha) => LIGHT_INK.replace("%", alpha);
+const lightTheme = createTheme({
+  palette: {
+    mode: "light",
+    primary: { main: "#0077b3", light: "#33a4dd", dark: "#005a87", contrastText: "#ffffff" },
+    secondary: { main: "#6d28d9", light: "#8b5cf6" },
+    success: { main: "#0f8a5f" },
+    warning: { main: "#b45309" },
+    error: { main: "#c81e4a" },
+    background: { default: "#f4f5f9", paper: "#ffffff" },
+    text: { primary: "#17131f", secondary: "#5b5568" },
+    divider: ink(0.1),
+  },
+  shape: darkTheme.shape,
+  typography: darkTheme.typography,
+  components: {
+    ...darkTheme.components,
+    MuiButton: {
+      defaultProps: { disableElevation: true },
+      styleOverrides: {
+        root: { borderRadius: 12, minHeight: 42, paddingInline: 18 },
+        containedPrimary: {
+          background: "#0077b3",
+          color: "#ffffff",
+          boxShadow: "none",
+          "&:hover": { background: "#005f8f", boxShadow: "none" },
+        },
+        outlined: { borderColor: ink(0.18), background: ink(0.02) },
+      },
+    },
+    MuiDialog: {
+      styleOverrides: {
+        paper: {
+          backgroundImage: "none",
+          background: "#ffffff",
+          border: `1px solid ${ink(0.1)}`,
+          boxShadow: "0 30px 80px rgba(23, 19, 31, 0.18)",
+        },
+      },
+    },
+    MuiOutlinedInput: {
+      styleOverrides: {
+        root: {
+          background: "#ffffff",
+          "& fieldset": { borderColor: ink(0.18) },
+          "&:hover fieldset": { borderColor: "rgba(0, 119, 179, 0.5)" },
+        },
+      },
+    },
+    MuiLinearProgress: {
+      styleOverrides: {
+        root: { height: 7, borderRadius: 20, backgroundColor: ink(0.08) },
+        bar: { borderRadius: 20, background: "#0077b3" },
+      },
+    },
+    MuiAlert: {
+      styleOverrides: { root: { borderRadius: 14, border: `1px solid ${ink(0.1)}` } },
+    },
+  },
+});
+
+// Follows the display preference, and tells the stylesheet which mode is on.
+function ThemedApp({ children }) {
+  const mode = useColorMode();
+  const theme = useMemo(() => (mode === "light" ? lightTheme : darkTheme), [mode]);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = mode;
+    root.style.colorScheme = mode;
+  }, [mode]);
+  return <ThemeProvider theme={theme}>{children}</ThemeProvider>;
+}
+
 export default function App() {
   return (
-    <ThemeProvider theme={theme}>
+    <ThemedApp>
       <BrowserRouter>
         <Shell />
       </BrowserRouter>
-    </ThemeProvider>
+    </ThemedApp>
   );
 }

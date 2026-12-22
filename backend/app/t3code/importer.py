@@ -207,6 +207,8 @@ def merge_windows(current: dict[str, dict], account: T3Account) -> dict[str, dic
             "observed_at": account.observed_at,
             "changed_at": account.observed_at if moved else old["changed_at"],
             "recorded": old["recorded"] if old else None,
+            # Optional, so readings stored before it existed stay comparable.
+            **({"duration": window.duration} if window.duration else {}),
         }
     if account.driver == "claudeAgent":
         # Bound retained model buckets as well as each incoming snapshot.
@@ -526,6 +528,8 @@ def binding_view(binding: T3Binding | None, connection: T3Connection | None, now
             "observed_at": _iso(window["observed_at"]),
             "last_changed_at": _iso(window["changed_at"]),
             "fresh_until": _iso(window["observed_at"] + stale_after.total_seconds()),
+            # T3's own window length, for pacing. None when T3 did not report one.
+            "window_seconds": window.get("duration"),
         }
     statuses = {window["status"] for window in windows.values()}
     problem = binding.problem if binding else None

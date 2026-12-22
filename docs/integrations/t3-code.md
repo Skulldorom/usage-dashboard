@@ -63,6 +63,13 @@ analytics retention period.
 Claude extra usage spend, Codex plan and code review allowances, and OpenCode
 dollar amounts are outside the import.
 
+The import also keeps the window length T3 Code reports (`windowDurationMins`), as
+`window_seconds` on each window, for [pacing](/using/quotas#pacing). For Codex,
+T3 Code fills this in from the plan type when Codex omits it, so it is T3 Code's
+figure. Claude windows use Anthropic's fixed lengths, and a reported length that
+contradicts them disables pacing for that window. OpenCode Go windows are rolling
+and are never paced.
+
 ## Set up
 
 1. Open **Settings → T3 Code connections → Connect T3 Code**.
