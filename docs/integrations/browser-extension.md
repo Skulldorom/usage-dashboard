@@ -162,9 +162,11 @@ only one metric: the 5-hour remaining percentage, or the weekly one when the
 
 Versions after 1.2.6 interpret `/usage` the same way the dashboard does:
 
-- Every quota bar shows remaining capacity, as on the dashboard. Windows that
-  have reset, are missing, or were not reported show no bar; stale values are
-  marked as last known.
+- Every quota bar shows remaining capacity, as on the dashboard. A window that
+  has reset keeps its last known value and bar, dimmed and labelled **Last known ·
+  Awaiting refresh**, and never counts toward alerts, the badge, sorting or pacing
+  (versions with this change). Windows that are missing or were not reported, or
+  reset without an earlier value, show no bar; stale values are marked as last known.
 - Each provider has the dashboard's health dot (pulsing green live, steady green
   idle, yellow degraded, red unavailable) with the same status details, and a
   **Via T3 Code** badge for imported quota.

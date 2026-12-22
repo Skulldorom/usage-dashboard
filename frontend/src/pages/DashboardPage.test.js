@@ -125,7 +125,7 @@ it("keeps usage alerts independent of the dot and repeats no status message", as
   expect(second.classList.contains("provider-alert-critical")).toBe(false);
 });
 
-it("replaces the value of a direct window that reset", async () => {
+it("keeps only the last known value of a direct window that reset, dimmed", async () => {
   vi.spyOn(api, "usage").mockResolvedValue([provider(1, "codex", {
     summary: "Plus - 40% session left",
     metrics: [
@@ -138,7 +138,13 @@ it("replaces the value of a direct window that reset", async () => {
   await render();
   expect(level(cards()[0])).toBe("degraded");
   expect(cards()[0].textContent).toContain("70% left");
-  expect(container.textContent).not.toMatch(/40%/);
+  const [lastKnown, ...others] = cards()[0].querySelectorAll(".metric-row-last-known");
+  expect(others).toHaveLength(0);
+  expect(lastKnown.textContent).toContain("5-Hour Usage Limit40% left");
+  expect(lastKnown.textContent).toContain("Last known · Awaiting refresh");
+  // No pace, reset time or stored summary describes the window that followed.
+  expect(lastKnown.textContent).not.toMatch(/Resets|pace/i);
+  expect(container.textContent).not.toContain("40% session left");
 });
 
 describe("while the page stays open", () => {
@@ -181,7 +187,9 @@ describe("while the page stays open", () => {
     expect(highlighted()).toBe(false);
     expect(cards()[0].querySelector('[role="alert"]')).toBeNull();
     expect(cards()[0].textContent).toContain("Last known · Threshold critical");
-    expect(level(cards()[0])).toBe("unavailable");
+    // The last known 3% left stays visible, but neither alerts nor turns the card red.
+    expect(cards()[0].textContent).toContain("3% leftLast known · Awaiting refresh");
+    expect(level(cards()[0])).toBe("degraded");
 
     usage.mockResolvedValue([codex(95, HOUR, "critical")]);
     await advance(60_000);

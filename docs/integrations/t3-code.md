@@ -317,7 +317,7 @@ Two times are kept apart:
 | State | Meaning |
 | --- | --- |
 | Stale | T3 Code has not updated the value for longer than the limit you set (15 minutes by default). The last value stays visible. |
-| Reset | The window ended. No percentage is shown until a new reading arrives. |
+| Reset | The window ended. Its last known percentage stays visible, dimmed and labelled **Last known · Awaiting refresh**, until a new reading arrives. It is history only: no alert, pace or reset time. Nothing is shown while the account is changed, unconfirmed or disconnected. |
 | Offline | The connection is down. The last values stay visible. |
 | No new reading | T3 Code is connected but has no usable quota for this account, for example because it is no longer listed, does not say who is signed in, or may not read the usage. The last values stay visible. |
 | Import failed | T3 Code sent a reading that was invalid or from the future, or it could not be saved. The next sync tries again. |

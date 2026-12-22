@@ -748,6 +748,16 @@ input {
   font-variant-numeric: tabular-nums;
   font-weight: 650 !important;
 }
+/* A reset window's last known value: dimmed, so it never reads as current. */
+.metric-row-last-known .metric-value,
+.metric-row-last-known .quota-bar,
+.metric-row-last-known .MuiLinearProgress-root {
+  opacity: 0.5;
+}
+.last-known-note {
+  color: #e7b56a;
+}
+:root[data-theme="light"] .last-known-note { color: #8a4a05; }
 .history-panel {
   margin-top: 14px;
   padding: 16px;

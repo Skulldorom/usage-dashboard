@@ -26,10 +26,30 @@ describe('claudeCodeLimitSections', () => {
     expect(weekly).toMatchObject({ status: 'unavailable', remaining: null, remainingLabel: 'Unavailable', resetLabel: null })
   })
 
-  it('withdraws a window that reset while the page was open', () => {
+  it('keeps only the last known value of a window that reset while the page was open', () => {
     const [five] = claudeCodeLimitSections(snapshot(95, '2029-12-31T23:59:00Z'), now)
-    expect(five).toMatchObject({ status: 'expired', remaining: null, remainingLabel: 'Unavailable' })
+    expect(five).toMatchObject({
+      status: 'expired', retained: true, remaining: null, usedPercent: null, resetAt: null, resetLabel: null,
+      remainingLabel: '5% left', bar: 5, note: 'Last known · Awaiting refresh',
+    })
+  })
+
+  it.each([[0, '100% left', 100], [100, '0% left', 0]])('keeps a last known %s%% used from the server view once the metrics are gone', (used, label, bar) => {
+    const expired = { metrics: [], raw: { collector: { windows: { five_hour: { status: 'expired', resets_at: '2029-12-31T23:00:00Z', last_used_percent: used } } } } }
+    expect(claudeCodeLimitSections(expired, now)[0]).toMatchObject({ status: 'expired', retained: true, remainingLabel: label, bar })
+  })
+
+  it('says a reset window without any earlier value is unavailable', () => {
+    const expired = { metrics: [], raw: { collector: { windows: { five_hour: { status: 'expired', resets_at: '2029-12-31T23:00:00Z', last_used_percent: null } } } } }
+    const [five] = claudeCodeLimitSections(expired, now)
+    expect(five).toMatchObject({ status: 'expired', retained: false, remainingLabel: 'Unavailable', bar: null })
     expect(five.note).toContain('has reset')
+  })
+
+  it.each(['account_changed', 'unconfirmed', 'disconnected'])('shows no last known value from T3 Code while the binding is %s', (state) => {
+    const view = { state, windows: { five_hour: { status: 'expired', resets_at: '2029-12-31T23:00:00Z', last_used_percent: 40 } } }
+    expect(claudeCodeLimitSections({ metrics: [], raw: { t3_code: view } }, now)[0]).toMatchObject({ retained: false, remainingLabel: 'Unavailable' })
+    expect(claudeCodeLimitSections({ metrics: [], raw: { t3_code: { ...view, state: 'expired' } } }, now)[0]).toMatchObject({ retained: true, remainingLabel: '60% left' })
   })
 
   it('labels old values', () => {

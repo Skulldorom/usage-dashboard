@@ -307,6 +307,44 @@ export function t3WindowStatus(window, now = Date.now()) {
   return window?.status
 }
 
+// The one label of a window shown with its value from before a reset.
+export const LAST_KNOWN_NOTE = 'Last known · Awaiting refresh'
+
+// What a reset window may still show: its last known capacity as `{ bar, label }`,
+// from a used and/or remaining share. 0% and 100% are values; only no share is none.
+export function lastKnownCapacity(used, remaining) {
+  const capacity = quotaCapacity(used, remaining)
+  return capacity ? { bar: capacity.bar, label: quotaCapacityLabel(capacity) } : null
+}
+
+// A window that reset before a newer reading arrived. Its last known value, when
+// there is one, stays on the card for display only: the section keeps no used or
+// remaining share, reset time or conflict, so alerts, pacing, live summaries and
+// health treat it exactly as a reset window. The old reset time is not the next.
+export function expiredWindow(section, lastKnown, note) {
+  return {
+    ...section,
+    status: 'expired',
+    retained: Boolean(lastKnown),
+    remaining: null,
+    remainingPercent: null,
+    percent: null,
+    usedPercent: null,
+    bar: lastKnown ? lastKnown.bar : null,
+    remainingLabel: lastKnown ? lastKnown.label : 'Unavailable',
+    resetAt: null,
+    resetLabel: null,
+    relativeLabel: null,
+    conflict: null,
+    note: lastKnown ? LAST_KNOWN_NOTE : note,
+  }
+}
+
+// Whether a plain metric of a reset window still has a last known value to show.
+// Flags that summarize several windows (``exhausted``) are not values.
+export const isLastKnownMetric = (metric, prefixes) => typeof metric?.value === 'number'
+  && Number.isFinite(metric.value) && inResetWindow(metric.label, prefixes)
+
 // The health contract carries an explicit zone; SQLite snapshot times do not.
 export function readingTime(item) {
   return item?.health?.last_success_at || displaySnapshot(item)?.checked_at || null

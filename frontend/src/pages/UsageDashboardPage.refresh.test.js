@@ -55,14 +55,18 @@ it('keeps quota values and the dot on the same reading, without reloading analyt
 
   usage.mockRejectedValue(new Error('offline'))
   await advance(31_000)
-  expect(quota()).toContain('Unavailable')
-  expect(quota()).not.toContain('%')
-  expect(dot()).toContain('unavailable')
+  // The reset window keeps its last known value, dimmed, and the card waits for a refresh.
+  expect(quota()).toContain('25% left')
+  expect(quota()).toContain('Last known · Awaiting refresh')
+  expect(quota()).not.toContain('warning')
+  expect(container.querySelector('.usage-quota-window').className).toContain('metric-row-last-known')
+  expect(dot()).toContain('degraded')
   expect(container.textContent).toContain('1 provider not current')
 
   usage.mockResolvedValue(codex(98, HOUR))
   await advance(60_000)
   expect(quota()).toContain('98% left')
+  expect(quota()).not.toContain('Last known')
   expect(dot()).toContain('live')
   expect(container.textContent).toContain('provider readings current')
   for (const load of [api.analyticsOverview, api.analyticsEconomics, api.hermesBreakdown]) expect(load).toHaveBeenCalledTimes(1)

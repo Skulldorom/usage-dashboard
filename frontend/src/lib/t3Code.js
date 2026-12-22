@@ -1,6 +1,6 @@
 // Pure helpers for T3 Code connections and the provider cards fed by them.
 import { parseTimestamp } from './quotaPacing.js'
-import { formatDateTime, formatRelativeReset, t3WindowStatus } from './usageFormat.js'
+import { expiredWindow, formatDateTime, formatRelativeReset, lastKnownCapacity, t3WindowStatus } from './usageFormat.js'
 
 export const T3_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html'
 export function t3SessionCommands(baseDir) {
@@ -150,8 +150,22 @@ const NOTES = {
   expired: 'This window has reset. Waiting for a new reading from T3 Code.',
 }
 
+// Binding states in which nothing says the stored reading is the provider's
+// account (the backend's ``_UNATTRIBUTED_STATES``). A reset window shows no
+// last known value in them.
+const UNATTRIBUTED_STATES = new Set(['account_changed', 'unconfirmed', 'disconnected'])
+
+// The value a reset T3 Code window may still show, or null. Only the bound
+// account's own last reading counts; the server clears it when the binding,
+// account or environment changes.
+export const t3Attributed = (view) => Boolean(view) && !UNATTRIBUTED_STATES.has(view.state)
+
+export function t3LastKnown(view, window) {
+  return t3Attributed(view) ? lastKnownCapacity(window?.last_used_percent, null) : null
+}
+
 // Adds each window's own state to the provider's sections. A window that reset
-// while the page was open loses its value instead of showing an old one.
+// while the page was open keeps only its last known value, dimmed, never as current.
 export function withT3Windows(sections, view, now = Date.now()) {
   if (!view) return sections
   const titles = { session: '5-Hour Usage Limit', five_hour: '5-Hour Usage Limit', weekly: 'Weekly Usage Limit', monthly: 'Monthly Usage Limit', credit_limit: 'Monthly Credit Limit' }
@@ -162,7 +176,8 @@ export function withT3Windows(sections, view, now = Date.now()) {
     const expired = status === 'expired'
     const section = byKey.get(key)
     if (expired || !section) {
-      return { key, status: 'expired', title: section?.title || titles[key] || key, remaining: null, usedPercent: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, note: NOTES.expired }
+      const base = { key, title: section?.title || titles[key] || key }
+      return expiredWindow(base, expired ? t3LastKnown(view, window) : null, NOTES.expired)
     }
     return { ...section, status, observedAt: window.observed_at, relativeLabel: formatRelativeReset(window.resets_at, now), note: NOTES[status] || null }
   })

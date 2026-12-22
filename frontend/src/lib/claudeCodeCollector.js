@@ -2,7 +2,8 @@ import { quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
 // Pure helpers for the Claude Code collector onboarding dialog and cards.
 import { appVersion } from './appVersion.js'
 import { parseTimestamp } from './quotaPacing.js'
-import { formatDateTime, formatRelativeReset, formatResetTime, t3WindowStatus } from './usageFormat.js'
+import { expiredWindow, formatDateTime, formatRelativeReset, formatResetTime, lastKnownCapacity, t3WindowStatus } from './usageFormat.js'
+import { t3Attributed } from './t3Code.js'
 
 export const CLAUDE_CODE_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/configuration/claude-code-collector.html'
 export const COLLECTOR_FILE = 'claude_code_collector.py'
@@ -138,6 +139,13 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
     // when they last changed.
     const known = t3 ? t3WindowStatus(view, now) : aged ? 'last_known' : view.status
     const status = expired ? 'expired' : !open ? 'unavailable' : known
+    if (expired) {
+      // The value from before the reset, as reported (T3 Code) or last changed (collector).
+      // A window that reset while the page was open still has its metrics.
+      const lastKnown = t3 && !t3Attributed(t3) ? null
+        : lastKnownCapacity(used, byLabel.get(`${prefix}_remaining_percent`)) ?? lastKnownCapacity(view.last_used_percent, null)
+      return expiredWindow({ key: prefix, title, observedAt: (t3 ? view.observed_at : view.last_changed_at) || null }, lastKnown, notes.expired || null)
+    }
     return {
       key: prefix,
       title,
