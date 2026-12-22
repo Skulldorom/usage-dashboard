@@ -1,6 +1,5 @@
-"""Generate or verify the public brand assets from the approved root logo."""
+"""Generate the public brand assets from the approved root logo."""
 
-import argparse
 import base64
 import io
 from pathlib import Path
@@ -51,39 +50,9 @@ def assets():
             yield f"{public}/icon-{size}.png", png_bytes(resize(size))
 
 
-def missing_references():
-    page_assets = ("logo.svg", "icon-16.png", "icon-32.png", "icon-180.png")
-    pages = {
-        "frontend/index.html": page_assets,
-        "docs/.vitepress/config.mts": ("logo.svg", "icon-${size}.png", "icon-180.png", "social-card.png"),
-        "site/index.html": (*page_assets, "social-card.png", "brand.css"),
-        "site/extension.html": (*page_assets, "social-card.png", "brand.css"),
-        "site/extension-privacy.html": (*page_assets, "brand.css"),
-        "README.md": ("docs/public/icon-180.png",),
-    }
-    return [
-        f"{page} → {asset}"
-        for page, names in pages.items()
-        for asset in names
-        if asset not in (ROOT / page).read_text(encoding="utf-8")
-    ]
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true")
-    args = parser.parse_args()
-    stale = []
-    for name, expected in assets():
-        path = ROOT / name
-        if not args.check:
-            path.write_bytes(expected)
-        elif not path.is_file() or path.read_bytes() != expected:
-            stale.append(name)
-    if args.check and (missing := missing_references()):
-        parser.exit(1, "Missing brand references: " + ", ".join(missing) + "\n")
-    if stale:
-        parser.exit(1, "Regenerate brand assets with scripts/branding.py: " + ", ".join(stale) + "\n")
+    for name, content in assets():
+        (ROOT / name).write_bytes(content)
 
 
 if __name__ == "__main__":

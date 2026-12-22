@@ -124,6 +124,7 @@ export default defineConfig({
           { text: 'Local development', link: '/development/local-development' },
           { text: 'Docker images', link: '/development/docker-images' },
           { text: 'Testing', link: '/development/testing' },
+          { text: 'Branding', link: '/development/branding' },
         ],
       },
       { text: 'Troubleshooting', link: '/troubleshooting' },

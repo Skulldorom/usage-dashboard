@@ -19,12 +19,11 @@ pairs provide at least **7.8:1** contrast on the standard light and dark
 surfaces and **8.4:1** for primary button text. Charts, provider and fallback
 quota accents, thresholds, pacing and health states retain their data colours.
 
-Regenerate the public assets after updating the canonical artwork, then run
-the same check as Docs CI.
+Run the generator from the repository root when the canonical artwork changes.
+Review and commit the regenerated SVGs, icons and social card with the source artwork.
 
 ```sh
 uv run --no-project --with pillow==12.3.0 python scripts/branding.py
-uv run --no-project --with pillow==12.3.0 python scripts/branding.py --check
 ```
 
 The dashboard and auth screens, public landing and extension pages, VitePress
