@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Alert,
   Box,
@@ -50,9 +57,12 @@ import {
   stageLabel,
 } from "../lib/usageFormat.js";
 import {
-  extensionBridge,
-  extensionSupportsOneClickSetup,
-} from "../lib/extensionBridge.js";
+  awaitsTokenDecision,
+  extensionPairing,
+  isPairingActive,
+} from "../lib/extensionPairing.js";
+import { extensionPairingNotice } from "../lib/extensionPairingNotice.js";
+import { EXTENSION_TOKEN_SCOPES } from "../lib/extensionTargets.js";
 import { homepageYaml } from "../lib/homepageYaml.js";
 import { providerDisplayName } from "../lib/analyticsFormat.js";
 import { isT3Source } from "../lib/t3Code.js";
@@ -194,7 +204,7 @@ const API_TOKEN_SCOPES = [
   },
 ];
 
-const EXTENSION_DEFAULT_SCOPES = ["usage:read", "poll:write", "configs:read"];
+const EXTENSION_DEFAULT_SCOPES = EXTENSION_TOKEN_SCOPES;
 const HOMEPAGE_DEFAULT_SCOPES = ["usage:read"];
 
 const initialApiTokenForm = {
@@ -221,61 +231,6 @@ const initialHomepageForm = {
 const initialHomepageTokenForm = {
   name: "Homepage widget",
   expires_at: "",
-};
-
-const EXTENSION_CONNECT_MESSAGES = {
-  checking: {
-    severity: "info",
-    text: "Checking for a compatible extension before creating a token…",
-  },
-  "requesting-permission": {
-    severity: "info",
-    text: "Requesting browser permission for this dashboard before creating a token…",
-  },
-  "creating-token": {
-    severity: "info",
-    text: "Extension found. Creating a scoped token…",
-  },
-  configuring: {
-    severity: "info",
-    text: "Sending the token to the extension…",
-  },
-  connected: {
-    severity: "success",
-    text: "Extension connected. The scoped token was saved in the extension.",
-  },
-  "connected-degraded": {
-    severity: "warning",
-    text: "Extension connected, but the dashboard could not be reached yet. The pairing was kept so you can retry from the extension.",
-  },
-  "not-installed": {
-    severity: "warning",
-    text: "No compatible extension responded. Install or load the extension, or use manual setup below.",
-  },
-  timeout: {
-    severity: "warning",
-    text: "The extension did not respond in time. Manual setup is still available below.",
-  },
-  "incompatible-protocol": {
-    severity: "warning",
-    text: "The installed extension uses an incompatible setup protocol. Update the extension, then try again.",
-  },
-  "unsupported-browser": {
-    severity: "warning",
-    text: "This browser does not expose a supported extension messaging transport. Use manual setup below.",
-  },
-  "permission-denied": {
-    severity: "error",
-    text: "The extension could not get permission for this dashboard origin. The newly-created token was revoked.",
-  },
-  "replacement-confirmation-required": {
-    severity: "warning",
-    text: "The extension is already connected to another dashboard. Confirm replacement to continue.",
-  },
-  error: {
-    severity: "error",
-    text: "Extension connection failed. Any newly-created token was revoked when possible.",
-  },
 };
 
 function ApiTokenCreationForm({
@@ -484,11 +439,12 @@ export default function SettingsPage() {
   const [homepageTokenSaving, setHomepageTokenSaving] = useState(false);
   const [createdHomepageToken, setCreatedHomepageToken] = useState(null);
   const [homepageTokenCopied, setHomepageTokenCopied] = useState(false);
-  const [extensionConnectState, setExtensionConnectState] = useState({
-    status: "idle",
-  });
-  const [extensionConnectBusy, setExtensionConnectBusy] = useState(false);
-  const [extensionReplacement, setExtensionReplacement] = useState(null);
+  const pairing = useSyncExternalStore(
+    extensionPairing.subscribe,
+    extensionPairing.getState,
+  );
+  const pairingBusy = isPairingActive(pairing);
+  const pairingNeedsDecision = awaitsTokenDecision(pairing);
   const [draggingConfigId, setDraggingConfigId] = useState(null);
   const [dragOverConfigId, setDragOverConfigId] = useState(null);
   const dragCommitRef = useRef(null);
@@ -545,26 +501,10 @@ export default function SettingsPage() {
     () => new Map(providers.map((provider) => [provider.id, provider.icon])),
     [providers],
   );
-  const extensionConnectNotice = useMemo(() => {
-    if (
-      !extensionConnectState.status ||
-      extensionConnectState.status === "idle"
-    )
-      return null;
-    const known = EXTENSION_CONNECT_MESSAGES[extensionConnectState.status];
-    const fallback = {
-      severity: "error",
-      text: `Extension setup failed with status: ${extensionConnectState.status}.`,
-    };
-    const notice = known || fallback;
-    const detail =
-      extensionConnectState.error || extensionConnectState.detail || "";
-    return {
-      ...notice,
-      detail,
-      tokenRevoked: Boolean(extensionConnectState.tokenRevoked),
-    };
-  }, [extensionConnectState]);
+  const extensionConnectNotice = useMemo(
+    () => extensionPairingNotice(pairing, extensionUrl),
+    [pairing, extensionUrl],
+  );
 
   const load = useCallback(async () => {
     setError("");
@@ -867,161 +807,22 @@ export default function SettingsPage() {
       EXTENSION_DEFAULT_SCOPES,
     );
   }
-  function logExtensionSetup(stage, detail = {}) {
-    const payload = { stage, ...detail };
-    if (
-      detail?.status &&
-      !["available", "authorized", "connected", "connected-degraded"].includes(
-        detail.status,
-      )
-    )
-      console.warn("[Usage Dashboard] extension setup", payload);
-    else console.info("[Usage Dashboard] extension setup", payload);
-  }
-  async function revokeCreatedConnectionToken(token) {
-    if (!token?.id) return;
+  async function reloadApiTokens() {
     try {
-      await api.revokeApiToken(token.id);
-      logExtensionSetup("token-revoked", { tokenId: token.id });
+      setApiTokens(await api.apiTokens());
     } catch (err) {
-      logExtensionSetup("token-revoke-failed", {
-        tokenId: token.id,
-        error: err.message,
-      });
+      setError(err.message);
     }
   }
-  async function connectExtension({ replaceExisting = false } = {}) {
+  function connectExtension({ replaceExisting = false } = {}) {
     setError("");
     setCreatedApiToken(null);
     setApiTokenCopied(false);
-    setExtensionConnectState({ status: "checking" });
-    setExtensionConnectBusy(true);
-    logExtensionSetup("started");
-    try {
-      const ping = await extensionBridge.ping();
-      logExtensionSetup("ping", {
-        status: ping.status,
-        target: ping.target?.key,
-        extensionId: ping.target?.id,
-        capabilities: ping.response?.capabilities,
-      });
-      if (ping.status !== "available") {
-        setExtensionConnectState({ status: ping.status });
-        return;
-      }
-      if (!extensionSupportsOneClickSetup(ping.response)) {
-        logExtensionSetup("capability-check", {
-          status: "incompatible-protocol",
-          target: ping.target?.key,
-          extensionId: ping.target?.id,
-          code: "missing-authorize-origin",
-          capabilities: ping.response?.capabilities,
-        });
-        setExtensionConnectState({
-          status: "incompatible-protocol",
-          error:
-            "The installed extension does not advertise the safe one-click setup capability. Update or reload the extension, then try again.",
-        });
-        return;
-      }
-
-      setExtensionConnectState({
-        status: "requesting-permission",
-        target: ping.target,
-      });
-      const authorized = await extensionBridge.authorizeOrigin({
-        target: ping.target,
-      });
-      logExtensionSetup("authorize-origin", {
-        status: authorized.status,
-        error: authorized.error,
-        detail: authorized.response?.detail,
-        code: authorized.response?.code,
-      });
-      if (authorized.status !== "authorized") {
-        setExtensionConnectState({
-          status: authorized.status || "error",
-          error:
-            authorized.error ||
-            authorized.response?.error ||
-            authorized.response?.detail ||
-            authorized.response?.message ||
-            "",
-          tokenRevoked: false,
-        });
-        return;
-      }
-
-      setExtensionConnectState({ status: "creating-token" });
-      const token = await api.createApiToken(extensionTokenPayload());
-      logExtensionSetup("token-created", {
-        tokenId: token.id,
-        tokenPrefix: token.token_prefix,
-      });
-      await load();
-
-      setExtensionConnectState({ status: "configuring", target: ping.target });
-      const configured = await extensionBridge.configure({
-        target: ping.target,
-        token: token.token,
-        replaceExisting,
-      });
-      logExtensionSetup("configure", {
-        status: configured.status,
-        error: configured.error,
-        detail: configured.response?.detail,
-        code: configured.response?.code,
-        reachable: configured.reachable,
-      });
-      if (configured.status === "replacement-confirmation-required") {
-        await revokeCreatedConnectionToken(token);
-        await load();
-        setExtensionReplacement({ target: ping.target });
-        setExtensionConnectState({
-          status: "replacement-confirmation-required",
-        });
-        return;
-      }
-      if (!["connected", "connected-degraded"].includes(configured.status)) {
-        await revokeCreatedConnectionToken(token);
-        await load();
-        setExtensionConnectState({
-          status: configured.status || "error",
-          error:
-            configured.error ||
-            configured.response?.error ||
-            configured.response?.detail ||
-            configured.response?.message ||
-            "",
-          tokenRevoked: true,
-        });
-        return;
-      }
-
-      setApiTokenForm({
-        ...initialApiTokenForm,
-        scopes: [...initialApiTokenForm.scopes],
-      });
-      setExtensionConnectState({
-        status: configured.status,
-        target: ping.target,
-      });
-      logExtensionSetup("connected", {
-        status: configured.status,
-        target: ping.target?.key,
-      });
-      await load();
-    } catch (err) {
-      setExtensionConnectState({ status: "error", error: err.message });
-      logExtensionSetup("exception", { status: "error", error: err.message });
-      setError(err.message);
-    } finally {
-      setExtensionConnectBusy(false);
-    }
-  }
-  function confirmExtensionReplacement() {
-    setExtensionReplacement(null);
-    connectExtension({ replaceExisting: true });
+    extensionPairing.start({
+      tokenPayload: extensionTokenPayload(),
+      replaceExisting,
+      onTokensChanged: reloadApiTokens,
+    });
   }
   async function createExtensionApiToken() {
     setError("");
@@ -1809,8 +1610,8 @@ export default function SettingsPage() {
                   Browser extension
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  One-click setup for Chrome/Brave and compatible browser
-                  builds.
+                  Pair Chrome/Brave with a dedicated token that can only read
+                  usage and request polls.
                 </Typography>
               </Box>
               <ExtensionRoundedIcon color="primary" />
@@ -1819,7 +1620,7 @@ export default function SettingsPage() {
               <Stack spacing={2}>
                 <Box className="homepage-guide api-token-guide">
                   <Typography variant="body2" color="text.secondary">
-                    Install or load the Chrome/Brave extension from{" "}
+                    Install the extension from{" "}
                     <a
                       href="https://skulldorom.github.io/usage-dashboard/extension.html"
                       target="_blank"
@@ -1827,10 +1628,23 @@ export default function SettingsPage() {
                     >
                       the Usage Dashboard extension page
                     </a>
-                    . Before using one-click setup, open the extension Options
-                    page and paste this dashboard URL so the extension knows
-                    which self-hosted instance to trust.
+                    , then:
                   </Typography>
+                  <ol>
+                    <li>
+                      In the extension, open <strong>Options</strong> →{" "}
+                      <strong>Pair from dashboard</strong>, enter the URL below
+                      and choose <strong>Enable pairing</strong>.
+                    </li>
+                    <li>
+                      Return here within two minutes and choose{" "}
+                      <strong>Connect extension</strong>.
+                    </li>
+                    <li>
+                      Confirm the connection in the extension&apos;s pairing
+                      tab.
+                    </li>
+                  </ol>
                   <Stack
                     className="extension-url-inline-copy"
                     direction={{ xs: "column", sm: "row" }}
@@ -1840,11 +1654,11 @@ export default function SettingsPage() {
                     <TextField
                       size="small"
                       fullWidth
-                      label="Dashboard URL for extension options"
+                      label="Dashboard URL for extension pairing"
                       value={extensionUrl}
                       slotProps={{ input: { readOnly: true } }}
                       onFocus={(event) => event.target.select()}
-                      helperText="Paste this in the extension Options page before one-click setup."
+                      helperText="Pairing only works for this exact address, including the port."
                     />
                     <Button
                       variant="outlined"
@@ -1861,6 +1675,17 @@ export default function SettingsPage() {
                       {extensionUrlCopied ? "Copied" : "Copy"}
                     </Button>
                   </Stack>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    component="p"
+                    sx={{ mt: 1 }}
+                  >
+                    Extension 1.4.2 and earlier have no pairing option and use
+                    legacy pairing: save the URL above in the extension Options
+                    and allow access first, then choose Connect extension. Update
+                    the extension for secure pairing.
+                  </Typography>
                   <Stack
                     direction="row"
                     spacing={1}
@@ -1871,20 +1696,32 @@ export default function SettingsPage() {
                       variant="contained"
                       onClick={() => connectExtension()}
                       disabled={
-                        extensionConnectBusy || !apiTokenForm.name.trim()
+                        pairingBusy ||
+                        pairingNeedsDecision ||
+                        !apiTokenForm.name.trim()
                       }
                       startIcon={
-                        extensionConnectBusy ? (
+                        pairingBusy ? (
                           <CircularProgress size={16} color="inherit" />
                         ) : (
                           <ExtensionRoundedIcon />
                         )
                       }
                     >
-                      {extensionConnectBusy
-                        ? "Connecting…"
-                        : "Connect extension"}
+                      {pairingBusy ? "Connecting…" : "Connect extension"}
                     </Button>
+                    {pairingBusy && (
+                      <Button
+                        variant="outlined"
+                        color="inherit"
+                        onClick={() => extensionPairing.cancel()}
+                        disabled={!pairing.cancellable}
+                      >
+                        {pairing.phase === "confirming"
+                          ? "Stop waiting"
+                          : "Cancel"}
+                      </Button>
+                    )}
                     <Button
                       variant="outlined"
                       onClick={() => {
@@ -1911,22 +1748,68 @@ export default function SettingsPage() {
                     <Alert
                       severity={extensionConnectNotice.severity}
                       sx={{ mt: 1.5 }}
+                      role={extensionConnectNotice.busy ? "status" : "alert"}
+                      onClose={
+                        extensionConnectNotice.busy ||
+                        extensionConnectNotice.decision
+                          ? undefined
+                          : () => extensionPairing.dismiss()
+                      }
                     >
-                      {extensionConnectNotice.text}
-                      {extensionConnectNotice.tokenRevoked && (
-                        <>
-                          <br />
-                          The newly-created token was revoked, so there is no
-                          dangling credential.
-                        </>
+                      {extensionConnectNotice.protocolLabel && (
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label={extensionConnectNotice.protocolLabel}
+                          sx={{ mr: 1, mb: 0.5 }}
+                        />
                       )}
+                      {extensionConnectNotice.text}
+                      {extensionConnectNotice.notes.map((note) => (
+                        <Typography
+                          key={note}
+                          component="span"
+                          variant="body2"
+                          sx={{ display: "block", mt: 0.5 }}
+                        >
+                          {note}
+                        </Typography>
+                      ))}
                       {extensionConnectNotice.detail && (
-                        <>
-                          <br />
-                          <Typography component="span" variant="caption">
-                            Details: {extensionConnectNotice.detail}
-                          </Typography>
-                        </>
+                        <Typography
+                          component="span"
+                          variant="caption"
+                          sx={{ display: "block", mt: 0.5 }}
+                        >
+                          Details: {extensionConnectNotice.detail}
+                        </Typography>
+                      )}
+                      {extensionConnectNotice.decision && (
+                        <Stack
+                          direction="row"
+                          spacing={1}
+                          useFlexGap
+                          sx={{ mt: 1, flexWrap: "wrap" }}
+                        >
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="inherit"
+                            onClick={() => extensionPairing.dismiss()}
+                          >
+                            Extension is connected — keep token
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="warning"
+                            onClick={() =>
+                              extensionPairing.revokeUnconfirmedToken()
+                            }
+                          >
+                            Not connected — revoke token
+                          </Button>
+                        </Stack>
                       )}
                     </Alert>
                   )}
@@ -2733,11 +2616,10 @@ export default function SettingsPage() {
           <Stack spacing={2.25} sx={{ mt: 1 }}>
             <Box className="homepage-guide api-token-guide">
               <Typography variant="body2" color="text.secondary">
-                Use this fallback when one-click setup cannot reach the
-                extension. For one-click setup, paste the dashboard URL into the
-                extension Options page first; manual setup uses the same URL
-                plus a token you copy yourself. The generated token uses the
-                extension preset and the full token is shown once.
+                Use this fallback when pairing cannot reach the extension. You
+                copy the dashboard URL and a new token into the extension
+                Options page yourself. The token gets only the scopes the
+                extension needs, and the full token is shown once.
               </Typography>
               <ol>
                 <li>Create a token with the browser extension preset.</li>
@@ -3243,10 +3125,8 @@ export default function SettingsPage() {
         </DialogActions>
       </Dialog>
       <Dialog
-        open={Boolean(extensionReplacement)}
-        onClose={() => {
-          if (!extensionConnectBusy) setExtensionReplacement(null);
-        }}
+        open={pairing.phase === "done" && pairing.replacementRequired}
+        onClose={() => extensionPairing.dismiss()}
         fullWidth
         maxWidth="xs"
       >
@@ -3260,23 +3140,16 @@ export default function SettingsPage() {
         <DialogActions sx={{ px: 3, pb: 3 }}>
           <Button
             color="inherit"
-            onClick={() => setExtensionReplacement(null)}
-            disabled={extensionConnectBusy}
+            onClick={() => extensionPairing.dismiss()}
           >
             Cancel
           </Button>
           <Button
             variant="contained"
             color="warning"
-            onClick={confirmExtensionReplacement}
-            disabled={extensionConnectBusy}
-            startIcon={
-              extensionConnectBusy ? (
-                <CircularProgress size={16} color="inherit" />
-              ) : null
-            }
+            onClick={() => connectExtension({ replaceExisting: true })}
           >
-            {extensionConnectBusy ? "Replacing…" : "Replace connection"}
+            Replace connection
           </Button>
         </DialogActions>
       </Dialog>

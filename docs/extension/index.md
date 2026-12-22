@@ -8,7 +8,7 @@ status in a toolbar popup without opening the dashboard.
 
 - Reads current usage and polling status from your instance.
 - Triggers scheduled and manual polls.
-- Supports one-click setup from a signed-in dashboard page.
+- Pairs with a signed-in dashboard page after you confirm it in the extension.
 
 ## Availability
 
@@ -24,12 +24,12 @@ status in a toolbar popup without opening the dashboard.
 ## Connect
 
 1. [Install the extension](/extension/chrome) for your browser.
-2. Open your Usage Dashboard settings and copy the dashboard URL from the
-   Browser extension card.
-3. Open the extension **Options** page and paste that dashboard URL. This tells
-   the extension which self-hosted instance is allowed to use one-click setup.
-4. Return to the dashboard and use **Connect extension**, or use **Manual setup**
-   to create and paste a bearer token yourself.
+2. In the extension, open **Options → Pair from dashboard**, enter your dashboard
+   URL (shown in **Settings → Integrations → Browser extension**) and choose
+   **Enable pairing**.
+3. Return to the dashboard, choose **Connect extension**, and confirm in the
+   extension's pairing tab. You can also use **Manual setup** to create and paste
+   a token yourself.
 
 The extension makes requests only to the single server origin you configure. See
 the [privacy policy](/extension-privacy) for exactly what data it stores and

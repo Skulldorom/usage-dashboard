@@ -89,22 +89,20 @@ The extension declares `http://*/*` and `https://*/*` as **optional** host
 permissions and requests access **only** to the origin of the Usage Dashboard URL
 you enter. If you decline, the extension cannot contact your dashboard.
 
-## One-click dashboard setup
+## Dashboard pairing
 
-A Usage Dashboard page can initiate a one-click setup handshake with the
-extension. The external API is deliberately minimal and write-only:
+A Usage Dashboard page can hand the extension a bearer token for its own origin.
+External pages cannot read the stored dashboard URL, token, cached usage,
+provider data, or extension settings. The extension derives the dashboard URL from
+the sending page's browser-provided origin and never trusts a URL supplied in a
+message.
 
-- `usage-dashboard:ping` lets a dashboard page check protocol compatibility
-  before creating credentials.
-- `usage-dashboard:configure` lets that same page send a bearer token for its own
-  origin.
-
-The extension derives the dashboard URL from the sending page's browser-provided
-origin. It does **not** trust a dashboard URL supplied in the message body, and
-external pages cannot read the stored dashboard URL, token, cached usage,
-provider data, or extension settings. If the extension is already connected to a
-different dashboard origin, replacement requires explicit confirmation in the
-dashboard flow before the extension overwrites the saved connection.
+Versions with secure pairing accept a token only after you enable pairing for that
+exact dashboard address in the extension **Options**, and confirm the connection
+in the extension. They check the token against your dashboard with read-only
+requests before saving it. Earlier versions accept a token after you grant the
+browser host permission. If they are connected to a different dashboard, they
+replace it only after you confirm in the dashboard.
 
 ## Telemetry, analytics, and tracking
 

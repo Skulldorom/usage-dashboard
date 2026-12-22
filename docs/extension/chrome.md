@@ -11,21 +11,22 @@ browser) installs from the same listing.
 
 ## Configure
 
-The extension needs the URL of your Usage Dashboard instance before either setup
-path can work:
+Sign in to your dashboard and open **Settings → Integrations → Browser
+extension**, then use either path:
 
-1. Sign in to your dashboard and open **Settings → Integrations → Browser
-   extension**.
-2. Copy the dashboard URL shown there.
-3. Open the extension **Options** page and paste the dashboard URL.
-4. Return to the dashboard and choose a setup path:
-   - **One-click setup**: use **Connect extension** to create and send a scoped
-     token automatically.
-   - **Manual setup**: use **Manual setup** to create a token, then paste it in
-     the extension Options page yourself.
+- **Secure pairing**: in the extension, open **Options → Pair from dashboard**,
+  enter the dashboard URL shown in Settings and choose **Enable pairing**. Return
+  to the dashboard within two minutes, choose **Connect extension**, then confirm
+  in the extension's pairing tab. Extension 1.4.2 and earlier have no pairing
+  option. With them, save the dashboard URL in the extension **Options** and
+  allow access first; **Connect extension** then uses legacy pairing.
+- **Manual setup**: choose **Manual setup** to create a token, then paste it with
+  the dashboard URL in the extension **Options** page.
 
-Manual tokens should use [API token](/configuration/api-tokens) scopes
-`usage:read`, `poll:write`, and `configs:read`.
+Both paths create an [API token](/configuration/api-tokens) with the scopes
+`usage:read` and `poll:write`. Tokens created earlier with `configs:read` keep
+working. See [Browser Extension](/integrations/browser-extension#connecting-the-extension)
+for what happens when pairing fails or cannot be confirmed.
 
 ## Unpacked / dev builds
 

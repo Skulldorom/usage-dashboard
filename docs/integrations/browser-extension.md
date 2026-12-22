@@ -9,20 +9,72 @@ provider usage in your toolbar. It talks only to your own self-hosted instance.
 - **Privacy**: the extension stores data locally and sends it only to your own
   instance - see the [privacy policy](/extension-privacy).
 
-## One-click setup
+## Connecting the extension
 
-Before using one-click setup, copy the dashboard URL from **Settings →
-Integrations → Browser extension** and paste it into the extension Options page.
-That saved URL tells the extension which self-hosted instance may configure it.
+**Settings → Integrations → Browser extension** connects the extension with a
+dedicated [API token](/configuration/api-tokens) that has only the scopes the
+extension uses: `usage:read` and `poll:write`. The dashboard supports two
+protocols and always prefers the secure one.
 
-A signed-in dashboard page can then hand off a connection to the extension through
-a minimal, write-only external API:
+### Secure pairing (protocol v2)
 
-- `usage-dashboard:ping` - check protocol compatibility before creating credentials.
-- `usage-dashboard:configure` - send a bearer token for the page's own origin.
+Extension versions with secure pairing only accept a connection that you start
+and confirm in the extension:
 
-The extension derives the dashboard URL from the sending page's browser-provided
-origin and never trusts a URL supplied in the message body.
+1. In the extension, open **Options → Pair from dashboard**, enter the dashboard
+   URL shown in Settings (exactly, including any port) and choose **Enable
+   pairing**. Keep that tab open.
+2. Return to the dashboard within two minutes and choose **Connect extension**.
+3. Switch to the extension's **Connect Usage Dashboard** tab and confirm. When it
+   replaces an existing connection, the tab shows both addresses. The browser asks
+   for access to the dashboard the first time.
+
+The dashboard opens a messaging port bound to its own tab and asks the extension
+for a single-use challenge. It creates the token only after it gets that
+challenge, and sends it once, on the same port. The extension checks the token
+with read-only `GET /api/v1/usage` and `GET /api/v1/poll/status` requests (no
+provider poll) before saving it, then confirms the save.
+
+### Legacy pairing (protocol v1)
+
+Extension 1.4.2 and earlier have no **Pair from dashboard** option. With them,
+first save the dashboard URL in the extension **Options** and allow access when
+the browser asks. **Connect extension** then sends the token directly, without a
+confirmation step in the extension. The dashboard
+labels this **Legacy pairing**. Update the extension to use secure pairing.
+Legacy pairing is used only when the extension explicitly identifies itself as a
+v1 extension that supports it. An extension that supports secure pairing, or
+gives an unclear answer, is never sent legacy setup messages. If the extension
+is connected to another dashboard, the dashboard asks before replacing it. The
+legacy extension refreshes usage immediately after saving the token, which may
+poll providers when its automatic polling is on.
+
+### Results and the new token
+
+| Result | What happens to the new token |
+| --- | --- |
+| Connected | Kept. The extension confirmed that it saved the token. |
+| Declined, cancelled, expired, verification failed, or not enabled | The extension did not save it, so the dashboard revokes it. If that fails, Settings asks you to revoke it under **API tokens**. |
+| No confirmation (timeout, extension restart, connection closed, **Stop waiting**) | Kept, because the extension may have saved it. Open the extension popup: if it shows this dashboard connected, choose **Extension is connected — keep token**. Otherwise choose **Not connected — revoke token**. |
+
+The dashboard never revokes or changes any other token, including the one a
+previous connection uses. Revoke an old token under **API tokens** when you no
+longer need it. The pairing card handles one attempt at a time, across all tabs
+of the dashboard. A new token can be created only after the extension accepts a
+new attempt, and after you have kept or revoked the token from an unconfirmed
+attempt. Diagnostics never include token values, prefixes, challenges or raw
+extension messages.
+
+**Manual setup** remains available for any extension version: create a token in
+the dialog and paste it with the dashboard URL into the extension **Options**.
+
+The protocol is defined by the extension's
+[pairing protocol](https://github.com/Skulldorom/usage-dashboard-extension/blob/main/docs/pairing-protocol.md).
+Its messages are `usage-dashboard:ping`, `usage-dashboard:authorize-origin` and
+`usage-dashboard:configure`. The secure protocol sends them with
+`protocolVersion: 2`, on a `usage-dashboard:pairing-v2` port. The extension
+derives the dashboard address from the browser-reported sender. It never uses an
+address supplied in a message.
 
 ## Claude Code
 
