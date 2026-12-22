@@ -1,4 +1,4 @@
-<p align="center"><img src="logo.svg" alt="Usage Dashboard logo" width="96" /></p>
+<p align="center"><img src="docs/public/icon-180.png" alt="Usage Dashboard logo" width="96" /></p>
 
 # Usage Dashboard
 

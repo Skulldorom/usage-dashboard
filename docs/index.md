@@ -4,7 +4,7 @@ Self-hosted provider usage, quota, cost, and attribution dashboard for Firecrawl
 DeepSeek, OpenAI, Anthropic/Claude, OpenRouter, OpenAI Codex, OpenCode Go, and
 custom HTTP endpoints. It
 stores provider credentials encrypted at rest, polls usage/balance APIs, renders
-a dark React/MUI dashboard, and exposes a flat Homepage Dashboard endpoint.
+a React/MUI dashboard with light and dark themes, and exposes a flat Homepage Dashboard endpoint.
 
 ## Stack
 

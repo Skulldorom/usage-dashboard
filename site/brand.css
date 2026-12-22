@@ -1,0 +1,23 @@
+:root {
+  --brand-accent: #c79aff;
+  --brand-hover: #dfbaff;
+  --brand-soft: #e8d6ff;
+  --brand-ink: #190b29;
+}
+
+:where(a, button):focus-visible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 3px;
+}
+
+@media (max-width: 600px) {
+  .site-header,
+  .header-links {
+    flex-wrap: wrap;
+  }
+
+  .site-header {
+    gap: 12px;
+    padding-top: 18px;
+  }
+}

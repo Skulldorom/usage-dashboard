@@ -4,10 +4,10 @@
   text-rendering: optimizeLegibility;
   --sidebar-width: 264px;
   --topbar-height: 76px;
-  --purple: #4c1d95;
-  --violet: #8b5cf6;
-  --violet-soft: #a78bfa;
-  --cyan: #06c8ff;
+  --brand-accent: #c79aff;
+  --brand-hover: #dfbaff;
+  --brand-soft: #e8d6ff;
+  --brand-ink: #190b29;
 }
 
 * {
@@ -32,7 +32,7 @@ input {
 }
 ::selection {
   color: #05020a;
-  background: #48dbff;
+  background: var(--brand-hover);
 }
 ::-webkit-scrollbar {
   width: 10px;
@@ -73,10 +73,10 @@ input {
   stroke-width: 1;
 }
 .network-lines path:nth-child(even) {
-  stroke: rgba(4, 193, 245, 0.17);
+  stroke: color-mix(in srgb, var(--brand-accent) 17%, transparent);
 }
 .network-nodes {
-  fill: rgba(12, 206, 255, 0.62);
+  fill: color-mix(in srgb, var(--brand-accent) 62%, transparent);
 }
 
 .sidebar {
@@ -88,7 +88,7 @@ input {
   overflow-y: auto;
   overscroll-behavior: contain;
   background: rgba(13, 9, 24, 0.98);
-  border-right: 1px solid rgba(6, 200, 255, 0.14);
+  border-right: 1px solid color-mix(in srgb, var(--brand-accent) 14%, transparent);
 }
 .side-navigation {
   min-height: 100%;
@@ -158,7 +158,7 @@ input {
 }
 .nav-link:focus-visible,
 .nav-submenu-link:focus-visible {
-  outline: 2px solid #63e3ff;
+  outline: 2px solid var(--brand-hover);
   outline-offset: 2px;
 }
 .nav-link:hover {
@@ -167,18 +167,18 @@ input {
 }
 .nav-link.active {
   color: #fff;
-  background: rgba(6, 200, 255, 0.08);
-  border-color: rgba(6, 200, 255, 0.28);
+  background: color-mix(in srgb, var(--brand-accent) 8%, transparent);
+  border-color: color-mix(in srgb, var(--brand-accent) 28%, transparent);
 }
 .nav-link.active svg {
-  color: #14cbfa;
+  color: var(--brand-accent);
 }
 .nav-submenu {
   display: grid;
   gap: 5px;
   margin: -2px 0 4px 34px;
   padding-left: 15px;
-  border-left: 1px solid rgba(6, 200, 255, 0.18);
+  border-left: 1px solid color-mix(in srgb, var(--brand-accent) 18%, transparent);
 }
 .nav-submenu-link {
   display: block;
@@ -192,12 +192,12 @@ input {
     background 0.18s ease;
 }
 .nav-submenu-link:hover {
-  color: #eaf9ff;
-  background: rgba(6, 200, 255, 0.07);
+  color: #f7efff;
+  background: color-mix(in srgb, var(--brand-accent) 7%, transparent);
 }
 .nav-submenu-link.active {
-  color: #14cbfa;
-  background: rgba(6, 200, 255, 0.1);
+  color: var(--brand-accent);
+  background: color-mix(in srgb, var(--brand-accent) 10%, transparent);
 }
 .sidebar-copyright {
   padding-top: 0;
@@ -219,7 +219,7 @@ input {
   gap: 20px;
   padding: 0 clamp(24px, 4vw, 58px);
   background: rgba(9, 7, 19, 0.92);
-  border-bottom: 1px solid rgba(6, 200, 255, 0.12);
+  border-bottom: 1px solid color-mix(in srgb, var(--brand-accent) 12%, transparent);
 }
 .topbar-context {
   display: flex;
@@ -229,7 +229,7 @@ input {
   font-size: 0.78rem;
 }
 .eyebrow {
-  color: #14cbfa;
+  color: var(--brand-accent);
   font-weight: 800;
   font-size: 0.69rem;
   letter-spacing: 0.16em;
@@ -251,7 +251,7 @@ input {
 }
 .token-button:hover {
   color: #fff !important;
-  border-color: rgba(6, 200, 255, 0.45) !important;
+  border-color: color-mix(in srgb, var(--brand-accent) 45%, transparent) !important;
 }
 .topbar-icon-button {
   width: 42px !important;
@@ -262,8 +262,8 @@ input {
 }
 .topbar-icon-button:hover {
   color: #fff !important;
-  border-color: rgba(6, 200, 255, 0.45) !important;
-  background: rgba(6, 200, 255, 0.08) !important;
+  border-color: color-mix(in srgb, var(--brand-accent) 45%, transparent) !important;
+  background: color-mix(in srgb, var(--brand-accent) 8%, transparent) !important;
 }
 .topbar-icon-button .MuiSvgIcon-root {
   font-size: 1.25rem;
@@ -389,7 +389,7 @@ input {
   display: flex;
   align-items: center;
   gap: 9px;
-  color: #20cffa;
+  color: var(--brand-accent);
   font-size: 0.72rem;
   font-weight: 800;
   letter-spacing: 0.15em;
@@ -412,7 +412,7 @@ input {
 .glass-panel {
   position: relative;
   overflow: hidden;
-  border: 1px solid rgba(6, 200, 255, 0.14);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 14%, transparent);
   background: rgba(16, 12, 29, 0.96);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.2);
 }
@@ -490,7 +490,7 @@ input {
   height: 90px;
   right: -32px;
   top: -35px;
-  border: 1px solid rgba(6, 200, 255, 0.18);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 18%, transparent);
   transform: rotate(45deg);
 }
 .summary-label {
@@ -590,7 +590,7 @@ input {
   cursor: help;
 }
 .health-indicator:focus-visible {
-  outline: 2px solid #06c8ff;
+  outline: 2px solid var(--brand-accent);
   outline-offset: -2px;
 }
 @media (pointer: coarse) {
@@ -674,7 +674,7 @@ input {
   margin-top: 2px;
 }
 .health-details .health-guidance {
-  color: #9eeaff;
+  color: var(--brand-soft);
 }
 .provider-actions {
   display: flex;
@@ -689,10 +689,10 @@ input {
   align-items: center;
   gap: 4px;
   padding: 0 9px;
-  border: 1px solid rgba(6, 200, 255, 0.28);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 28%, transparent);
   border-radius: 999px;
-  color: #9eeaff;
-  background: rgba(6, 200, 255, 0.06);
+  color: var(--brand-soft);
+  background: color-mix(in srgb, var(--brand-accent) 6%, transparent);
   font-size: 0.72rem;
   font-weight: 800;
   letter-spacing: 0.04em;
@@ -704,8 +704,8 @@ input {
 }
 .provider-usage-link:hover {
   color: #fff;
-  border-color: rgba(6, 200, 255, 0.65);
-  background: rgba(6, 200, 255, 0.13);
+  border-color: color-mix(in srgb, var(--brand-accent) 65%, transparent);
+  background: color-mix(in srgb, var(--brand-accent) 13%, transparent);
 }
 .provider-summary {
   min-height: 48px;
@@ -743,7 +743,7 @@ input {
   outline: none;
 }
 .sparkline-wrap:focus-visible {
-  box-shadow: 0 0 0 2px rgba(6, 200, 255, 0.5);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-accent) 50%, transparent);
 }
 .sparkline-canvas {
   width: 100%;
@@ -757,7 +757,7 @@ input {
   z-index: 2;
   min-width: 132px;
   padding: 8px 10px;
-  border: 1px solid rgba(6, 200, 255, 0.32);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 32%, transparent);
   border-radius: 11px;
   color: #fff;
   background: rgba(9, 6, 14, 0.92);
@@ -790,9 +790,9 @@ input {
   display: grid;
   place-items: center;
   border-radius: 16px;
-  color: #0bc8f8;
-  background: rgba(6, 200, 255, 0.09);
-  border: 1px solid rgba(6, 200, 255, 0.14);
+  color: var(--brand-accent);
+  background: color-mix(in srgb, var(--brand-accent) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 14%, transparent);
 }
 .loading-state {
   min-height: 220px;
@@ -849,19 +849,19 @@ input {
 }
 .config-row:hover {
   background: rgba(255, 255, 255, 0.025);
-  border-color: rgba(6, 200, 255, 0.16);
+  border-color: color-mix(in srgb, var(--brand-accent) 16%, transparent);
 }
 .config-row.is-dragging {
   opacity: 0.58;
   cursor: grabbing;
-  background: rgba(6, 200, 255, 0.08);
-  border-color: rgba(6, 200, 255, 0.35);
+  background: color-mix(in srgb, var(--brand-accent) 8%, transparent);
+  border-color: color-mix(in srgb, var(--brand-accent) 35%, transparent);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
   transform: scale(0.992);
 }
 .config-row.is-drag-over {
-  background: rgba(6, 200, 255, 0.12);
-  border-color: rgba(6, 200, 255, 0.38);
+  background: color-mix(in srgb, var(--brand-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--brand-accent) 38%, transparent);
   transform: translateY(3px);
 }
 .config-identity {
@@ -955,10 +955,10 @@ input {
 .config-drag-handle {
   width: 28px;
   height: 28px;
-  color: #9eeaff;
-  border: 1px solid rgba(6, 200, 255, 0.16);
+  color: var(--brand-soft);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 16%, transparent);
   border-radius: 9px;
-  background: rgba(6, 200, 255, 0.035);
+  background: color-mix(in srgb, var(--brand-accent) 3.5%, transparent);
 }
 .config-drag-handle {
   display: grid;
@@ -972,8 +972,8 @@ input {
 .config-drag-handle:hover,
 .config-order-controls .MuiIconButton-root:hover {
   color: #fff;
-  border-color: rgba(6, 200, 255, 0.45);
-  background: rgba(6, 200, 255, 0.11);
+  border-color: color-mix(in srgb, var(--brand-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--brand-accent) 11%, transparent);
 }
 .config-actions {
   grid-area: actions;
@@ -993,7 +993,7 @@ input {
   text-transform: uppercase;
 }
 .dialog-section-label {
-  color: #12cbfa;
+  color: var(--brand-accent);
   font-size: 0.72rem !important;
   font-weight: 800 !important;
   letter-spacing: 0.12em !important;
@@ -1002,9 +1002,9 @@ input {
 .provider-setup-guide,
 .homepage-guide {
   padding: 18px;
-  border: 1px solid rgba(6, 200, 255, 0.18);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 18%, transparent);
   border-radius: 14px;
-  background: rgba(6, 200, 255, 0.06);
+  background: color-mix(in srgb, var(--brand-accent) 6%, transparent);
 }
 .provider-setup-guide ol {
   margin: 12px 0 15px;
@@ -1047,12 +1047,12 @@ input {
 }
 .homepage-token-generator {
   padding: 16px;
-  border: 1px solid rgba(6, 200, 255, 0.2);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 20%, transparent);
   border-radius: 14px;
-  background: rgba(6, 200, 255, 0.05);
+  background: color-mix(in srgb, var(--brand-accent) 5%, transparent);
 }
 .homepage-guide code {
-  color: #9eeaff;
+  color: var(--brand-soft);
 }
 .homepage-config-grid {
   display: grid;
@@ -1073,9 +1073,9 @@ input {
   margin: 0;
   padding: 18px;
   overflow: auto;
-  border: 1px solid rgba(6, 200, 255, 0.14);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 14%, transparent);
   border-radius: 13px;
-  color: #e9f8ff;
+  color: #f7efff;
   background: rgba(3, 8, 13, 0.74);
   font-size: 0.82rem;
   line-height: 1.55;
@@ -1102,7 +1102,7 @@ input {
   margin: 0;
 }
 .api-token-guide a {
-  color: #9eeaff;
+  color: var(--brand-soft);
   font-weight: 750;
 }
 .api-token-guide ol {
@@ -1117,7 +1117,7 @@ input {
 }
 .api-token-guide code,
 .one-time-token {
-  color: #9eeaff;
+  color: var(--brand-soft);
 }
 .extension-url-copy {
   margin-top: 14px;
@@ -1147,7 +1147,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   margin-top: 10px;
   padding: 10px 12px;
   overflow-wrap: anywhere;
-  border: 1px solid rgba(6, 200, 255, 0.18);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 18%, transparent);
   border-radius: 11px;
   background: rgba(0, 0, 0, 0.24);
 }
@@ -1209,10 +1209,10 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .landing-hint {
   max-width: 620px;
   padding: 14px 16px;
-  border: 1px solid rgba(6, 200, 255, 0.16);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 16%, transparent);
   border-radius: 14px;
-  color: #c8f5ff;
-  background: rgba(6, 200, 255, 0.055);
+  color: var(--brand-soft);
+  background: color-mix(in srgb, var(--brand-accent) 5.5%, transparent);
   font-size: 0.88rem;
 }
 .landing-card-stack {
@@ -1234,14 +1234,13 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .landing-stat-card {
   min-height: 118px;
   padding: 22px;
-  border: 1px solid rgba(6, 200, 255, 0.14);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 14%, transparent);
   border-radius: 20px;
   background: rgba(22, 17, 38, 0.82);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
 }
 .landing-stat-card.primary {
-  border-color: rgba(6, 200, 255, 0.32);
-  background: rgba(6, 200, 255, 0.14);
+  border-color: color-mix(in srgb, var(--brand-accent) 32%, transparent);
+  background: color-mix(in srgb, var(--brand-accent) 14%, transparent);
 }
 .landing-stat-card span {
   display: block;
@@ -1287,8 +1286,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 }
 .github-project-link:hover {
   color: #fff;
-  border-color: rgba(6, 200, 255, 0.48);
-  background: rgba(6, 200, 255, 0.08);
+  border-color: color-mix(in srgb, var(--brand-accent) 48%, transparent);
+  background: color-mix(in srgb, var(--brand-accent) 8%, transparent);
   transform: translateY(-1px);
 }
 .github-logo {
@@ -1364,7 +1363,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
     display: flex;
     align-items: center;
     padding: 7px;
-    border: 1px solid rgba(6, 200, 255, 0.16);
+    border: 1px solid color-mix(in srgb, var(--brand-accent) 16%, transparent);
     border-radius: 18px;
     background: rgba(17, 11, 29, 0.96);
     box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
@@ -1525,18 +1524,18 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 }
 
 .usage-chart-hover circle {
-  fill: #06c8ff;
+  fill: var(--brand-accent);
   stroke: rgba(255, 255, 255, 0.9);
   stroke-width: 2;
 }
 
 .usage-chart-hover rect {
   fill: rgba(6, 14, 28, 0.94);
-  stroke: rgba(6, 200, 255, 0.42);
+  stroke: color-mix(in srgb, var(--brand-accent) 42%, transparent);
 }
 
 .usage-chart-hover text {
-  fill: #eef7ff;
+  fill: #f7efff;
   font-size: 11px;
   font-weight: 700;
 }
@@ -1545,11 +1544,11 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   position: absolute;
   right: 0.75rem;
   top: 0.75rem;
-  border: 1px solid rgba(6, 200, 255, 0.28);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 28%, transparent);
   border-radius: 999px;
   padding: 0.25rem 0.6rem;
   background: rgba(6, 14, 28, 0.86);
-  color: #eef7ff;
+  color: #f7efff;
   font-size: 0.78rem;
   pointer-events: none;
 }
@@ -1594,8 +1593,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   width: 100%;
   min-height: 6px;
   border-radius: 999px 999px 4px 4px;
-  background: linear-gradient(180deg, #06c8ff, #8b5cf6);
-  box-shadow: 0 0 18px rgba(6, 200, 255, 0.22);
+  background: linear-gradient(180deg, var(--brand-accent), #8b5cf6);
 }
 
 .data-source-card {
@@ -1735,7 +1733,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .sidebar-version:focus-visible,
 .update-notification a:focus-visible,
 .update-notification button:focus-visible {
-  outline: 2px solid #63e3ff;
+  outline: 2px solid var(--brand-hover);
   outline-offset: 3px;
 }
 .update-version-comparison-label {
@@ -1752,9 +1750,9 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   gap: 12px;
   min-width: 0;
   padding: 14px;
-  border: 1px solid rgba(6, 200, 255, 0.24);
+  border: 1px solid color-mix(in srgb, var(--brand-accent) 24%, transparent);
   border-radius: 14px;
-  background: rgba(6, 200, 255, 0.055);
+  background: color-mix(in srgb, var(--brand-accent) 5.5%, transparent);
 }
 .update-notification-info {
   border-color: rgba(228, 185, 109, 0.3);
@@ -1764,7 +1762,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #d8f8ff;
+  color: var(--brand-soft);
 }
 .update-notification-header strong {
   font-size: 0.85rem;
@@ -1812,8 +1810,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .update-new-badge {
   padding: 2px 5px;
   border-radius: 4px;
-  color: #8aeaff;
-  background: rgba(6, 200, 255, 0.12);
+  color: var(--brand-soft);
+  background: color-mix(in srgb, var(--brand-accent) 12%, transparent);
   font-size: 0.625rem;
   font-weight: 750;
   line-height: 1.4;
@@ -1827,14 +1825,14 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   min-height: 42px;
   padding: 8px 10px;
   border-radius: 9px;
-  color: #031018 !important;
-  background: #06c8ff;
+  color: var(--brand-ink) !important;
+  background: var(--brand-accent);
   font-size: 0.8rem !important;
   font-weight: 750 !important;
   text-decoration: none !important;
   transition: background 0.18s ease;
 }
-.update-release-link:hover { background: #63e3ff; }
+.update-release-link:hover { background: var(--brand-hover); }
 .mobile-update-slot { display: none; }
 @media (max-width: 900px) {
   .mobile-update-slot {
@@ -1974,6 +1972,10 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 /* ------------------------------------------------------------------------- */
 :root[data-theme="light"] {
   color-scheme: light;
+  --brand-accent: #6927a9;
+  --brand-hover: #501980;
+  --brand-soft: #501980;
+  --brand-ink: #fff;
   --quota-track: #e6e7ec;
   --quota-stripe: rgba(23, 19, 31, 0.13);
   --quota-marker: #17131f;
@@ -1984,13 +1986,13 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 :root[data-theme="light"] .app-shell {
   background: #f4f5f9;
 }
-:root[data-theme="light"] ::selection { color: #ffffff; background: #0077b3; }
+:root[data-theme="light"] ::selection { color: #ffffff; background: var(--brand-accent); }
 :root[data-theme="light"] ::-webkit-scrollbar-track { background: #eceef3; }
 :root[data-theme="light"] ::-webkit-scrollbar-thumb { background: #c4c2cf; border-color: #eceef3; }
 :root[data-theme="light"] .network-backdrop { opacity: 0.35; }
 :root[data-theme="light"] .network-lines { stroke: rgba(70, 80, 110, 0.18); }
-:root[data-theme="light"] .network-lines path:nth-child(even) { stroke: rgba(0, 119, 179, 0.14); }
-:root[data-theme="light"] .network-nodes { fill: rgba(0, 119, 179, 0.4); }
+:root[data-theme="light"] .network-lines path:nth-child(even) { stroke: color-mix(in srgb, var(--brand-accent) 14%, transparent); }
+:root[data-theme="light"] .network-nodes { fill: color-mix(in srgb, var(--brand-accent) 40%, transparent); }
 
 :root[data-theme="light"] .sidebar,
 :root[data-theme="light"] .mobile-navigation {
@@ -2007,14 +2009,14 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 :root[data-theme="light"] .nav-submenu-link { color: #5b5568; }
 :root[data-theme="light"] .nav-link:hover,
 :root[data-theme="light"] .nav-submenu-link:hover { color: #17131f; background: rgba(23, 19, 31, 0.04); }
-:root[data-theme="light"] .nav-link.active { color: #17131f; background: rgba(0, 119, 179, 0.08); border-color: rgba(0, 119, 179, 0.28); }
+:root[data-theme="light"] .nav-link.active { color: #17131f; background: color-mix(in srgb, var(--brand-accent) 8%, transparent); border-color: color-mix(in srgb, var(--brand-accent) 28%, transparent); }
 :root[data-theme="light"] .nav-link.active svg,
 :root[data-theme="light"] .nav-submenu-link.active,
 :root[data-theme="light"] .eyebrow,
 :root[data-theme="light"] .page-kicker,
-:root[data-theme="light"] .dialog-section-label { color: #0069a0; }
-:root[data-theme="light"] .nav-submenu { border-left-color: rgba(0, 119, 179, 0.2); }
-:root[data-theme="light"] .nav-submenu-link.active { background: rgba(0, 119, 179, 0.08); }
+:root[data-theme="light"] .dialog-section-label { color: var(--brand-accent); }
+:root[data-theme="light"] .nav-submenu { border-left-color: color-mix(in srgb, var(--brand-accent) 20%, transparent); }
+:root[data-theme="light"] .nav-submenu-link.active { background: color-mix(in srgb, var(--brand-accent) 8%, transparent); }
 
 :root[data-theme="light"] .topbar {
   background: rgba(244, 245, 249, 0.94);
@@ -2033,8 +2035,8 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 :root[data-theme="light"] .topbar-icon-button:hover,
 :root[data-theme="light"] .github-project-link:hover {
   color: #17131f !important;
-  border-color: rgba(0, 119, 179, 0.5) !important;
-  background: rgba(0, 119, 179, 0.06) !important;
+  border-color: color-mix(in srgb, var(--brand-accent) 50%, transparent) !important;
+  background: color-mix(in srgb, var(--brand-accent) 6%, transparent) !important;
 }
 
 :root[data-theme="light"] .page-heading p,
@@ -2085,7 +2087,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 :root[data-theme="light"] .update-notification-copy { color: #3d3748; }
 
 :root[data-theme="light"] .provider-card { box-shadow: 0 1px 2px rgba(23, 19, 31, 0.04), 0 8px 24px rgba(23, 19, 31, 0.06); }
-:root[data-theme="light"] .provider-card:hover { border-color: rgba(0, 119, 179, 0.3); }
+:root[data-theme="light"] .provider-card:hover { border-color: color-mix(in srgb, var(--brand-accent) 30%, transparent); }
 :root[data-theme="light"] .provider-logo { color: #17131f; box-shadow: none; }
 /* Alert borders keep their meaning, in light-mode colours. */
 :root[data-theme="light"] .provider-card.provider-alert-warning { border-color: rgba(180, 83, 9, 0.5); box-shadow: 0 0 0 1px rgba(180, 83, 9, 0.14); }
@@ -2106,34 +2108,34 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 :root[data-theme="light"] .homepage-guide code,
 :root[data-theme="light"] .api-token-guide a,
 :root[data-theme="light"] .one-time-token,
-:root[data-theme="light"] .config-drag-handle { color: #0069a0; }
+:root[data-theme="light"] .config-drag-handle { color: var(--brand-accent); }
 :root[data-theme="light"] .provider-usage-link {
-  color: #0069a0;
-  border-color: rgba(0, 119, 179, 0.3);
-  background: rgba(0, 119, 179, 0.05);
+  color: var(--brand-accent);
+  border-color: color-mix(in srgb, var(--brand-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--brand-accent) 5%, transparent);
 }
-:root[data-theme="light"] .provider-usage-link:hover { color: #004f78; border-color: rgba(0, 119, 179, 0.6); background: rgba(0, 119, 179, 0.1); }
+:root[data-theme="light"] .provider-usage-link:hover { color: var(--brand-hover); border-color: color-mix(in srgb, var(--brand-accent) 60%, transparent); background: color-mix(in srgb, var(--brand-accent) 10%, transparent); }
 :root[data-theme="light"] .sparkline-tooltip,
 :root[data-theme="light"] .usage-chart-tooltip {
   color: #17131f;
   background: rgba(255, 255, 255, 0.96);
-  border-color: rgba(0, 119, 179, 0.3);
+  border-color: color-mix(in srgb, var(--brand-accent) 30%, transparent);
 }
 :root[data-theme="light"] .empty-state { border-color: rgba(23, 19, 31, 0.14); background: rgba(23, 19, 31, 0.02); }
 
 :root[data-theme="light"] .config-row { border-bottom-color: rgba(23, 19, 31, 0.07); }
-:root[data-theme="light"] .config-row:hover { background: rgba(23, 19, 31, 0.025); border-color: rgba(0, 119, 179, 0.18); }
+:root[data-theme="light"] .config-row:hover { background: rgba(23, 19, 31, 0.025); border-color: color-mix(in srgb, var(--brand-accent) 18%, transparent); }
 :root[data-theme="light"] .config-avatar { color: #ffffff; border-color: rgba(23, 19, 31, 0.08); }
 :root[data-theme="light"] .config-avatar:has(svg[fill^="#"]) { background: rgba(0, 119, 179, 0.1); }
 :root[data-theme="light"] .config-identity .threshold-chip { color: #92400e; border-color: rgba(180, 83, 9, 0.35); background: rgba(180, 83, 9, 0.06); }
 :root[data-theme="light"] .homepage-yaml-preview pre { color: #17131f; background: #ffffff; border-color: rgba(23, 19, 31, 0.1); }
 :root[data-theme="light"] .api-token-scope-grid .MuiFormControlLabel-root { border-color: rgba(23, 19, 31, 0.08); background: #ffffff; }
-:root[data-theme="light"] .landing-hint { color: #004f78; }
+:root[data-theme="light"] .landing-hint { color: var(--brand-hover); }
 :root[data-theme="light"] .landing-stat-card { border-color: rgba(23, 19, 31, 0.09); background: #ffffff; }
 :root[data-theme="light"] .attribution-row,
 :root[data-theme="light"] .risk-card { border-color: rgba(23, 19, 31, 0.08); background: #f8f9fb; }
 :root[data-theme="light"] .capacity-bar { background: #e6e7ec; border-color: rgba(23, 19, 31, 0.06); }
-:root[data-theme="light"] .update-notification-header { color: #004f78; }
+:root[data-theme="light"] .update-notification-header { color: var(--brand-hover); }
 :root[data-theme="light"] .update-notification-info .update-notification-header { color: #92400e; }
 
 :root[data-theme="light"] .quota-pace-info { color: #0063a6; }
@@ -2160,4 +2162,10 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .display-preference-row > :first-child {
   min-width: 0;
   flex: 1 1 260px;
+}
+
+:where(a, button, [tabindex]):focus-visible,
+.MuiButtonBase-root.Mui-focusVisible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 3px;
 }

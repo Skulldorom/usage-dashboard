@@ -11,7 +11,14 @@ export default defineConfig({
   lastUpdated: true,
   appearance: 'dark',
   head: [
+    ...[16, 32].map((size): [string, Record<string, string>] => [
+      'link', { rel: 'icon', type: 'image/png', sizes: `${size}x${size}`, href: `/usage-dashboard/docs/icon-${size}.png` },
+    ]),
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/usage-dashboard/docs/logo.svg' }],
+    ['link', { rel: 'apple-touch-icon', href: '/usage-dashboard/docs/icon-180.png' }],
+    ['meta', { property: 'og:image', content: 'https://skulldorom.github.io/usage-dashboard/social-card.png' }],
+    ['meta', { property: 'og:image:alt', content: 'Purple gauge and Usage Dashboard wordmark' }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
   ],
 
   themeConfig: {
