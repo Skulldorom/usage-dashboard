@@ -159,7 +159,7 @@ export function withT3Windows(sections, view, now = Date.now()) {
     const expired = status === 'expired'
     const section = byKey.get(key)
     if (expired || !section) {
-      return { key, status: 'expired', title: section?.title || titles[key] || key, remaining: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, note: NOTES.expired }
+      return { key, status: 'expired', title: section?.title || titles[key] || key, remaining: null, usedPercent: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, note: NOTES.expired }
     }
     return { ...section, status, observedAt: window.observed_at, relativeLabel: formatRelativeReset(window.resets_at, now), note: NOTES[status] || null }
   })

@@ -321,3 +321,33 @@ def test_codex_parser_keeps_a_reported_window_without_usage_as_unknown():
         {"rate_limit": {"primary_window": {"used_percent": 20}, "secondary_window": None}}
     )
     assert "weekly_remaining_percent" not in {metric.label for metric in absent.metrics}
+
+
+def test_codex_window_lengths_are_kept_out_of_the_metrics():
+    data = {
+        "rate_limit": {
+            "primary_window": {"used_percent": 10, "reset_at": 1787836140, "limit_window_seconds": 18000},
+            "secondary_window": {"used_percent": 20, "reset_at": 1788338296, "limit_window_seconds": 604800},
+        },
+    }
+    usage = CodexAdapter.parse_usage(data)
+    assert usage.raw["quota_windows"] == {"session": {"window_seconds": 18000}, "weekly": {"window_seconds": 604800}}
+    assert not any("window_seconds" in metric.label for metric in usage.metrics)
+    assert usage.raw["rate_limit"] == data["rate_limit"]
+
+
+@pytest.mark.parametrize("length", [None, 0, -1, True, "18000", 1.5, float("nan"), float("inf"), 366 * 86_400 + 1])
+def test_codex_unusable_window_lengths_are_unknown_not_guessed(length):
+    window = {"used_percent": 10, "reset_at": 1787836140}
+    if length is not None:
+        window["limit_window_seconds"] = length
+    usage = CodexAdapter.parse_usage({"rate_limit": {"primary_window": window}})
+    assert usage.raw["quota_windows"] == {}
+    assert any(metric.label == "session_remaining_percent" and metric.value == 90 for metric in usage.metrics)
+
+
+def test_codex_provider_key_cannot_pose_as_a_window_length():
+    usage = CodexAdapter.parse_usage(
+        {"quota_windows": {"session": {"window_seconds": 60}}, "rate_limit": {"primary_window": {"used_percent": 1}}}
+    )
+    assert usage.raw["quota_windows"] == {}

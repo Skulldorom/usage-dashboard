@@ -172,6 +172,7 @@ export function codexLimitSections(metrics) {
       key: prefix,
       title,
       remaining: remainingValue,
+      usedPercent: remainingValue === null ? null : 100 - remainingValue,
       remainingLabel: remainingValue === null ? null : `${formatPercent(remainingValue)} remaining`,
       resetAt: resetValue,
       resetLabel: resetValue ? formatResetTime(resetValue, { includeDate }) : null,
@@ -216,6 +217,8 @@ export function opencodeGoLimitSections(metrics) {
       remainingLabel: usageLabel,
       usageLabel,
       percent: capacity?.used ?? fallbackPercent,
+      // The used share for pacing; a USD fallback is not a share of a quota.
+      usedPercent: capacity?.used ?? null,
       // The bar shows what is left, whichever figure the provider reports.
       remainingPercent: capacity?.bar ?? fallbackPercent,
       resetAt: resetValue,
@@ -245,6 +248,7 @@ export function minimaxLimitSections(metrics) {
       remainingLabel: usageLabel,
       usageLabel,
       percent: capacity?.used ?? null,
+      usedPercent: capacity?.used ?? null,
       remainingPercent: capacity?.bar ?? null,
       resetAt: resetValue,
       resetLabel: resetValue ? formatResetTime(resetValue, { includeDate }) : null,

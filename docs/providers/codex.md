@@ -49,6 +49,11 @@ The provider card groups the session (5-hour) and weekly limits into usage-windo
 sections that show the remaining percentage, a progress bar, and a "Resets …"
 timestamp in the viewer's local timezone whenever the provider supplies one.
 
+When Codex reports a window's length (`limit_window_seconds`), the dashboard keeps
+it beside the reading (`raw.quota_windows`, not a metric) and uses it for
+[pacing](/using/quotas#pacing). Without it, the window has no pace: plans differ,
+so a session window is never assumed to be five hours.
+
 Configure Codex as a subscription with your real commitment. Quota percentages
 are allowance state, not PAYG spend. Hermes can supply model/token workload for
 API-equivalent value when mapped to this provider.

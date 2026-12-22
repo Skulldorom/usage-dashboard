@@ -415,7 +415,20 @@ class CodexAdapter(ProviderAdapter):
         if weekly["used_percent"] is not None:
             summary_parts.append(f"{_format_number(_remaining_percent(weekly['used_percent']))}% weekly left")
         summary = f"{plan} - {', '.join(summary_parts)}" if summary_parts else f"{plan} Codex usage available"
-        return ProviderUsage(status="healthy", summary=summary, metrics=metrics, raw=data)
+        # Window lengths as Codex reports them, for dashboard pacing. Kept out of
+        # the metrics so that analytics, health and alerts never see them.
+        lengths = {
+            name: {"window_seconds": window["window_seconds"]}
+            for name, window in (
+                ("session", session),
+                ("weekly", weekly),
+                ("review_session", review_session),
+                ("review_weekly", review_weekly),
+            )
+            if window["window_seconds"] is not None and (review_limit or not name.startswith("review_"))
+        }
+        # Always set, so a key of the same name from Codex itself is never read as ours.
+        return ProviderUsage(status="healthy", summary=summary, metrics=metrics, raw={**data, "quota_windows": lengths})
 
 
 def _remaining_percent(used_percent: float | int | None) -> float | int | None:
@@ -742,7 +755,7 @@ def _normalize_reset_at(value: Any) -> str | None:
 
 def _window(limit: Any, key: str) -> dict[str, Any]:
     if not isinstance(limit, dict):
-        return {"used_percent": None, "reset_at": None, "reported": False}
+        return {"used_percent": None, "reset_at": None, "reported": False, "window_seconds": None}
     candidates = _window_candidates(limit, key)
     for window in candidates:
         used = None
@@ -760,10 +773,28 @@ def _window(limit: Any, key: str) -> dict[str, Any]:
             window.get("reset_at") or window.get("resets_at") or window.get("resetAt") or window.get("reset_time")
         )
         if used is not None or reset_at is not None:
-            return {"used_percent": used, "reset_at": reset_at, "reported": True}
+            return {
+                "used_percent": used,
+                "reset_at": reset_at,
+                "reported": True,
+                "window_seconds": _window_seconds(window.get("limit_window_seconds")),
+            }
     # Null or absent means the plan has no such window; an object without usable
     # fields means the window applies but its usage is missing.
-    return {"used_percent": None, "reset_at": None, "reported": any(candidates)}
+    return {"used_percent": None, "reset_at": None, "reported": any(candidates), "window_seconds": None}
+
+
+# The longest window length accepted from Codex: a little over a year.
+MAX_WINDOW_SECONDS = 366 * 86_400
+
+
+def _window_seconds(value: Any) -> int | None:
+    """The window length Codex reports, or None. Never guessed from the window's position."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    if not float(value).is_integer() or not 0 < value <= MAX_WINDOW_SECONDS:
+        return None
+    return int(value)
 
 
 def _reset_credits(data: dict[str, Any], codex_limit: Any) -> int | None:

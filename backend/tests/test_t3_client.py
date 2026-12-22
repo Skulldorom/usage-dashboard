@@ -515,3 +515,26 @@ def test_already_expired_token_is_rejected():
             {"authenticated": True, "permissions": ["orchestration:read"], "expiresAt": "2000-01-01T00:00:00Z"}
         )
     assert caught.value.code == "auth_failed"
+
+
+@pytest.mark.parametrize(
+    ("minutes", "seconds"),
+    [
+        (300, 18_000.0),
+        (10_080, 604_800.0),
+        (None, None),
+        (0, None),
+        (-5, None),
+        (2.5, None),
+        ("300", None),
+        (True, None),
+        (366 * 24 * 60 + 1, None),
+    ],
+)
+def test_window_length_is_optional_and_never_guessed(minutes, seconds):
+    data = {**window("primary", "session", 10), "windowDurationMins": minutes}
+    if minutes is None:
+        del data["windowDurationMins"]
+    (account,) = parse_accounts([provider(windows=[data])], account_hash)
+    # An unusable length only means "unknown"; the window itself stays usable.
+    assert [(item.id, item.used, item.duration) for item in account.windows] == [("primary", 10, seconds)]

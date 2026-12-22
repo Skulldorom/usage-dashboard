@@ -134,6 +134,8 @@ class T3Window:
     kind: str
     used: float
     resets_at: float | None
+    # The window length T3 reports, in seconds. None when it is absent or unusable.
+    duration: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,7 +436,22 @@ def _window(data: Any) -> T3Window | str | None:
         resets_at = _timestamp(data["resetsAt"])
         if resets_at is None:
             return window_id  # a damaged reset time must not pass as "no reset"
-    return T3Window(window_id, kind, float(used), resets_at)
+    return T3Window(window_id, kind, float(used), resets_at, _duration(data.get("windowDurationMins")))
+
+
+# The longest window length accepted from T3, in minutes.
+MAX_WINDOW_MINUTES = 366 * 24 * 60
+
+
+def _duration(minutes: Any) -> float | None:
+    """A window length in seconds. Optional: an unusable value only means "unknown".
+
+    For Codex, T3 fills in a plan-based length when Codex omits it, so this is
+    T3's figure, not necessarily the provider's.
+    """
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 0 < minutes <= MAX_WINDOW_MINUTES:
+        return None
+    return float(minutes * 60)
 
 
 # How the login in an account key was identified.

@@ -19,7 +19,10 @@ import { api } from "../api.js";
 import { HermesDataSourcesCards } from "../components/HermesPanels.jsx";
 import ProviderHealthDot from "../components/ProviderHealthDot.jsx";
 import ProviderIcon from "../components/ProviderIcon.jsx";
+import QuotaBar, { QuotaPaceDetails } from "../components/QuotaBar.jsx";
 import { providerNameWithLabel } from "../lib/analyticsFormat.js";
+import { DEFAULT_DISPLAY_OPTIONS as DEFAULT_DISPLAY, useDisplayOptions } from "../lib/displayPreferences.js";
+import { providerAccent } from "../lib/providerTheme.js";
 import { subscriptionCommitment } from "../lib/claudeCodeCollector.js";
 import { currentAlerts, nextExpiry, providerHealth, quotaDisplay } from "../lib/providerHealth.js";
 import { isT3Source } from "../lib/t3Code.js";
@@ -40,7 +43,7 @@ import {
   selectHistoryMetric,
 } from "../lib/usageFormat.js";
 
-function GraphProgress({ value, title, valueText, className = "", sx = {} }) {
+function GraphProgress({ value, title, valueText, accent, className = "", sx = {} }) {
   return (
     <LinearProgress
       className={`hoverable-graph ${className}`.trim()}
@@ -49,7 +52,7 @@ function GraphProgress({ value, title, valueText, className = "", sx = {} }) {
       title={title}
       aria-label={title}
       aria-valuetext={valueText}
-      sx={sx}
+      sx={accent ? { "& .MuiLinearProgress-bar": { background: accent }, ...sx } : sx}
     />
   );
 }
@@ -296,7 +299,8 @@ function UsageHistory({ config, latest }) {
   );
 }
 
-function OverallUsagePanel({ groups }) {
+function OverallUsagePanel({ groups, display = DEFAULT_DISPLAY }) {
+  const accent = (provider) => providerAccent(provider, display.mode, { enabled: display.providerColors });
   const hasPercentMetrics = groups.percent.metrics.length > 0;
   const hasUnitMetrics = groups.units.metrics.length > 0;
   if (!hasPercentMetrics && !hasUnitMetrics) return null;
@@ -360,6 +364,7 @@ function OverallUsagePanel({ groups }) {
                   <GraphProgress
                     value={metric.percent}
                     title={metric.tooltip}
+                    accent={accent(metric.provider)}
                     sx={{ mt: 0.75 }}
                   />
                 </Box>
@@ -413,6 +418,7 @@ function OverallUsagePanel({ groups }) {
                     <GraphProgress
                       value={metric.percent}
                       title={metric.tooltip}
+                      accent={accent(metric.provider)}
                       sx={{ mt: 0.75 }}
                     />
                   )}
@@ -445,7 +451,7 @@ function withoutProblem(summary, problem) {
   return summary;
 }
 
-function QuotaSection({ section, displayName }) {
+function QuotaSection({ section, displayName, accent, showPacing, now }) {
   return (
     <Box className="metric-row">
       <Stack
@@ -464,23 +470,25 @@ function QuotaSection({ section, displayName }) {
         )}
       </Stack>
       {typeof section.bar === "number" && (
-        <GraphProgress
-          value={section.bar}
-          valueText={`${Math.round(section.bar)}% remaining`}
-          title={`${displayName} · ${section.title}: ${section.remainingLabel}`}
+        <QuotaBar
+          remaining={section.bar}
+          pace={section.pace}
+          showPacing={showPacing}
+          accent={accent}
+          now={now}
+          label={`${displayName} · ${section.title}: ${section.remainingLabel}`}
+          details={{ used: section.usedPercent, overage: section.usedPercent > 100 ? section.usedPercent - 100 : 0 }}
           sx={{ mt: 1 }}
         />
       )}
-      {section.resetLabel && (
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          sx={{ display: "block", mt: 0.75 }}
-        >
-          Resets {section.resetLabel}
-          {section.relativeLabel ? ` · ${section.relativeLabel}` : ""}
-        </Typography>
-      )}
+      <QuotaPaceDetails
+        // A window without a value has nothing to pace.
+        pace={typeof section.bar === "number" ? section.pace : null}
+        showPacing={showPacing}
+        now={now}
+        resetLabel={section.resetLabel}
+        relativeLabel={section.relativeLabel}
+      />
       {section.note && (
         <Typography
           variant="caption"
@@ -503,7 +511,7 @@ function QuotaSection({ section, displayName }) {
   );
 }
 
-export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
+export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayOptions = DEFAULT_DISPLAY }) {
   const { config, latest, last_good } = item;
   const health = providerHealth(item, now);
   const { alerts, state: alertState, historical } = currentAlerts(item, now);
@@ -518,6 +526,9 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
   const isT3 = isT3Source(config);
   const commitment = config.provider === "claude_code" ? subscriptionCommitment(config) : null;
   const { sections, metrics: listMetrics, resetPrefixes } = quotaDisplay(item, now);
+  // Keyed by the provider, not the source: the same account looks the same
+  // whether it arrives directly, from the collector or from T3 Code.
+  const accent = providerAccent(config.provider, displayOptions.mode, { enabled: displayOptions.providerColors });
   // Without a reading the card says why; the dot holds the details. A reset
   // window makes the stored summary wrong, and the sections already say so.
   const summary = health.level === "unavailable"
@@ -530,6 +541,8 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
     <Card
       className={`provider-card glass-panel ${alertClass}`}
       variant="outlined"
+      style={{ "--provider-accent": accent }}
+      data-provider={config.provider}
     >
       <CardContent>
         <Stack
@@ -609,13 +622,21 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
               <GraphProgress
                 value={firecrawlComposite.percent}
                 title={`${displayName} · ${firecrawlComposite.label}: ${firecrawlComposite.value}`}
+                accent={accent}
                 sx={{ mt: 1 }}
               />
             </Box>
           ) : (
             <>
               {sections.map((section) => (
-                <QuotaSection key={section.key} section={section} displayName={displayName} />
+                <QuotaSection
+                  key={section.key}
+                  section={section}
+                  displayName={displayName}
+                  accent={accent}
+                  showPacing={displayOptions.pacing}
+                  now={now}
+                />
               ))}
               {commitment && (
                 <Box className="metric-row">
@@ -653,6 +674,7 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now() }) {
                       <GraphProgress
                         value={bar}
                         title={`${displayName} · ${formatMetricLabel(metric.label, config.provider)}: ${value}`}
+                        accent={accent}
                         sx={{ mt: 1 }}
                       />
                     )}
@@ -685,6 +707,7 @@ export default function DashboardPage() {
   const manualLoading = useRef(false);
   const readFailed = useRef(false);
   const now = useNow((time) => nextExpiry(items, time));
+  const display = useDisplayOptions();
 
   // Reads what the server already holds; it never contacts a provider. A manual
   // load wins over it, and only one background read runs at a time.
@@ -908,6 +931,7 @@ export default function DashboardPage() {
               now={now}
               icon={providerIcons.get(item.config.provider)}
               disambiguate={(providerCounts[item.config.provider] || 0) > 1}
+              displayOptions={display}
             />
           </Grid>
         ))}
@@ -917,7 +941,7 @@ export default function DashboardPage() {
           <HermesDataSourcesCards data={hermesData} compact />
         </Box>
       )}
-      <OverallUsagePanel groups={overallGroups} />
+      <OverallUsagePanel groups={overallGroups} display={display} />
     </>
   );
 }

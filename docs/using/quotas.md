@@ -42,11 +42,88 @@ as a reset rather than negative consumption.
 - **Capacity %** is the normalized percent consumed in one window.
 - **Overage** is the amount above 100% when a provider permits or reports usage
   beyond the nominal allowance.
-- **Pace ratio** compares actual burn rate with even use through the window.
+- **Pacing** (below) compares the share used with the share of the window that has
+  passed. It is a linear budget, worked out in the browser from the latest reading.
+- **Pace ratio** in the analytics API compares the historical burn rate with the
+  rate the remaining quota can sustain. It is a different, history-based measure
+  and is not what the dashboard's pacing indicators show.
 - **Burn/forecast** is available through the analytics API and projects from
   observed history to the window reset. It is unavailable when there is
   insufficient history or no meaningful reset window; the active Usage page
   does not currently render this advanced forecast.
+
+## Pacing
+
+On quota windows with a known length and reset time, the bar carries a vertical
+**marker** at the share that would remain now if the allowance were used evenly
+across the window. The filled part of the bar is what actually remains and the
+striped part is what is used. A fill that ends to the right of the marker is
+under budget; one that ends to the left is ahead of it.
+
+For each window, separately:
+
+- used = 100 − remaining
+- elapsed = 100 × time since the window started ÷ window length
+- expected remaining (the marker) = 100 × time until reset ÷ window length
+- difference = used − elapsed, in percentage points (pp)
+
+| Status | When |
+| --- | --- |
+| Under pace | More than 5 pp below budget |
+| On pace | Within 5 pp of budget, both ends included |
+| Ahead of pace | More than 5 pp and up to 20 pp above budget |
+| Far ahead of pace | More than 20 pp above budget |
+| Limit reached | Nothing remains in a current window. This takes precedence |
+| Not started | The provider says the window has not begun. No supported provider reports this yet |
+| Pace unavailable | Not enough reliable data, as listed below |
+
+Below the bar the card shows the reset countdown and the status, plus:
+
+- **Budget headroom**: about how many pp can be used now while staying on budget.
+- **Even pace**: about the rate (per hour, or per day when the reset is more than
+  two days away) that uses the rest evenly until the reset.
+
+Both are calculated from the clock and the reading, not reported by the provider,
+so they are shown with "≈".
+- **Est. empty** / **Est. lasts to reset**: an *estimate* from this window's own
+  average rate since it opened. It is shown only once at least 10 minutes and 5%
+  of the window have passed, and it is labelled as an estimate everywhere. It is
+  not a provider reading and not the analytics forecast.
+
+The hover or focus tooltip on each bar explains the marker and every figure.
+
+### When there is no pace
+
+Pacing never guesses. A window shows **Pace unavailable** (and keeps its bar and
+last-known value) when:
+
+- the reading is stale, the last refresh failed, the provider's freshness deadline
+  has passed, or a T3 Code or collector window is out of date;
+- the window has reset, is missing, or was not reported;
+- reports conflict (collector sessions disagree, or used and remaining do not add
+  up to 100% within one point);
+- the reset time is missing or unreadable, or lies further away than the window is long;
+- the window length is unknown.
+
+Windows of providers that are never paced (see the table below) show their bar and
+countdown with no pace status at all.
+
+Window lengths come only from:
+
+| Provider | Length |
+| --- | --- |
+| Claude Code (collector, T3 Code) | Fixed by Anthropic's API: `five_hour` 5 hours, `seven_day` and `seven_day_<model>` 7 days |
+| OpenAI Codex, direct | `limit_window_seconds` reported by Codex for each window. Plans differ, so it is never assumed |
+| OpenAI Codex via T3 Code | `windowDurationMins` reported by T3 Code. T3 Code fills this in from the plan when Codex omits it, and the tooltip says the length comes from T3 Code |
+| OpenCode Go, MiniMax | None: their 5-hour limits are rolling windows, and no length is reported for the others |
+
+Balances, pay-as-you-go spend, unlimited plans and other plain metrics have no
+time-based pace. Countdowns, markers and statuses update on the page's own clock
+while it is open. They make no extra request to the server or any provider.
+
+Turn provider colours or pacing indicators off, and choose light, dark or system
+appearance, under **Settings → Display**. These preferences are stored in the
+browser.
 
 ## Missing windows
 

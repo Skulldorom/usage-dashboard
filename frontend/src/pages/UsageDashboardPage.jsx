@@ -3,14 +3,17 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import {
   Alert, Box, Card, CardContent, Chip, CircularProgress, Collapse, FormControl, Grid,
-  InputLabel, LinearProgress, MenuItem, Select, Stack, Tab, Tabs, Table, TableBody,
-  TableCell, TableHead, TableRow, Tooltip, Typography,
+  InputLabel, MenuItem, Select, Stack, Tab, Tabs, Table, TableBody,
+  TableCell, TableHead, TableRow, Tooltip, Typography, useTheme,
 } from '@mui/material'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import InsightsRoundedIcon from '@mui/icons-material/InsightsRounded'
 import { api } from '../api.js'
 import ProviderHealthDot from '../components/ProviderHealthDot.jsx'
 import ProviderIcon from '../components/ProviderIcon.jsx'
+import QuotaBar, { QuotaPaceDetails } from '../components/QuotaBar.jsx'
+import { DEFAULT_DISPLAY_OPTIONS as DEFAULT_DISPLAY, useDisplayOptions } from '../lib/displayPreferences.js'
+import { providerAccent } from '../lib/providerTheme.js'
 import { DEFAULT_RANGE, RANGE_OPTIONS, compactNumber, formatMoney, providerNameWithLabel, rangeToParams } from '../lib/analyticsFormat.js'
 import { currentQuotaWindows, nextExpiry, providerHealth } from '../lib/providerHealth.js'
 import { USAGE_READ_TIMEOUT_MS, USAGE_REFRESH_MS, useNow, useVisibleInterval } from '../lib/useClock.js'
@@ -59,7 +62,8 @@ export function Overview({ hermes, economics, overview, selectedProvider }) {
   )
 }
 
-export function QuotaWindow({ window }) {
+export function QuotaWindow({ window, provider, displayOptions = DEFAULT_DISPLAY }) {
+  const theme = useTheme()
   const resetAt = window.reset_at ? Date.parse(window.reset_at) : NaN
   const [, recheckReset] = useState(0)
   const expired = Number.isFinite(resetAt) && resetAt <= Date.now()
@@ -77,6 +81,12 @@ export function QuotaWindow({ window }) {
     : 'Unavailable'
   const tooltip = quotaTooltipLabel(window)
   const conflict = expired ? null : quotaConflictNote(window)
+  const pace = expired ? null : window.pace || null
+  // Warnings keep their colour; otherwise the bar takes the provider's accent.
+  const semantic = STATUS_COLORS[status] === 'default' ? 'primary' : STATUS_COLORS[status]
+  const barColor = displayOptions.providerColors && !['warning', 'error'].includes(semantic)
+    ? providerAccent(provider, displayOptions.mode)
+    : theme.palette[semantic].main
   return (
     <Box className="usage-quota-window">
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -86,8 +96,21 @@ export function QuotaWindow({ window }) {
           <Chip size="small" color={STATUS_COLORS[status]} label={status} />
         </Stack>
       </Stack>
-      {capacity && <Tooltip arrow enterDelay={100} title={tooltip}><LinearProgress tabIndex={0} aria-label={tooltip} variant="determinate" value={capacity.bar} aria-valuetext={`${Math.round(capacity.remaining)}% remaining`} color={STATUS_COLORS[status] === 'default' ? 'primary' : STATUS_COLORS[status]} sx={{ mt: 0.75, height: 7, borderRadius: 4 }} /></Tooltip>}
-      {window.reset_at && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>Resets {dateTime(window.reset_at)}</Typography>}
+      {capacity && <QuotaBar
+        remaining={capacity.bar}
+        pace={pace}
+        showPacing={displayOptions.pacing}
+        accent={barColor}
+        label={tooltip}
+        details={{ used: capacity.used, overage: capacity.overage }}
+        sx={{ mt: 0.75 }}
+      />}
+      <QuotaPaceDetails
+        pace={capacity ? pace : null}
+        showPacing={displayOptions.pacing}
+        now={Date.now()}
+        resetLabel={window.reset_at && !expired ? dateTime(window.reset_at) : null}
+      />
       {conflict && <Typography variant="caption" color="warning.main" sx={{ display: 'block', mt: 0.5 }}>{conflict}</Typography>}
     </Box>
   )
@@ -97,7 +120,7 @@ export function QuotaWindow({ window }) {
 // now, so this says that it is about the range.
 const RANGE_QUALITY = { stale: 'Range data incomplete', unavailable: 'No data in range' }
 
-export function ProviderCard({ row, icon, health }) {
+export function ProviderCard({ row, icon, health, displayOptions = DEFAULT_DISPLAY }) {
   const costValue = row.cost.value === null || row.cost.value === undefined ? '—' : formatMoney(row.cost.value, row.cost.currency)
   const rangeQuality = RANGE_QUALITY[row.quality]
   return (
@@ -124,7 +147,7 @@ export function ProviderCard({ row, icon, health }) {
         {row.attributionAmbiguous && <Alert severity="info" sx={{ mt: 1.5 }}>Workload is shared across multiple {row.displayName.split(' - ')[0]} configs and is not guessed per config.</Alert>}
         {row.quotaWindows.length > 0 ? (
           <Grid container spacing={1.5} sx={{ mt: 0.5 }}>
-            {row.quotaWindows.map((window) => <Grid key={window.metric} size={{ xs: 12, md: row.quotaWindows.length > 1 ? 6 : 12 }}><QuotaWindow window={window} /></Grid>)}
+            {row.quotaWindows.map((window) => <Grid key={window.metric} size={{ xs: 12, md: row.quotaWindows.length > 1 ? 6 : 12 }}><QuotaWindow window={window} provider={row.provider} displayOptions={displayOptions} /></Grid>)}
           </Grid>
         ) : row.pricingModel === 'payg' ? (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>{row.cost.value === null ? 'Provider spend is unavailable for this range.' : `${costValue} · ${row.cost.label}${row.cost.coverage != null ? ` · ${row.cost.coverage}% pricing coverage` : ''}.`}</Typography>
@@ -136,12 +159,12 @@ export function ProviderCard({ row, icon, health }) {
   )
 }
 
-function ProviderSection({ rows, icons, healthById }) {
+function ProviderSection({ rows, icons, healthById, displayOptions }) {
   return (
     <Box id="usage-provider-trends" component="section">
       <Typography variant="h5" sx={{ mb: 0.5 }}>Provider usage & quota</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>Workload, billing, and every provider-native quota window in one place.</Typography>
-      <Grid container spacing={2}>{rows.map((row) => <Grid key={row.config_id} size={{ xs: 12, lg: 6 }}><ProviderCard row={row} icon={icons.get(row.provider)} health={healthById.get(row.config_id)} /></Grid>)}</Grid>
+      <Grid container spacing={2}>{rows.map((row) => <Grid key={row.config_id} size={{ xs: 12, lg: 6 }}><ProviderCard row={row} icon={icons.get(row.provider)} health={healthById.get(row.config_id)} displayOptions={displayOptions} /></Grid>)}</Grid>
     </Box>
   )
 }
@@ -278,6 +301,7 @@ export default function UsageDashboardPage() {
   const [error, setError] = useState('')
   const loadGeneration = useRef(0)
   const now = useNow((time) => nextExpiry(data.configs, time))
+  const displayOptions = useDisplayOptions()
 
   useEffect(() => {
     let cancelled = false
@@ -346,7 +370,7 @@ export default function UsageDashboardPage() {
     {!loading && !error && data.configs.length === 0 && <Box className="empty-state"><div className="empty-state-icon"><InsightsRoundedIcon /></div><Typography variant="h6">No providers connected</Typography><Typography color="text.secondary">Connect a provider in Settings to begin collecting usage.</Typography></Box>}
     {!loading && !error && data.configs.length > 0 && <Stack spacing={3}>
       <Overview hermes={data.hermes} economics={data.economics} overview={data.overview} selectedProvider={selectedProvider} />
-      <ProviderSection rows={visibleRows} icons={providerIcons} healthById={healthById} />
+      <ProviderSection rows={visibleRows} icons={providerIcons} healthById={healthById} displayOptions={displayOptions} />
       <UsageOverTime hermes={data.hermes} />
       <ValueTable economics={data.economics} hermes={data.hermes} />
       <Breakdown hermes={data.hermes} />
