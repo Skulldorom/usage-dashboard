@@ -33,7 +33,8 @@ import {
   usageAxisLabel,
   usageMetricLabel,
   utilizationChartScale,
-  utilizationOverflowLabel,
+  currentCapacity,
+  currentCapacityLabel,
   valueTrendPoints,
 } from './analyticsFormat.js'
 
@@ -262,9 +263,16 @@ describe('overview pressure helpers', () => {
     expect(qualityLabel('wat')).toBe('Limited')
   })
 
-  it('labels utilization overflow separately from progress-bar clamping', () => {
-    expect(utilizationOverflowLabel({ utilization_pct: 128, overage_pct: 28 })).toBe('128% used · 28% over allowance')
-    expect(utilizationOverflowLabel({ utilization_pct: 75 })).toBe('75% used')
+  it('labels current capacity as the share left, and its bar alike', () => {
+    expect(currentCapacityLabel({ utilization_pct: 128, overage_pct: 28 })).toBe('0% left · 28% over limit')
+    expect(currentCapacityLabel({ utilization_pct: 75 })).toBe('25% left')
+    expect(currentCapacityLabel({ utilization_pct: 30.5, remaining_pct: 69.5 })).toBe('70% left')
+    expect(currentCapacityLabel({ utilization_pct: 0, remaining_pct: 100 })).toBe('100% left')
+    expect(currentCapacity({ utilization_pct: 75 }).bar).toBe(25)
+    expect(currentCapacity({ utilization_pct: 128 }).bar).toBe(0)
+    // Nothing known stays unknown.
+    expect(currentCapacity({ utilization_pct: null, remaining_pct: null })).toBeNull()
+    expect(currentCapacityLabel({})).toBe('')
   })
 
   it('extends utilization chart scale above the quota line', () => {

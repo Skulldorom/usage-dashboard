@@ -225,7 +225,7 @@ async def test_valid_delivery_reaches_every_surface(client, db):
     (entry,) = homepage["list"]
     assert (entry["label"], entry["value"]) == (
         "Claude Code",
-        "5-Hour Usage Limit 77% left • Weekly Usage Limit 59% left",
+        "Session 77% left • Weekly 59% left",
     )
     assert token not in json.dumps([row, homepage, view])
 
@@ -537,7 +537,7 @@ async def test_expired_window_is_withdrawn_everywhere_not_shown_as_full(client, 
     expired = next(item for item in entry["quota_windows"] if item["metric"] == "five_hour_used_percent")
     assert expired["is_expired"] is True
     assert (expired["used_pct"], expired["remaining_pct"], expired["reset_at"]) == (None, None, None)
-    assert "5-Hour Usage Limit reset • Weekly Usage Limit 80% left" in (await client.get("/api/v1/homepage")).text
+    assert "Session reset • Weekly 80% left" in (await client.get("/api/v1/homepage")).text
 
 
 @pytest.mark.asyncio
@@ -749,7 +749,7 @@ async def test_stale_weekly_quota_is_visible_on_every_surface(client, db):
     assert "Weekly quota has not changed for hours" in row["latest"]["summary"]
     assert row["alert_state"] == "warning"  # old but still open: neither cleared nor hidden
     (entry,) = (await client.get("/api/v1/homepage")).json()["list"]
-    assert entry["value"] == "5-Hour Usage Limit 88% left • Weekly Usage Limit 20% left (stale)"
+    assert entry["value"] == "Session 88% left • Weekly 20% left (stale)"
 
     overview = (await client.get("/api/v1/analytics/overview")).json()
     windows = {item["metric"]: item for item in overview["providers"][0]["quota_windows"]}

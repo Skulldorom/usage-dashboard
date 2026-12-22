@@ -595,7 +595,7 @@ async def test_homepage_provider_list_has_enabled_rows_with_preferred_usage(db_s
             "provider": "codex",
             "config_id": codex.id,
             "label": "OpenAI Codex",
-            "value": "5-Hour Usage Limit 54% left • Weekly Usage Limit 76% left",
+            "value": "Session 54% left • Weekly 76% left",
             "status": "healthy",
         },
         {
@@ -619,7 +619,7 @@ def test_homepage_usage_text_shows_all_opencode_go_quota_windows():
 
     assert (
         _homepage_usage_text(metrics, "generic summary", "opencode-go")
-        == "5-Hour Usage Limit 91% left • Weekly Usage Limit 74% left • Monthly Usage Limit 48% left"
+        == "Session 91% left • Weekly 74% left • Monthly 48% left"
     )
 
 
@@ -631,10 +631,21 @@ def test_homepage_usage_text_shows_minimax_session_and_weekly_quota():
         {"label": "weekly_remaining_percent", "value": 96},
     ]
 
-    assert (
-        _homepage_usage_text(metrics, "generic summary", "minimax")
-        == "5-Hour Usage Limit 63% left • Weekly Usage Limit 96% left"
-    )
+    assert _homepage_usage_text(metrics, "generic summary", "minimax") == "Session 63% left • Weekly 96% left"
+
+
+def test_quota_left_text_matches_the_shared_dashboard_cases():
+    import json
+    from pathlib import Path
+
+    from app.core.quota_format import quota_left_text
+
+    path = Path(__file__).resolve().parents[2] / "frontend/src/lib/quotaCapacity.fixtures.json"
+    for case in json.loads(path.read_text())["cases"]:
+        used, remaining = case["used"], case["remaining"]
+        # Homepage derives a share left from a used share when only that is reported.
+        text = quota_left_text(100 - used if remaining is None else remaining, used)
+        assert text == case["expected"], case["name"]
 
 
 def test_homepage_usage_text_preserves_overage_and_conflicting_shares():
@@ -645,7 +656,7 @@ def test_homepage_usage_text_preserves_overage_and_conflicting_shares():
         {"label": "weekly_remaining_percent", "value": 15, "unit": "%"},
     ]
     assert _homepage_usage_text(metrics, None, "opencode-go") == (
-        "Weekly Usage Limit 0% left · 6% over limit · Conflicting reading: reported 106% used and 15% left"
+        "Weekly 0% left · 6% over limit · Conflicting reading: reported 106% used and 15% left"
     )
 
 
@@ -656,7 +667,7 @@ def test_homepage_usage_text_omits_unavailable_quota_windows():
         {"label": "weekly_remaining_percent", "value": 64, "unit": "%"},
     ]
 
-    assert _homepage_usage_text(metrics, "generic summary", "opencode-go") == "Weekly Usage Limit 64% left"
+    assert _homepage_usage_text(metrics, "generic summary", "opencode-go") == "Weekly 64% left"
 
 
 def test_homepage_usage_text_omits_unavailable_codex_session_window():
@@ -666,7 +677,7 @@ def test_homepage_usage_text_omits_unavailable_codex_session_window():
         {"label": "weekly_remaining_percent", "value": 64, "unit": "%"},
     ]
 
-    assert _homepage_usage_text(metrics, "generic summary", "codex") == "Weekly Usage Limit 64% left"
+    assert _homepage_usage_text(metrics, "generic summary", "codex") == "Weekly 64% left"
 
 
 @pytest.mark.asyncio
@@ -2347,7 +2358,7 @@ async def test_homepage_drops_a_percentage_when_its_window_resets(db_session, er
     }
     page = await _homepage_fixture(db_session, "codex", metrics, error=error)
     (row,) = page["list"]
-    assert row["value"] == "5-Hour Usage Limit reset • Weekly Usage Limit 80% left"
+    assert row["value"] == "Session reset • Weekly 80% left"
     assert row["status"] == ("stale" if error else "degraded")
     assert (page["healthy_providers"], page["degraded_providers"]) == (0, 1)
     assert "codex_main_session_remaining_percent" not in page["metrics"]
@@ -2360,7 +2371,7 @@ async def test_homepage_drops_a_percentage_when_its_window_resets(db_session, er
 @pytest.mark.parametrize(
     ("provider", "metrics", "value"),
     [
-        ("codex", {"session_remaining_percent": 42, "session_reset_at": -5}, "5-Hour Usage Limit reset"),
+        ("codex", {"session_remaining_percent": 42, "session_reset_at": -5}, "Session reset"),
         (
             "firecrawl",
             {"credits_remaining": 42, "usage_percent": 42, "plan_credits": 100, "billing_period_end": -5},

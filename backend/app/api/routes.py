@@ -376,17 +376,17 @@ def _homepage_usage_text(
 
     quota_windows = {
         "codex": (
-            ("5-Hour Usage Limit", "session"),
-            ("Weekly Usage Limit", "weekly"),
-            ("Monthly Usage Limit", "monthly"),
-            ("Monthly Credit Limit", "credit_limit"),
+            ("Session", "session"),
+            ("Weekly", "weekly"),
+            ("Monthly", "monthly"),
+            ("Credit limit", "credit_limit"),
         ),
         "opencode-go": (
-            ("5-Hour Usage Limit", "five_hour"),
-            ("Weekly Usage Limit", "weekly"),
-            ("Monthly Usage Limit", "monthly"),
+            ("Session", "five_hour"),
+            ("Weekly", "weekly"),
+            ("Monthly", "monthly"),
         ),
-        "minimax": (("5-Hour Usage Limit", "five_hour"), ("Weekly Usage Limit", "weekly")),
+        "minimax": (("Session", "five_hour"), ("Weekly", "weekly")),
     }.get(provider, ())
     window_parts = []
     for title, prefix in quota_windows:
@@ -505,7 +505,7 @@ _CLAUDE_CODE_HOMEPAGE_NOTES = {
     claude_code.COLLECTOR_OFFLINE: "collector offline",
     claude_code.DISCONNECTED: "disconnected",
 }
-_CLAUDE_CODE_HOMEPAGE_WINDOWS = {"five_hour": "5-Hour Usage Limit", "weekly": "Weekly Usage Limit"}
+_CLAUDE_CODE_HOMEPAGE_WINDOWS = {"five_hour": "Session", "weekly": "Weekly"}
 _CLAUDE_CODE_HOMEPAGE_WINDOW_NOTES = {
     claude_code.LAST_KNOWN: "last known",
     claude_code.STALE: "stale",

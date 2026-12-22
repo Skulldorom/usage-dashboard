@@ -766,11 +766,11 @@ def capabilities(base: dict, labels: Iterable[str] = ()) -> dict:
 
 
 _HOMEPAGE_TITLES = {
-    "session": "5-Hour Usage Limit",
-    "five_hour": "5-Hour Usage Limit",
-    "weekly": "Weekly Usage Limit",
-    "monthly": "Monthly Usage Limit",
-    "credit_limit": "Monthly Credit Limit",
+    "session": "Session",
+    "five_hour": "Session",
+    "weekly": "Weekly",
+    "monthly": "Monthly",
+    "credit_limit": "Credit limit",
 }
 _HOMEPAGE_NOTES = {
     "offline": "T3 Code offline",

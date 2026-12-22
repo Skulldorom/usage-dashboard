@@ -80,7 +80,9 @@ describe('formatMetricLabel', () => {
   })
 
   it('rewrites codex used_percent labels to remaining_percent', () => {
-    expect(formatMetricLabel('session_used_percent', 'codex')).toBe('session remaining percent')
+    expect(formatMetricRowLabel('session_used_percent', 'codex')).toBe('session remaining percent')
+    // History plots the stored used share, so its label keeps the stored name.
+    expect(formatMetricLabel('session_used_percent', 'codex')).toBe('session used percent')
   })
 })
 

@@ -267,9 +267,7 @@ async def test_codex_import_reaches_every_surface(api, t3, db):
     assert datetime.fromisoformat(values["session_reset_at"]) > datetime.now(UTC)
     assert row["health"]["status"] == "healthy"
     assert row["latest"]["raw"]["t3_code"]["connection_name"] == "home"
-    assert (await api.get("/api/v1/homepage")).json()["list"][0][
-        "value"
-    ] == "5-Hour Usage Limit 60% left • Weekly Usage Limit 80% left"
+    assert (await api.get("/api/v1/homepage")).json()["list"][0]["value"] == "Session 60% left • Weekly 80% left"
     capacity = await api.get(f"/api/v1/analytics/providers/{config['id']}/capacity")
     assert capacity.status_code == 200, capacity.text
     stored = {(item.metric, item.value) for item in await rows(db, UsageObservation)}
@@ -315,7 +313,7 @@ async def test_alerts_distinguish_current_and_last_known_windows(api, t3, db):
     assert metrics(row)["session_remaining_percent"] == 60
     assert (await api.get("/api/v1/homepage")).json()["list"][0][
         "value"
-    ] == "5-Hour Usage Limit 60% left (stale) • Weekly Usage Limit 75% left"
+    ] == "Session 60% left (stale) • Weekly 75% left"
     async with db() as session:
         _, token = await create_api_token_record("extension", ["usage:read"], None, session)
     scoped = await api.get("/api/v1/usage", headers={"Authorization": f"Bearer {token}"})
@@ -402,9 +400,7 @@ async def test_policy_block_also_stops_an_existing_binding(api, t3, monkeypatch)
     row = await usage(api, config["id"])
     assert config["provider"] == "claude_code" and "collector" not in row["latest"]["raw"]
     assert metrics(row)["five_hour_remaining_percent"] == 75
-    assert (await api.get("/api/v1/homepage")).json()["list"][0][
-        "value"
-    ] == "5-Hour Usage Limit 75% left • Weekly Usage Limit 50% left"
+    assert (await api.get("/api/v1/homepage")).json()["list"][0]["value"] == "Session 75% left • Weekly 50% left"
     monkeypatch.setattr(importer, "POLICY_BLOCKED", blocked)
     assert (await bind(api, connection, 0, 422))["detail"]["code"] == "unsupported_account"
     t3.providers[0]["usageLimits"]["windows"] = [window("five_hour", "session", 90)]
@@ -431,9 +427,7 @@ async def test_claude_import_and_partial_reset(api, t3, db, plan):
     assert values["seven_day_opus_used_percent"] == 30
     assert datetime.fromisoformat(values["five_hour_reset_at"]) > checked
     assert datetime.fromisoformat(values["weekly_reset_at"]) > checked
-    assert (await api.get("/api/v1/homepage")).json()["list"][0][
-        "value"
-    ] == "5-Hour Usage Limit 75% left • Weekly Usage Limit 50% left"
+    assert (await api.get("/api/v1/homepage")).json()["list"][0]["value"] == "Session 75% left • Weekly 50% left"
     capacity = await api.get(f"/api/v1/analytics/providers/{config['id']}/capacity")
     assert capacity.status_code == 200 and capacity.json()["capacity_used_pct"] == 50
     recorded = next(obs for obs in await rows(db, UsageObservation) if obs.metric == "seven_day_opus_used_percent")
@@ -659,9 +653,7 @@ async def test_reset_window_has_no_value(api, t3, db):
     row = await usage(api, config["id"])
     assert "session_remaining_percent" not in metrics(row) and metrics(row)["weekly_remaining_percent"] == 80
     assert row["health"]["status"] == "stale"
-    assert (await api.get("/api/v1/homepage")).json()["list"][0][
-        "value"
-    ] == "5-Hour Usage Limit reset • Weekly Usage Limit 80% left"
+    assert (await api.get("/api/v1/homepage")).json()["list"][0]["value"] == "Session reset • Weekly 80% left"
 
 
 @pytest.mark.asyncio
@@ -1537,7 +1529,7 @@ async def test_a_problem_is_never_reported_as_healthy(api, t3, db, problem, stat
 
     page = (await api.get("/api/v1/homepage")).json()
     assert (page["healthy_providers"], page["degraded_providers"], page["list"][0]["status"]) == (0, 1, "stale")
-    assert "5-Hour Usage Limit 60% left" in page["list"][0]["value"] and page["list"][0]["value"].endswith(")")
+    assert "Session 60% left" in page["list"][0]["value"] and page["list"][0]["value"].endswith(")")
     assert (await api.get(capacity)).json()["is_stale"] is True
     overview = (await api.get("/api/v1/analytics/overview")).json()
     windows = [item for item in overview["providers"][0]["quota_windows"]]

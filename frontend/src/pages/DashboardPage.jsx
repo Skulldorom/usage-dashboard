@@ -274,7 +274,7 @@ function UsageHistory({ config, latest }) {
                   variant="body2"
                   sx={{ textTransform: "capitalize" }}
                 >
-                  {formatMetricLabel(selected.label, config.provider)}
+                  {formatMetricLabel(selected.label)}
                 </Typography>
                 <Typography
                   variant="caption"
@@ -286,7 +286,7 @@ function UsageHistory({ config, latest }) {
               </Stack>
               <Sparkline
                 points={points}
-                label={`${formatMetricLabel(selected.label, config.provider)} history`}
+                label={`${formatMetricLabel(selected.label)} history`}
               />
               {first && last && (
                 <Typography variant="caption" color="text.secondary">

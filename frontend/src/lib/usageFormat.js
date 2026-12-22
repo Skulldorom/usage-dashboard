@@ -113,15 +113,15 @@ export function metricBarPercent(metric, provider) {
 
 export { formatPercent } from './quotaCapacity.js'
 
-export function formatMetricLabel(label, provider) {
-  if (provider === 'codex') return label.replace('used_percent', 'remaining_percent').replaceAll('_', ' ')
+// The metric's own name, for history, whose points are the stored values.
+export function formatMetricLabel(label) {
   return label.replaceAll('_', ' ')
 }
 
 // The label for a metric shown with its value: a used share is shown as the
 // share left (see formatMetricValue), so its label says so too.
 export function formatMetricRowLabel(label, provider) {
-  return formatMetricLabel(provider === 'custom_http' ? label : label.replace(/used_percent$/, 'remaining_percent'), provider)
+  return formatMetricLabel(provider === 'custom_http' ? label : label.replace(/used_percent$/, 'remaining_percent'))
 }
 
 export function formatMetricValue(metric, provider, percent) {

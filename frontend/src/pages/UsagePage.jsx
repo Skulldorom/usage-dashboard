@@ -61,6 +61,7 @@ import {
   usageAxisLabel,
   usageMetricLabel,
   utilizationChartScale,
+  currentCapacity,
   currentCapacityLabel,
   valueTrendPoints,
 } from '../lib/analyticsFormat.js'
@@ -568,22 +569,25 @@ function CapacityBars({ providers }) {
   return (
     <Stack spacing={1.5}>
       {measurable.length === 0 && <Typography variant="body2" color="text.secondary">No providers expose normalizable quota data yet.</Typography>}
-      {measurable.map((row) => (
-        <Box key={row.config_id}>
-          <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2, mb: 0.5 }}>
-            <Typography variant="body2">{providerNameWithLabel(row.provider, row.label, { disambiguate: row.disambiguate })}</Typography>
-            <Typography variant="body2" color="text.secondary">{currentCapacityLabel(row)}</Typography>
-          </Stack>
-          {Number.isFinite(row.remaining_pct) && (
-            <Box className={`capacity-bar capacity-bar-${row.utilization_pct >= 85 ? 'critical' : row.utilization_pct >= 70 ? 'warning' : 'normal'}`}>
-              <Box sx={{ width: `${Math.max(0, Math.min(100, row.remaining_pct))}%` }} />
-            </Box>
-          )}
-          <Typography variant="caption" color="text.secondary">
-            {formatLocalTime(row.reset_at) ? `Resets ${formatLocalTime(row.reset_at)}` : ''}
-          </Typography>
-        </Box>
-      ))}
+      {measurable.map((row) => {
+        const capacity = currentCapacity(row)
+        return (
+          <Box key={row.config_id}>
+            <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2, mb: 0.5 }}>
+              <Typography variant="body2">{providerNameWithLabel(row.provider, row.label, { disambiguate: row.disambiguate })}</Typography>
+              <Typography variant="body2" color="text.secondary">{currentCapacityLabel(row)}</Typography>
+            </Stack>
+            {capacity && (
+              <Box className={`capacity-bar capacity-bar-${row.utilization_pct >= 85 ? 'critical' : row.utilization_pct >= 70 ? 'warning' : 'normal'}`}>
+                <Box sx={{ width: `${capacity.bar}%` }} />
+              </Box>
+            )}
+            <Typography variant="caption" color="text.secondary">
+              {formatLocalTime(row.reset_at) ? `Resets ${formatLocalTime(row.reset_at)}` : ''}
+            </Typography>
+          </Box>
+        )
+      })}
       {unavailable.length > 0 && (
         <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', pt: 1 }}>
           {unavailable.map((row) => (
