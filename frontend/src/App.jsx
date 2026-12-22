@@ -49,15 +49,23 @@ import useUpdateStatus from "./lib/useUpdateStatus.js";
 import { useColorMode } from "./lib/displayPreferences.js";
 import "./styles.css";
 
+const darkPrimary = {
+  main: "#c79aff",
+  light: "#dfbaff",
+  dark: "#ae78ed",
+  contrastText: "#190b29",
+};
+const lightPrimary = {
+  main: "#6927a9",
+  light: "#8b47c9",
+  dark: "#501980",
+  contrastText: "#ffffff",
+};
+
 const darkTheme = createTheme({
   palette: {
     mode: "dark",
-    primary: {
-      main: "#06c8ff",
-      light: "#63e3ff",
-      dark: "#0095ca",
-      contrastText: "#031018",
-    },
+    primary: darkPrimary,
     secondary: { main: "#8b5cf6", light: "#a78bfa" },
     success: { main: "#38e6a1" },
     warning: { main: "#ffbf69" },
@@ -85,11 +93,11 @@ const darkTheme = createTheme({
       styleOverrides: {
         root: { borderRadius: 12, minHeight: 42, paddingInline: 18 },
         containedPrimary: {
-          background: "#06c8ff",
-          color: "#031018",
+          background: darkPrimary.main,
+          color: darkPrimary.contrastText,
           boxShadow: "none",
           "&:hover": {
-            background: "#63e3ff",
+            background: darkPrimary.light,
             boxShadow: "none",
           },
         },
@@ -116,7 +124,7 @@ const darkTheme = createTheme({
         root: {
           background: "rgba(3, 2, 8, .35)",
           "& fieldset": { borderColor: "rgba(255,255,255,.12)" },
-          "&:hover fieldset": { borderColor: "rgba(6,200,255,.45)" },
+          "&:hover fieldset": { borderColor: "color-mix(in srgb, var(--brand-accent) 45%, transparent)" },
         },
       },
     },
@@ -129,7 +137,7 @@ const darkTheme = createTheme({
         },
         bar: {
           borderRadius: 20,
-          background: "#06c8ff",
+          background: darkPrimary.main,
         },
       },
     },
@@ -471,6 +479,7 @@ function AuthDialog({ open, authStatus, onAuthenticated, onClose }) {
       <Box component="form" onSubmit={handleSubmit}>
         <DialogTitle>
           <Stack spacing={0.75}>
+            <BrandMark />
             <Typography
               component="span"
               sx={{ display: "block" }}
@@ -712,6 +721,7 @@ function Shell() {
       <main className="main-content">
         {authLoading ? (
           <div className="loading-state">
+            <BrandMark />
             <Typography color="text.secondary">
               Checking authentication…
             </Typography>
@@ -759,7 +769,7 @@ const ink = (alpha) => LIGHT_INK.replace("%", alpha);
 const lightTheme = createTheme({
   palette: {
     mode: "light",
-    primary: { main: "#0077b3", light: "#33a4dd", dark: "#005a87", contrastText: "#ffffff" },
+    primary: lightPrimary,
     secondary: { main: "#6d28d9", light: "#8b5cf6" },
     success: { main: "#0f8a5f" },
     warning: { main: "#b45309" },
@@ -777,10 +787,10 @@ const lightTheme = createTheme({
       styleOverrides: {
         root: { borderRadius: 12, minHeight: 42, paddingInline: 18 },
         containedPrimary: {
-          background: "#0077b3",
+          background: lightPrimary.main,
           color: "#ffffff",
           boxShadow: "none",
-          "&:hover": { background: "#005f8f", boxShadow: "none" },
+          "&:hover": { background: lightPrimary.dark, boxShadow: "none" },
         },
         outlined: { borderColor: ink(0.18), background: ink(0.02) },
       },
@@ -800,14 +810,14 @@ const lightTheme = createTheme({
         root: {
           background: "#ffffff",
           "& fieldset": { borderColor: ink(0.18) },
-          "&:hover fieldset": { borderColor: "rgba(0, 119, 179, 0.5)" },
+          "&:hover fieldset": { borderColor: "color-mix(in srgb, var(--brand-accent) 50%, transparent)" },
         },
       },
     },
     MuiLinearProgress: {
       styleOverrides: {
         root: { height: 7, borderRadius: 20, backgroundColor: ink(0.08) },
-        bar: { borderRadius: 20, background: "#0077b3" },
+        bar: { borderRadius: 20, background: lightPrimary.main },
       },
     },
     MuiAlert: {

@@ -4,7 +4,6 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
-const appSource = readFileSync(resolve(currentDir, "../App.jsx"), "utf8");
 const styles = readFileSync(resolve(currentDir, "../styles.css"), "utf8");
 
 describe("landing page layout guardrails", () => {
@@ -17,11 +16,5 @@ describe("landing page layout guardrails", () => {
     );
     expect(styles).toMatch(/\.landing-copy\s*\{[^}]*z-index:\s*1;/s);
     expect(styles).toMatch(/\.landing-card-stack\s*\{[^}]*z-index:\s*1;/s);
-  });
-
-  it("uses cyan as primary and purple as secondary accent in the app theme", () => {
-    expect(appSource).toContain('main: "#06c8ff"');
-    expect(appSource).toContain('secondary: { main: "#8b5cf6"');
-    expect(appSource).not.toContain("linear-gradient(135deg, #06c8ff");
   });
 });

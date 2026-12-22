@@ -8,20 +8,28 @@
       name="description"
       content="Self-hosted API usage dashboard for Firecrawl, DeepSeek, OpenAI, Anthropic/Claude, OpenRouter, and custom HTTP endpoints."
     />
+    <link rel="icon" type="image/png" sizes="16x16" href="./icon-16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./icon-32.png" />
     <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+    <link rel="apple-touch-icon" href="./icon-180.png" />
+    <meta name="theme-color" content="#090713" />
+    <meta property="og:title" content="Usage Dashboard" />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://skulldorom.github.io/usage-dashboard/social-card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Purple gauge and Usage Dashboard wordmark" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800&display=swap"
       rel="stylesheet"
     />
+    <link rel="stylesheet" href="./brand.css" />
     <style>
       :root {
         color-scheme: dark;
-        --cyan: #06c8ff;
-        --violet: #8b5cf6;
-        --violet-soft: #a78bfa;
-        --purple: #4c1d95;
       }
 
       * {
@@ -51,8 +59,8 @@
         text-decoration: none;
       }
       ::selection {
-        color: #05020a;
-        background: #48dbff;
+        color: var(--brand-ink);
+        background: var(--brand-hover);
       }
 
       .network-backdrop {
@@ -80,11 +88,10 @@
         stroke-width: 1;
       }
       .network-lines path:nth-child(even) {
-        stroke: rgba(4, 193, 245, 0.17);
+        stroke: color-mix(in srgb, var(--brand-accent) 17%, transparent);
       }
       .network-nodes {
-        fill: rgba(12, 206, 255, 0.75);
-        filter: drop-shadow(0 0 7px #06c8ff);
+        fill: color-mix(in srgb, var(--brand-accent) 75%, transparent);
       }
 
       .site-header {
@@ -114,13 +121,13 @@
         align-items: center;
         gap: 7px;
         padding: 8px 15px;
-        border: 1px solid rgba(6, 200, 255, 0.42);
+        border: 1px solid color-mix(in srgb, var(--brand-accent) 42%, transparent);
         border-radius: 999px;
-        color: #20cffa;
+        color: var(--brand-accent);
         font-size: 0.85rem;
         font-weight: 700;
         letter-spacing: 0.01em;
-        background: rgba(6, 200, 255, 0.07);
+        background: color-mix(in srgb, var(--brand-accent) 7%, transparent);
         transition:
           color 0.18s ease,
           border-color 0.18s ease,
@@ -129,8 +136,8 @@
       }
       .pill-button:hover {
         color: #fff;
-        border-color: rgba(6, 200, 255, 0.7);
-        background: rgba(6, 200, 255, 0.14);
+        border-color: color-mix(in srgb, var(--brand-accent) 70%, transparent);
+        background: color-mix(in srgb, var(--brand-accent) 14%, transparent);
         transform: translateY(-1px);
       }
       .pill-button svg {
@@ -147,21 +154,12 @@
         width: 45px;
         height: 42px;
         object-fit: contain;
-        filter: drop-shadow(0 9px 10px rgba(0, 0, 0, 0.35));
       }
       .brand-lockup strong {
         display: block;
         color: #fff;
         font-size: 1.05rem;
         letter-spacing: -0.02em;
-      }
-      .brand-lockup .brand-sub {
-        display: block;
-        margin-top: 1px;
-        color: #82798e;
-        font-size: 0.7rem;
-        text-transform: uppercase;
-        letter-spacing: 0.13em;
       }
 
       .social-icon-button {
@@ -180,8 +178,8 @@
       }
       .social-icon-button:hover {
         color: #fff;
-        border-color: rgba(6, 200, 255, 0.48);
-        background: rgba(6, 200, 255, 0.08);
+        border-color: color-mix(in srgb, var(--brand-accent) 48%, transparent);
+        background: color-mix(in srgb, var(--brand-accent) 8%, transparent);
         transform: translateY(-1px);
       }
       .social-icon-button.small {
@@ -219,7 +217,7 @@
         gap: clamp(28px, 5vw, 64px);
         align-items: center;
         padding: clamp(30px, 5vw, 64px);
-        border: 1px solid rgba(6, 200, 255, 0.14);
+        border: 1px solid color-mix(in srgb, var(--brand-accent) 14%, transparent);
         border-radius: 28px;
         background: rgba(16, 12, 29, 0.92);
         box-shadow: 0 24px 80px rgba(0, 0, 0, 0.24);
@@ -233,7 +231,7 @@
       }
       .page-kicker {
         display: block;
-        color: #20cffa;
+        color: var(--brand-accent);
         font-size: 0.72rem;
         font-weight: 800;
         letter-spacing: 0.15em;
@@ -267,13 +265,13 @@
         align-items: center;
         gap: 10px;
         padding: 12px 22px;
-        border: 1px solid rgba(6, 200, 255, 0.5);
+        border: 1px solid color-mix(in srgb, var(--brand-accent) 50%, transparent);
         border-radius: 10px;
-        color: #08050f;
+        color: var(--brand-ink);
         font-weight: 800;
         font-size: 0.95rem;
         letter-spacing: -0.01em;
-        background: #06c8ff;
+        background: var(--brand-accent);
         box-shadow: none;
         transition:
           background 0.18s ease,
@@ -281,9 +279,9 @@
           color 0.18s ease;
       }
       .cta-button:hover {
-        color: #08050f;
-        border-color: rgba(99, 227, 255, 0.7);
-        background: #63e3ff;
+        color: var(--brand-ink);
+        border-color: color-mix(in srgb, var(--brand-accent) 70%, transparent);
+        background: var(--brand-hover);
       }
       .cta-button svg {
         width: 18px;
@@ -306,8 +304,8 @@
         box-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
       }
       .landing-stat-card.primary {
-        border-color: rgba(6, 200, 255, 0.32);
-        background: rgba(6, 200, 255, 0.14);
+        border-color: color-mix(in srgb, var(--brand-accent) 32%, transparent);
+        background: color-mix(in srgb, var(--brand-accent) 14%, transparent);
       }
       .landing-stat-card span {
         display: block;
@@ -328,7 +326,7 @@
 
       .site-footer {
         padding: 0 clamp(24px, 5vw, 64px) 30px;
-        color: #5e566a;
+        color: #91879f;
         font-size: 0.78rem;
         text-align: center;
       }
@@ -347,9 +345,6 @@
       }
 
       @media (max-width: 600px) {
-        .site-header {
-          padding-top: 18px;
-        }
         .landing-page {
           padding: 24px 18px 32px;
         }
@@ -408,8 +403,7 @@
       <a class="brand-lockup" href="./" aria-label="Usage Dashboard home">
         <img class="brand-mark" src="./logo.svg" alt="" aria-hidden="true" />
         <span>
-          <strong>Usage</strong>
-          <span class="brand-sub">Command Center</span>
+          <strong>Usage Dashboard</strong>
         </span>
       </a>
       <nav class="header-links" aria-label="Site links">
