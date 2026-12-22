@@ -1,3 +1,4 @@
+import { quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
 // Pure formatting/data-shaping helpers for the Usage analytics page, extracted
 // so filter/format logic is unit-testable without rendering React components.
 import { parseTimestamp } from './quotaPacing.js'
@@ -309,6 +310,12 @@ export function utilizationOverflowLabel(provider) {
   const overage = typeof provider?.overage_pct === 'number' ? provider.overage_pct : Math.max(0, utilization - 100)
   if (overage > 0) return `${formatPercent(utilization)} used · ${formatPercent(overage)} over allowance`
   return `${formatPercent(utilization)} used`
+}
+
+export function currentCapacityLabel({ utilization_pct, remaining_pct, overage_pct }) {
+  if (!Number.isFinite(remaining_pct)) return utilizationOverflowLabel({ utilization_pct, overage_pct })
+  const capacity = quotaCapacity(utilization_pct, remaining_pct)
+  return quotaCapacityLabel({ ...capacity, overage: overage_pct ?? capacity.overage })
 }
 
 export function utilizationChartScale(comparison) {

@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.quota_format import quota_left_text
 from app.models import ProviderConfig, T3Binding, T3Connection, UsageSnapshot
 from app.providers.base import Metric
 from app.t3code.client import (
@@ -765,11 +766,11 @@ def capabilities(base: dict, labels: Iterable[str] = ()) -> dict:
 
 
 _HOMEPAGE_TITLES = {
-    "session": "Session",
-    "five_hour": "Session/5h",
-    "weekly": "Weekly",
-    "monthly": "Monthly",
-    "credit_limit": "Credit limit",
+    "session": "5-Hour Usage Limit",
+    "five_hour": "5-Hour Usage Limit",
+    "weekly": "Weekly Usage Limit",
+    "monthly": "Monthly Usage Limit",
+    "credit_limit": "Monthly Credit Limit",
 }
 _HOMEPAGE_NOTES = {
     "offline": "T3 Code offline",
@@ -794,7 +795,7 @@ def homepage_text(snapshot: UsageSnapshot) -> str:
             parts.append(f"{title} reset")
             continue
         note = " (stale)" if window["status"] == STALE else ""
-        parts.append(f"{title} {round(100 - window['last_used_percent'], 1):g}%{note}")
+        parts.append(f"{title} {quota_left_text(100 - window['last_used_percent'])}{note}")
     if not parts:
         return snapshot.summary
     note = _HOMEPAGE_NOTES.get(view["state"])

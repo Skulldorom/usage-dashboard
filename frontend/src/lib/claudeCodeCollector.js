@@ -1,4 +1,4 @@
-import { quotaCapacity } from './quotaCapacity.js'
+import { quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
 // Pure helpers for the Claude Code collector onboarding dialog and cards.
 import { appVersion } from './appVersion.js'
 import { parseTimestamp } from './quotaPacing.js'
@@ -66,8 +66,8 @@ export function collectorCommands({ dashboardUrl, version }) {
 }
 
 const CLAUDE_CODE_WINDOWS = [
-  { prefix: 'five_hour', name: '5-hour', title: '5-hour usage limit', includeDate: false },
-  { prefix: 'weekly', name: 'Weekly', title: 'Weekly usage limit', includeDate: true },
+  { prefix: 'five_hour', name: '5-hour', title: '5-Hour Usage Limit', includeDate: false },
+  { prefix: 'weekly', name: 'Weekly', title: 'Weekly Usage Limit', includeDate: true },
 ]
 
 // Whether the collector reports says nothing about the age of the quota.
@@ -86,10 +86,6 @@ const WINDOW_NOTES = {
   last_known: 'Last known value: no recent change.',
 }
 
-function trimPercent(value) {
-  return `${Number(value.toFixed(1))}%`
-}
-
 /**
  * The share another report gave for a window the sources disagree about, or null.
  * Any conflict leaves the window uncertain; only a usable share is ever quoted.
@@ -104,7 +100,7 @@ export function conflictNote(conflict) {
   const value = conflictPercent(conflict)
   return value === null
     ? 'Uncertain: reports for this window disagree. The highest value is shown.'
-    : `Uncertain: another report says ${trimPercent(value)} used. The highest value is shown.`
+    : `Uncertain: another report says ${Number(value.toFixed(1))}% used. The highest value is shown.`
 }
 
 // Both windows are always listed, so a missing or reset one is visibly
@@ -122,7 +118,7 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
     .filter((key) => key.startsWith('seven_day_'))
     .map((prefix) => ({
       prefix,
-      title: `Weekly usage limit · ${prefix.slice('seven_day_'.length).split('_').filter(Boolean)
+      title: `Weekly Usage Limit · ${prefix.slice('seven_day_'.length).split('_').filter(Boolean)
         .map((word) => word[0].toUpperCase() + word.slice(1)).join(' ')}`,
       includeDate: true,
     }))
@@ -136,7 +132,6 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
     const expired = view.status === 'expired' || (resetMs !== null && resetMs <= now)
     const capacity = quotaCapacity(used, byLabel.get(`${prefix}_remaining_percent`))
     const open = !expired && capacity !== null
-    const overage = capacity?.overage > 0 ? ` / ${trimPercent(capacity.overage)} over limit` : ''
     const freshUntil = parseTimestamp(view.fresh_until)
     const aged = view.status === 'recently_changed' && freshUntil !== null && freshUntil <= now
     // T3 Code readings age from when they were measured, the collector's from
@@ -153,7 +148,7 @@ export function claudeCodeLimitSections(snapshot, now = Date.now()) {
       // Passed on as sent, so that pacing can say the reset time is unreadable.
       resetAt: open ? resetAt : null,
       bar: open ? capacity.bar : null,
-      remainingLabel: open ? `${trimPercent(capacity.used)} used / ${trimPercent(capacity.remaining)} remaining${overage}` : 'Unavailable',
+      remainingLabel: open ? quotaCapacityLabel(capacity) : 'Unavailable',
       resetLabel: open ? formatResetTime(resetAt, { includeDate }) : null,
       relativeLabel: open ? formatRelativeReset(resetAt, now) : null,
       note: notes[status] || null,

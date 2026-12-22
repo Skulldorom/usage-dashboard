@@ -61,7 +61,7 @@ import {
   usageAxisLabel,
   usageMetricLabel,
   utilizationChartScale,
-  utilizationOverflowLabel,
+  currentCapacityLabel,
   valueTrendPoints,
 } from '../lib/analyticsFormat.js'
 
@@ -434,15 +434,9 @@ function CapacityPanel({ capacity }) {
         <Typography variant="overline" color="primary.main">Capacity</Typography>
         <Stack spacing={1} sx={{ mt: 1 }}>
           <Box className="usage-stat-row">
-            <Typography variant="body2" color="text.secondary">Used</Typography>
-            <Typography variant="body2">{utilizationOverflowLabel({ utilization_pct: used, overage_pct: overage })}</Typography>
+            <Typography variant="body2" color="text.secondary">Allowance</Typography>
+            <Typography variant="body2">{currentCapacityLabel({ utilization_pct: used, remaining_pct: remaining, overage_pct: overage })}</Typography>
           </Box>
-          {remaining !== null && remaining !== undefined && (
-            <Box className="usage-stat-row">
-              <Typography variant="body2" color="text.secondary">Remaining</Typography>
-              <Typography variant="body2">{formatPercent(remaining)}</Typography>
-            </Box>
-          )}
           {capacity.is_stale && (
             <Typography variant="caption" color="warning.main">Stale: this value has not changed for hours.</Typography>
           )}
@@ -578,13 +572,15 @@ function CapacityBars({ providers }) {
         <Box key={row.config_id}>
           <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2, mb: 0.5 }}>
             <Typography variant="body2">{providerNameWithLabel(row.provider, row.label, { disambiguate: row.disambiguate })}</Typography>
-            <Typography variant="body2" color="text.secondary">{utilizationOverflowLabel(row)}</Typography>
+            <Typography variant="body2" color="text.secondary">{currentCapacityLabel(row)}</Typography>
           </Stack>
-          <Box className={`capacity-bar capacity-bar-${row.utilization_pct >= 85 ? 'critical' : row.utilization_pct >= 70 ? 'warning' : 'normal'}`}>
-            <Box sx={{ width: `${Math.max(0, Math.min(100, row.utilization_pct))}%` }} />
-          </Box>
+          {Number.isFinite(row.remaining_pct) && (
+            <Box className={`capacity-bar capacity-bar-${row.utilization_pct >= 85 ? 'critical' : row.utilization_pct >= 70 ? 'warning' : 'normal'}`}>
+              <Box sx={{ width: `${Math.max(0, Math.min(100, row.remaining_pct))}%` }} />
+            </Box>
+          )}
           <Typography variant="caption" color="text.secondary">
-            {formatPercent(row.remaining_pct)} remaining{row.overage_pct ? ` · ${formatPercent(row.overage_pct)} over allowance` : ''}{formatLocalTime(row.reset_at) ? ` · resets ${formatLocalTime(row.reset_at)}` : ''}
+            {formatLocalTime(row.reset_at) ? `Resets ${formatLocalTime(row.reset_at)}` : ''}
           </Typography>
         </Box>
       ))}
@@ -613,9 +609,9 @@ function AttentionRisks({ overview }) {
               <Typography variant="subtitle2">{providerNameWithLabel(row.provider, row.label, { disambiguate: row.disambiguate })}</Typography>
               <Chip size="small" color={(row.state === 'critical' || row.state === 'exhausted') ? 'error' : 'warning'} label={row.state || 'warning'} />
             </Stack>
-            <Typography variant="body2" sx={{ mt: 0.75 }}>{utilizationOverflowLabel(row)}</Typography>
+            <Typography variant="body2" sx={{ mt: 0.75 }}>{currentCapacityLabel(row)}</Typography>
             <Typography variant="caption" color="text.secondary">
-              {row.reason || `${formatPercent(row.remaining_pct)} remaining`}{row.forecast_pct ? ` · projected ${formatPercent(row.forecast_pct)}` : ''}
+              {row.reason || ''}{row.forecast_pct ? ` · projected ${formatPercent(row.forecast_pct)}` : ''}
             </Typography>
           </Box>
         </Grid>
@@ -657,7 +653,7 @@ function ProviderComparisonTable({ providers }) {
                 )}
               </Stack>
             </td>
-            <td>{row.utilization_pct === null || row.utilization_pct === undefined ? (row.exclusion_reason || 'No quota available') : utilizationOverflowLabel(row)}</td>
+            <td>{row.utilization_pct === null || row.utilization_pct === undefined ? (row.exclusion_reason || 'No quota available') : currentCapacityLabel(row)}</td>
             <td>{row.utilization_trend_pct !== null && row.utilization_trend_pct !== undefined ? formatTrend(row.utilization_trend_pct, ' pts') : formatTrend(row.trend_pct)}</td>
             <td>{row.forecast_pct ? `Projected ${formatPercent(row.forecast_pct)}` : formatLocalTime(row.reset_at) || '-'}</td>
             <td><Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', alignItems: 'center' }}><Chip size="small" variant="outlined" label={qualityLabel(row.quality)} />{row.authoritative_source && <Chip size="small" variant="outlined" label={row.corroborating_sources?.length ? `${row.authoritative_source} + ${row.corroborating_sources.length}` : row.authoritative_source} />}<ProviderAuditPanel provider={row} /></Stack></td>

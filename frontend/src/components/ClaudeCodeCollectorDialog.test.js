@@ -90,9 +90,9 @@ describe('Claude Code usage card', () => {
       ],
       collector: { state: 'connected', windows: { five_hour: { status: 'recently_changed' }, weekly: { status: 'unavailable' } } },
     })
-    expect(output).toContain('23.5% used / 76.5% remaining')
+    expect(output).toContain('77% left')
     expect(output).toMatch(/Resets .* · in 2h/)
-    expect(output).toContain('Weekly usage limit Unavailable')
+    expect(output).toContain('Weekly Usage Limit Unavailable')
     // Collector details belong to the status dot.
     expect(output).not.toContain('Collector last seen')
     expect(output).not.toContain('Healthy')

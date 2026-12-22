@@ -8,7 +8,7 @@ import { paceExplanation } from '../lib/quotaPacingFormat.js'
 const NOW = Date.parse('2026-06-01T12:00:00Z')
 const reset = '2026-06-01T14:30:00Z'
 const pace = (usedPercent, extra = {}) => computeQuotaPace({ usedPercent, resetAt: reset, windowSeconds: 18000, ...extra }, NOW)
-const render = (props) => renderToString(React.createElement(QuotaBar, { label: 'Codex · 5 hour usage limit', now: NOW, ...props }))
+const render = (props) => renderToString(React.createElement(QuotaBar, { label: 'Codex · 5-Hour Usage Limit', now: NOW, ...props }))
 const markerLeft = (html) => /quota-bar-marker[^>]*left:\s*([\d.]+)%/.exec(html)?.[1] ?? null
 const fillWidth = (html) => /quota-bar-fill[^>]*width:\s*([\d.]+)%/.exec(html)?.[1] ?? null
 
@@ -18,7 +18,7 @@ describe('QuotaBar', () => {
     expect(fillWidth(html)).toBe('38')
     expect(markerLeft(html)).toBe('50')
     expect(html).toContain('aria-valuenow="38"')
-    expect(html).toContain('aria-valuetext="38% remaining, Ahead of pace, 50% expected, resets in 2h 30m"')
+    expect(html).toContain('aria-valuetext="38% left, Ahead of pace, 50% expected, resets in 2h 30m"')
     expect(html).toContain('role="progressbar"')
   })
 
@@ -27,7 +27,7 @@ describe('QuotaBar', () => {
     expect(markerLeft(render({ remaining: 0, pace: pace(100) }))).toBeNull()
     const off = render({ remaining: 38, pace: pace(62), showPacing: false })
     expect(markerLeft(off)).toBeNull()
-    expect(off).toContain('aria-valuetext="38% remaining"')
+    expect(off).toContain('aria-valuetext="38% left"')
     expect(fillWidth(off)).toBe('38')
   })
 
@@ -64,7 +64,7 @@ describe('QuotaPaceDetails', () => {
     const html = details({ pace: old })
     expect(html).toContain('Last changed 1h 30m ago')
     expect(html).not.toContain('Est.')
-    expect(render({ remaining: 50, pace: old })).toContain('aria-valuetext="50% remaining, On pace, 50% expected, resets in 2h 30m, last changed 1h 30m ago"')
+    expect(render({ remaining: 50, pace: old })).toContain('aria-valuetext="50% left, On pace, 50% expected, resets in 2h 30m, last changed 1h 30m ago"')
     const lines = paceExplanation(old, { remaining: 50 }, NOW).join(' ')
     expect(lines).toContain('uses the value as it last changed, 1h 30m ago. Use since then is not known, so there is no estimate.')
     const polled = computeQuotaPace({ usedPercent: 50, resetAt: reset, windowSeconds: 18000, observedAt: NOW - 45 * 60_000 }, NOW)
@@ -97,7 +97,7 @@ describe('QuotaPaceDetails', () => {
     const html = details({ pace: notPaced })
     expect(html).toContain('in 2h 30m')
     expect(html).not.toContain('quota-pace-chip')
-    expect(render({ remaining: 70, pace: notPaced })).toContain('aria-valuetext="70% remaining, resets in 2h 30m"')
+    expect(render({ remaining: 70, pace: notPaced })).toContain('aria-valuetext="70% left, resets in 2h 30m"')
     expect(paceExplanation(notPaced, { remaining: 70 }, NOW).join(' ')).toContain('rolling or have no known start')
   })
 

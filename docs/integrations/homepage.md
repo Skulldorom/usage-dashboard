@@ -142,7 +142,8 @@ restart it. Homepage then serves the logo itself.
 ```
 
 Replace `main` with your configuration label. These numbers carry no stale or
-uncertain note; the dynamic list does. If you use a token, add the same `headers`
+uncertain note; the dynamic list does. Its percentage quotas display as whole
+percentages with “% left” and include overage when reported. If you use a token, add the same `headers`
 as above.
 
 ## Public homepage behind reverse-proxy auth

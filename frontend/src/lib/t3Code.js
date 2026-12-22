@@ -154,7 +154,7 @@ const NOTES = {
 // while the page was open loses its value instead of showing an old one.
 export function withT3Windows(sections, view, now = Date.now()) {
   if (!view) return sections
-  const titles = { session: '5 hour usage limit', five_hour: '5-hour Usage', weekly: 'Weekly usage limit', monthly: 'Monthly usage limit', credit_limit: 'Monthly credit limit' }
+  const titles = { session: '5-Hour Usage Limit', five_hour: '5-Hour Usage Limit', weekly: 'Weekly Usage Limit', monthly: 'Monthly Usage Limit', credit_limit: 'Monthly Credit Limit' }
   const byKey = new Map(sections.map((section) => [section.key, section]))
   // A window entry that is not an object says nothing about the window.
   return Object.entries(view.windows || {}).filter(([, window]) => window && typeof window === 'object').map(([key, window]) => {

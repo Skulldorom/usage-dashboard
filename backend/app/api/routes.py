@@ -16,6 +16,7 @@ from sqlalchemy import and_, asc, delete, desc, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.quota_format import quota_left_text
 from app.analytics.native_ingestion import upsert_native_observations
 from app.analytics.normalizer import normalize_snapshots, parse_time
 from app.core.auth import (
@@ -361,7 +362,11 @@ def _format_homepage_number(value: float | int | str | bool | None) -> str:
 
 
 def _homepage_usage_text(
-    metrics: list[dict], summary: str | None, provider: str | None = None, reset: Collection[str] = ()
+    metrics: list[dict],
+    summary: str | None,
+    provider: str | None = None,
+    reset: Collection[str] = (),
+    quota_windows_raw: dict | None = None,
 ) -> str:
     """Quota or balance text. ``reset`` names metrics whose window has reset since."""
     metrics = [metric for metric in metrics if metric.get("value") is not None]
@@ -371,26 +376,36 @@ def _homepage_usage_text(
 
     quota_windows = {
         "codex": (
-            ("Session", "session_remaining_percent"),
-            ("Weekly", "weekly_remaining_percent"),
+            ("5-Hour Usage Limit", "session"),
+            ("Weekly Usage Limit", "weekly"),
+            ("Monthly Usage Limit", "monthly"),
+            ("Monthly Credit Limit", "credit_limit"),
         ),
         "opencode-go": (
-            ("Session", "five_hour_remaining_percent"),
-            ("Weekly", "weekly_remaining_percent"),
-            ("Monthly", "monthly_remaining_percent"),
+            ("5-Hour Usage Limit", "five_hour"),
+            ("Weekly Usage Limit", "weekly"),
+            ("Monthly Usage Limit", "monthly"),
         ),
-        "minimax": (
-            ("Session/5h", "five_hour_remaining_percent"),
-            ("Weekly", "weekly_remaining_percent"),
-        ),
+        "minimax": (("5-Hour Usage Limit", "five_hour"), ("Weekly Usage Limit", "weekly")),
     }.get(provider, ())
-    window_parts = [
-        f"{title} reset"
-        if metric_name in reset
-        else f"{title} {_format_homepage_number(labeled_metrics[metric_name].get('value'))}%"
-        for title, metric_name in quota_windows
-        if metric_name in labeled_metrics
-    ]
+    window_parts = []
+    for title, prefix in quota_windows:
+        remaining_key, used_key = f"{prefix}_remaining_percent", f"{prefix}_used_percent"
+        remaining = labeled_metrics.get(remaining_key, {}).get("value")
+        used = labeled_metrics.get(used_key, {}).get("value")
+        if remaining_key in reset or used_key in reset:
+            window_parts.append(f"{title} reset")
+            continue
+        reported = (quota_windows_raw or {}).get(prefix, {}).get("reported_used_percent")
+        if isinstance(reported, int | float) and reported > 100:
+            used = reported
+        if not isinstance(used, int | float) or isinstance(used, bool):
+            used = None
+        if not isinstance(remaining, int | float) or isinstance(remaining, bool):
+            if used is None:
+                continue
+            remaining = 100 - used
+        window_parts.append(f"{title} {quota_left_text(remaining, used)}")
     if window_parts:
         return " • ".join(window_parts)
     if reset:
@@ -402,9 +417,10 @@ def _homepage_usage_text(
     usage_percent = labeled_metrics.get("usage_percent")
     credits_remaining = labeled_metrics.get("credits_remaining")
     if usage_percent and credits_remaining:
-        usage_value = _format_homepage_number(usage_percent.get("value"))
+        usage_value = usage_percent.get("value")
         remaining_value = _format_homepage_number(credits_remaining.get("value"))
-        return f"{usage_value}% • {remaining_value} credits left"
+        if isinstance(usage_value, int | float) and not isinstance(usage_value, bool):
+            return f"{quota_left_text(100 - usage_value)} • {remaining_value} credits left"
 
     for metric in metrics:
         label = str(metric.get("label") or "").lower().replace("-", "_").replace(" ", "_")
@@ -469,7 +485,13 @@ def _homepage_provider_rows(rows: list[dict]) -> list[HomepageProviderRow]:
                     if display and cfg.source == t3_importer.SOURCE
                     else _claude_code_homepage_text(display)
                     if display and cfg.provider == claude_code.PROVIDER_ID
-                    else _homepage_usage_text(display.metrics, display.summary, cfg.provider, reset)
+                    else _homepage_usage_text(
+                        display.metrics,
+                        display.summary,
+                        cfg.provider,
+                        reset,
+                        (display.raw or {}).get("quota_windows") if cfg.provider == "codex" else None,
+                    )
                     if display
                     else "No usage snapshot yet"
                 ),
@@ -483,7 +505,7 @@ _CLAUDE_CODE_HOMEPAGE_NOTES = {
     claude_code.COLLECTOR_OFFLINE: "collector offline",
     claude_code.DISCONNECTED: "disconnected",
 }
-_CLAUDE_CODE_HOMEPAGE_WINDOWS = {"five_hour": "Session/5h", "weekly": "Weekly"}
+_CLAUDE_CODE_HOMEPAGE_WINDOWS = {"five_hour": "5-Hour Usage Limit", "weekly": "Weekly Usage Limit"}
 _CLAUDE_CODE_HOMEPAGE_WINDOW_NOTES = {
     claude_code.LAST_KNOWN: "last known",
     claude_code.STALE: "stale",
@@ -508,7 +530,7 @@ def _claude_code_homepage_text(snapshot: UsageSnapshot) -> str:
             continue
         notes = [item for item in (window_note, "uncertain" if window["conflict"] else None) if item]
         suffix = f" ({', '.join(notes)})" if notes else ""
-        parts.append(f"{title} {_format_homepage_number(remaining)}%{suffix}")
+        parts.append(f"{title} {quota_left_text(remaining, values.get(f'{name}_used_percent'))}{suffix}")
     text = " • ".join(parts)
     note = _CLAUDE_CODE_HOMEPAGE_NOTES.get(view["state"])
     return f"{text} ({note})" if note else text

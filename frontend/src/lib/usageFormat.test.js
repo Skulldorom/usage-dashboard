@@ -117,7 +117,7 @@ describe('firecrawlSummary', () => {
         { label: 'usage_percent', value: 82, unit: '%' },
         { label: 'credits_remaining', value: 1200, unit: 'credits' },
       ]),
-    ).toEqual({ label: 'Firecrawl credits', value: '82% used • 1200 credits left', percent: 18 })
+    ).toEqual({ label: 'Firecrawl credits', value: '18% left • 1200 credits left', percent: 18 })
   })
 
   it('fills the bar by the credits left, clamped to [0, 100]', () => {
@@ -197,6 +197,20 @@ describe('overallUsageGroups', () => {
       latest: { metrics: [{ label: 'usage_percent', value: 100, unit: '%' }] },
     },
   ]
+
+  it('shows two shares of the same window once and retains a discrepancy', () => {
+    const groups = overallUsageGroups([{
+      config: { id: 1, provider: 'opencode-go', is_visible: true },
+      latest: { metrics: [
+        { label: 'weekly_used_percent', value: 28, unit: '%' },
+        { label: 'weekly_remaining_percent', value: 64.5, unit: '%' },
+      ] },
+    }])
+    expect(groups.percent.metrics).toMatchObject([{
+      value: '65% left · Conflicting reading: reported 28% used and 65% left',
+      percent: 64.5,
+    }])
+  })
 
   it('separates percentage metrics from unit metrics', () => {
     const groups = overallUsageGroups(items)
@@ -517,9 +531,9 @@ describe('codexLimitSections', () => {
     ])
 
     expect(sections.map((section) => section.key)).toEqual(['session', 'weekly'])
-    expect(sections.map((section) => section.title)).toEqual(['5 hour usage limit', 'Weekly usage limit'])
+    expect(sections.map((section) => section.title)).toEqual(['5-Hour Usage Limit', 'Weekly Usage Limit'])
     expect(sections[0].remaining).toBe(42.4)
-    expect(sections[0].remainingLabel).toBe('42% remaining')
+    expect(sections[0].remainingLabel).toBe('42% left')
     expect(sections[0].resetAt).toBe('2026-08-14T12:30:00Z')
     expect(typeof sections[0].resetLabel).toBe('string')
     expect(sections[1].remaining).toBe(12)
@@ -586,12 +600,12 @@ describe('opencodeGoLimitSections', () => {
     ])
 
     expect(sections.map((section) => section.key)).toEqual(['five_hour', 'weekly', 'monthly'])
-    expect(sections.map((section) => section.title)).toEqual(['5-hour Usage', 'Weekly Usage', 'Monthly Usage'])
+    expect(sections.map((section) => section.title)).toEqual(['5-Hour Usage Limit', 'Weekly Usage Limit', 'Monthly Usage Limit'])
     expect(sections.map((section) => section.percent)).toEqual([33, 13, 6])
     expect(sections.map((section) => section.usageLabel)).toEqual([
-      '33% used / 67% remaining',
-      '13% used / 87% remaining',
-      '6% used / 94% remaining',
+      '67% left',
+      '87% left',
+      '94% left',
     ])
     expect(sections[0].resetAt).toBe('2026-09-01T16:06:10.272Z')
     expect(typeof sections[0].resetLabel).toBe('string')
@@ -606,7 +620,7 @@ describe('opencodeGoLimitSections', () => {
 
     expect(sections[0].percent).toBe(104)
     expect(sections[0].remaining).toBe(0)
-    expect(sections[0].usageLabel).toBe('104% used / 0% remaining / 4% over limit')
+    expect(sections[0].usageLabel).toBe('0% left · 4% over limit · Conflicting reading: reported 104% used and -12% left')
   })
 
   it('filters dedicated window metrics out of generic rows', () => {
@@ -707,8 +721,8 @@ describe('minimaxLimitSections', () => {
       { label: 'weekly_used_percent', value: 4, unit: '%' },
       { label: 'weekly_remaining_percent', value: 96, unit: '%' },
     ])).toMatchObject([
-      { key: 'five_hour', title: '5-hour Usage', percent: 37, remaining: 63, remainingLabel: '37% used / 63% remaining' },
-      { key: 'weekly', title: 'Weekly Usage', percent: 4, remaining: 96, remainingLabel: '4% used / 96% remaining' },
+      { key: 'five_hour', title: '5-Hour Usage Limit', percent: 37, remaining: 63, remainingLabel: '63% left' },
+      { key: 'weekly', title: 'Weekly Usage Limit', percent: 4, remaining: 96, remainingLabel: '96% left' },
     ])
   })
 

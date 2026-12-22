@@ -220,7 +220,7 @@ export function quotaDisplay(item, now = Date.now()) {
   }
   const builder = SECTION_BUILDERS[config.provider]
   if (!builder) return { sections: [], metrics, resetPrefixes }
-  const built = builder.build(metrics)
+  const built = builder.build(metrics, isT3Source(config) ? undefined : display?.raw?.quota_windows)
   const sections = isT3Source(config)
     ? withT3Windows(built, display?.raw?.t3_code, now)
     : expireDirectSections(built, resetPrefixes)
@@ -453,7 +453,6 @@ export function currentAlerts(item, now = Date.now()) {
   return { alerts, state: mostSevereAlert(alerts), historical: [...(item.historical_alerts || []), ...ended] }
 }
 
-const WINDOW_LABELS = { session: 'session', five_hour: '5h', weekly: 'weekly', monthly: 'monthly', credit_limit: 'monthly credit limit' }
 const windowKey = (metric) => metric.replace(/_(remaining_percent|used_percent|remaining|usage)$/, '')
 
 // Share of a quota used, from whichever of its metrics the provider reports.
@@ -484,7 +483,7 @@ export function currentQuotaWindows(item, rows = [], now = Date.now()) {
   const names = new Map(rows.map((row) => [windowKey(row.metric), row]))
   for (const { key, status, title } of sections) {
     // A window that was never reported has nothing to show here.
-    if (!names.has(key) && status !== 'unavailable') names.set(key, { metric: `${key}_used_percent`, label: WINDOW_LABELS[key] || title })
+    if (!names.has(key) && status !== 'unavailable') names.set(key, { metric: `${key}_used_percent`, label: title })
   }
   const collector = displaySnapshot(item)?.raw?.collector
   // Each collector window has its own status; only the whole collector going
@@ -493,16 +492,17 @@ export function currentQuotaWindows(item, rows = [], now = Date.now()) {
   return [...names].map(([key, row]) => {
     const section = byKey.get(key)
     const expired = section ? section.status === 'expired' : inResetWindow(row.metric, resetPrefixes)
-    const used = expired ? null : usedPercent(metrics, [`${key}_used_percent`, `${key}_remaining_percent`, row.metric])
+    const used = expired ? null : section?.usedPercent ?? usedPercent(metrics, [`${key}_used_percent`, `${key}_remaining_percent`, row.metric])
+    const reportedRemaining = metrics.find(({ label }) => label === `${key}_remaining_percent`)?.value
     const known = used !== null
     const conflict = known ? collector?.windows?.[key]?.conflict : null
     const resetAt = metrics.find(({ label }) => label === (row.metric === 'usage_percent' ? 'billing_period_end' : `${key}_reset_at`))?.value
     return {
       metric: row.metric,
-      label: row.label,
+      label: section?.title ?? row.label,
       source: row.source,
       used_pct: used,
-      remaining_pct: known ? Math.max(0, 100 - used) : null,
+      remaining_pct: known ? (Number.isFinite(reportedRemaining) ? reportedRemaining : Math.max(0, 100 - used)) : null,
       overage_pct: known ? Math.max(0, used - 100) : null,
       reset_at: (!expired && resetAt) || null,
       observed_at: section?.observedAt || readingTime(item),

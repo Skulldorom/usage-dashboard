@@ -8,6 +8,7 @@ independently and never adds their percentages.
 | --- | --- |
 | OpenAI Codex | Session (5-hour) and weekly; code-review session/weekly metrics may also be present |
 | Claude Code | 5-hour and weekly; each can be unavailable on its own |
+| MiniMax Token Plan | 5-hour and weekly |
 | OpenCode Go | Session/5-hour, weekly, and monthly |
 | Firecrawl | Billing-period credits and utilization |
 | OpenRouter | Credit remaining plus daily, weekly, and monthly usage |
@@ -26,9 +27,10 @@ does not rewrite the provider's raw metric.
 Quota progress bars always show **remaining** capacity, whichever side the
 provider reports: a full bar means the whole allowance is left and an empty bar
 means none is. 22% used fills 78% of the bar; 2% remaining fills 2%. Usage over
-the limit is an empty bar. The text next to a bar keeps the provider's own
-figure, and alert thresholds are unaffected. Analytics charts of consumption are
-not inverted.
+the limit is an empty bar. The dashboard, Homepage dynamic list, and browser
+extension show whole percentages as **X% left**, with overage and conflicting
+readings called out when reported. Alert thresholds and historical consumption
+charts still use the underlying usage figures.
 
 ## Reset times and overlapping windows
 

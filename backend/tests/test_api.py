@@ -588,14 +588,14 @@ async def test_homepage_provider_list_has_enabled_rows_with_preferred_usage(db_s
             "provider": "firecrawl",
             "config_id": firecrawl.id,
             "label": "Firecrawl",
-            "value": "82% • 1.2k credits left",
+            "value": "18% left • 1.2k credits left",
             "status": "healthy",
         },
         {
             "provider": "codex",
             "config_id": codex.id,
             "label": "OpenAI Codex",
-            "value": "Session 54% • Weekly 76%",
+            "value": "5-Hour Usage Limit 54% left • Weekly Usage Limit 76% left",
             "status": "healthy",
         },
         {
@@ -617,7 +617,10 @@ def test_homepage_usage_text_shows_all_opencode_go_quota_windows():
         {"label": "monthly_remaining_percent", "value": 48, "unit": "%"},
     ]
 
-    assert _homepage_usage_text(metrics, "generic summary", "opencode-go") == "Session 91% • Weekly 73.5% • Monthly 48%"
+    assert (
+        _homepage_usage_text(metrics, "generic summary", "opencode-go")
+        == "5-Hour Usage Limit 91% left • Weekly Usage Limit 74% left • Monthly Usage Limit 48% left"
+    )
 
 
 def test_homepage_usage_text_shows_minimax_session_and_weekly_quota():
@@ -628,7 +631,22 @@ def test_homepage_usage_text_shows_minimax_session_and_weekly_quota():
         {"label": "weekly_remaining_percent", "value": 96},
     ]
 
-    assert _homepage_usage_text(metrics, "generic summary", "minimax") == "Session/5h 63% • Weekly 96%"
+    assert (
+        _homepage_usage_text(metrics, "generic summary", "minimax")
+        == "5-Hour Usage Limit 63% left • Weekly Usage Limit 96% left"
+    )
+
+
+def test_homepage_usage_text_preserves_overage_and_conflicting_shares():
+    from app.api.routes import _homepage_usage_text
+
+    metrics = [
+        {"label": "weekly_used_percent", "value": 105.5, "unit": "%"},
+        {"label": "weekly_remaining_percent", "value": 15, "unit": "%"},
+    ]
+    assert _homepage_usage_text(metrics, None, "opencode-go") == (
+        "Weekly Usage Limit 0% left · 6% over limit · Conflicting reading: reported 106% used and 15% left"
+    )
 
 
 def test_homepage_usage_text_omits_unavailable_quota_windows():
@@ -638,7 +656,7 @@ def test_homepage_usage_text_omits_unavailable_quota_windows():
         {"label": "weekly_remaining_percent", "value": 64, "unit": "%"},
     ]
 
-    assert _homepage_usage_text(metrics, "generic summary", "opencode-go") == "Weekly 64%"
+    assert _homepage_usage_text(metrics, "generic summary", "opencode-go") == "Weekly Usage Limit 64% left"
 
 
 def test_homepage_usage_text_omits_unavailable_codex_session_window():
@@ -648,7 +666,7 @@ def test_homepage_usage_text_omits_unavailable_codex_session_window():
         {"label": "weekly_remaining_percent", "value": 64, "unit": "%"},
     ]
 
-    assert _homepage_usage_text(metrics, "generic summary", "codex") == "Weekly 64%"
+    assert _homepage_usage_text(metrics, "generic summary", "codex") == "Weekly Usage Limit 64% left"
 
 
 @pytest.mark.asyncio
@@ -2329,7 +2347,7 @@ async def test_homepage_drops_a_percentage_when_its_window_resets(db_session, er
     }
     page = await _homepage_fixture(db_session, "codex", metrics, error=error)
     (row,) = page["list"]
-    assert row["value"] == "Session reset • Weekly 80%"
+    assert row["value"] == "5-Hour Usage Limit reset • Weekly Usage Limit 80% left"
     assert row["status"] == ("stale" if error else "degraded")
     assert (page["healthy_providers"], page["degraded_providers"]) == (0, 1)
     assert "codex_main_session_remaining_percent" not in page["metrics"]
@@ -2342,7 +2360,7 @@ async def test_homepage_drops_a_percentage_when_its_window_resets(db_session, er
 @pytest.mark.parametrize(
     ("provider", "metrics", "value"),
     [
-        ("codex", {"session_remaining_percent": 42, "session_reset_at": -5}, "Session reset"),
+        ("codex", {"session_remaining_percent": 42, "session_reset_at": -5}, "5-Hour Usage Limit reset"),
         (
             "firecrawl",
             {"credits_remaining": 42, "usage_percent": 42, "plan_credits": 100, "billing_period_end": -5},

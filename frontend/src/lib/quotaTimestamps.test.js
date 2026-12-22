@@ -300,7 +300,7 @@ describe('malformed collector conflicts', () => {
 
     const health = providerHealth(item, NOW)
     expect(health.level).not.toBe('live')
-    expect(health.windows).toEqual([{ title: '5-hour usage limit', note: 'Conflicting reports' }])
+    expect(health.windows).toEqual([{ title: '5-Hour Usage Limit', note: 'Conflicting reports' }])
     expect(currentAlerts(item, NOW).state).toBe('warning')
 
     const [row] = currentQuotaWindows(item, [{ metric: 'five_hour_used_percent', label: '5h' }], NOW)

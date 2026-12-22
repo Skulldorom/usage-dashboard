@@ -1,4 +1,4 @@
-import { quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
+import { formatPercent, quotaCapacity, quotaCapacityLabel } from './quotaCapacity.js'
 import { parseTimestamp } from './quotaPacing.js'
 // Pure formatting/metric helpers extracted from DashboardPage so they can be
 // unit-tested in isolation without rendering React components.
@@ -58,16 +58,16 @@ export const CODEX_LIMIT_METRIC_LABELS = [
 ]
 
 const OPENCODEGO_LIMIT_WINDOWS = [
-  { prefix: 'five_hour', title: '5-hour Usage', includeDate: false },
-  { prefix: 'weekly', title: 'Weekly Usage', includeDate: true },
-  { prefix: 'monthly', title: 'Monthly Usage', includeDate: true },
+  { prefix: 'five_hour', title: '5-Hour Usage Limit', includeDate: false },
+  { prefix: 'weekly', title: 'Weekly Usage Limit', includeDate: true },
+  { prefix: 'monthly', title: 'Monthly Usage Limit', includeDate: true },
 ]
 
 const CODEX_LIMIT_WINDOWS = [
-  { prefix: 'session', title: '5 hour usage limit', includeDate: false },
-  { prefix: 'weekly', title: 'Weekly usage limit', includeDate: true },
-  { prefix: 'monthly', title: 'Monthly usage limit', includeDate: true },
-  { prefix: 'credit_limit', title: 'Monthly credit limit', includeDate: true },
+  { prefix: 'session', title: '5-Hour Usage Limit', includeDate: false },
+  { prefix: 'weekly', title: 'Weekly Usage Limit', includeDate: true },
+  { prefix: 'monthly', title: 'Monthly Usage Limit', includeDate: true },
+  { prefix: 'credit_limit', title: 'Monthly Credit Limit', includeDate: true },
 ]
 
 export const PROVIDER_USAGE_URLS = {
@@ -111,7 +111,7 @@ export function metricBarPercent(metric, provider) {
   return USED_LABEL.test(metric.label) ? 100 - share : share
 }
 
-export function formatPercent(value) { return `${Math.round(value)}%` }
+export { formatPercent } from './quotaCapacity.js'
 
 export function formatMetricLabel(label, provider) {
   if (provider === 'codex') return label.replace('used_percent', 'remaining_percent').replaceAll('_', ' ')
@@ -119,7 +119,12 @@ export function formatMetricLabel(label, provider) {
 }
 
 export function formatMetricValue(metric, provider, percent) {
-  if (isCodexPercentMetric(provider, metric)) return `${formatPercent(codexRemainingValue(metric))} left`
+  if (isPercentBasedMetric(metric) && Number.isFinite(metric.value) && provider !== 'custom_http') {
+    const used = USED_LABEL.test(metric.label)
+    if (used || isCodexPercentMetric(provider, metric) || metric.label.endsWith('_remaining_percent')) {
+      return quotaCapacityLabel(quotaCapacity(used ? metric.value : null, used ? null : metric.value))
+    }
+  }
   return `${String(metric.value ?? '-')} ${metric.unit || ''}${percent !== null ? ` (${formatPercent(percent)})` : ''}`
 }
 
@@ -155,15 +160,14 @@ export function formatRelativeReset(value, now = Date.now()) {
 // Build the Codex 5-hour/session and weekly usage-window sections from a
 // snapshot metric list. Returns sections only for windows that have a remaining
 // percent or a reset timestamp; reset times are never fabricated.
-export function codexLimitSections(metrics) {
+export function codexLimitSections(metrics, rawWindows) {
   const byLabel = new Map((metrics || []).map((metric) => [metric.label, metric]))
   return CODEX_LIMIT_WINDOWS.map(({ prefix, title, includeDate }) => {
     const remaining = byLabel.get(`${prefix}_remaining_percent`)
     const resetAt = byLabel.get(`${prefix}_reset_at`)
-    const remainingValue =
-      typeof remaining?.value === 'number'
-        ? Math.min(100, Math.max(0, remaining.value))
-        : null
+    const reportedUsed = rawWindows?.[prefix]?.reported_used_percent
+    const capacity = quotaCapacity(reportedUsed > 100 ? reportedUsed : null, remaining?.value)
+    const remainingValue = capacity?.bar ?? null
     const resetValue =
       typeof resetAt?.value === 'string' && resetAt.value ? resetAt.value : null
     // A null percentage means "reported without a value", which is not the same
@@ -173,8 +177,8 @@ export function codexLimitSections(metrics) {
       key: prefix,
       title,
       remaining: remainingValue,
-      usedPercent: remainingValue === null ? null : 100 - remainingValue,
-      remainingLabel: remainingValue === null ? null : `${formatPercent(remainingValue)} remaining`,
+      usedPercent: capacity?.used ?? null,
+      remainingLabel: capacity ? quotaCapacityLabel(capacity) : null,
       resetAt: resetValue,
       resetLabel: resetValue ? formatResetTime(resetValue, { includeDate }) : null,
       relativeLabel: resetValue ? formatRelativeReset(resetValue) : null,
@@ -232,8 +236,8 @@ export function opencodeGoLimitSections(metrics) {
 export function minimaxLimitSections(metrics) {
   const byLabel = new Map((metrics || []).map((metric) => [metric.label, metric]))
   return [
-    { prefix: 'five_hour', title: '5-hour Usage', includeDate: false },
-    { prefix: 'weekly', title: 'Weekly Usage', includeDate: true },
+    { prefix: 'five_hour', title: '5-Hour Usage Limit', includeDate: false },
+    { prefix: 'weekly', title: 'Weekly Usage Limit', includeDate: true },
   ].map(({ prefix, title, includeDate }) => {
     const used = byLabel.get(`${prefix}_used_percent`)
     const remaining = byLabel.get(`${prefix}_remaining_percent`)
@@ -333,7 +337,10 @@ export function overallUsageGroups(items, now = Date.now()) {
       const providerLabel = displayProviderLabel(item, providerCounts)
       const resetPrefixes = resetWindowPrefixes(snapshot?.metrics, readingTime(item), now)
 
-      ;(snapshot?.metrics || []).forEach((metric) => {
+      const metrics = snapshot?.metrics || []
+      const percentages = new Map(metrics.filter((metric) => metric.unit === '%' && Number.isFinite(metric.value))
+        .map(({ label, value }) => [label, value]))
+      metrics.forEach((metric) => {
         if (typeof metric.value !== 'number' || inResetWindow(metric.label, resetPrefixes)) return
 
         const windowName = metric.label.replace(/_(remaining|used)_percent$/, '')
@@ -347,11 +354,17 @@ export function overallUsageGroups(items, now = Date.now()) {
         if (metric.label === 'reset_credits_available' && t3 && !window) return
         const windowStatus = window ? t3WindowStatus(window, now) : null
         if (windowStatus === 'expired') return
+        const quotaPair = provider !== 'custom_http' && percentages.has(`${windowName}_used_percent`)
+          && percentages.has(`${windowName}_remaining_percent`)
+        if (quotaPair && metric.label === `${windowName}_used_percent`) return
+        const capacity = quotaPair && metric.label === `${windowName}_remaining_percent`
+          ? quotaCapacity(percentages.get(`${windowName}_used_percent`), metric.value)
+          : null
         const metricLabel = formatMetricLabel(metric.label, provider)
         const label = windowStatus === 'stale' ? `${metricLabel} (last known)` : metricLabel
         const percent = metricPercent(metric, provider)
-        const value = formatMetricValue(metric, provider, percent)
-        const bar = metricBarPercent(metric, provider)
+        const value = capacity ? quotaCapacityLabel(capacity) : formatMetricValue(metric, provider, percent)
+        const bar = capacity?.bar ?? metricBarPercent(metric, provider)
         const entry = {
           id: `${item.config.id}:${metric.label}`,
           provider,
@@ -410,14 +423,14 @@ export function selectHistoryMetric(provider, snapshots) {
 export function firecrawlSummary(metrics) {
   const usagePercent = metrics.find((metric) => metric.label === 'usage_percent' && typeof metric.value === 'number')
   const creditsRemaining = metrics.find((metric) => metric.label === 'credits_remaining' && metric.value !== null && metric.value !== undefined)
-  if (!usagePercent || !creditsRemaining) return null
+  if (!Number.isFinite(usagePercent?.value) || !creditsRemaining) return null
 
-  const used = Math.min(100, Math.max(0, usagePercent.value))
+  const capacity = quotaCapacity(usagePercent.value, null)
   return {
     label: 'Firecrawl credits',
-    value: `${usagePercent.value}% used • ${creditsRemaining.value} credits left`,
+    value: `${quotaCapacityLabel(capacity)} • ${creditsRemaining.value} credits left`,
     // The bar shows the share of credits left.
-    percent: 100 - used,
+    percent: capacity.bar,
   }
 }
 

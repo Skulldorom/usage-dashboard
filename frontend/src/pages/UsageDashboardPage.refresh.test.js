@@ -45,12 +45,12 @@ const dot = () => container.querySelector('.health-dot').className
 it('keeps quota values and the dot on the same reading, without reloading analytics', async () => {
   const usage = vi.spyOn(api, 'usage').mockResolvedValue(codex(40, 90_000))
   await act(async () => root.render(createElement(MemoryRouter, null, createElement(UsageDashboardPage))))
-  expect(quota()).toContain('60% used')
+  expect(quota()).toContain('40% left')
   expect(dot()).toContain('live')
 
   usage.mockResolvedValue(codex(25, 75_000))
   await advance(60_000)
-  expect(quota()).toContain('75% used')
+  expect(quota()).toContain('25% left')
   expect(quota()).toContain('warning')
 
   usage.mockRejectedValue(new Error('offline'))
@@ -62,7 +62,7 @@ it('keeps quota values and the dot on the same reading, without reloading analyt
 
   usage.mockResolvedValue(codex(98, HOUR))
   await advance(60_000)
-  expect(quota()).toContain('2% used')
+  expect(quota()).toContain('98% left')
   expect(dot()).toContain('live')
   expect(container.textContent).toContain('provider readings current')
   for (const load of [api.analyticsOverview, api.analyticsEconomics, api.hermesBreakdown]) expect(load).toHaveBeenCalledTimes(1)
