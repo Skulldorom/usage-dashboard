@@ -1,0 +1,33 @@
+name: Notify extension
+
+# Starts the browser extension's dashboard sync after each push to main, so its
+# parity pin follows without waiting for the extension's own schedule. Optional:
+# without the secret this does nothing. Setup, and what the token may do:
+# docs/dashboard-parity.md in Skulldorom/usage-dashboard-extension.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: notify-extension
+  cancel-in-progress: true
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Restrict this environment to main; it holds the only cross-repository token.
+    environment: extension-sync
+    steps:
+      - name: Start the extension's dashboard sync
+        env:
+          GH_TOKEN: ${{ secrets.EXTENSION_SYNC_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::EXTENSION_SYNC_TOKEN is not set. The extension's scheduled sync picks this commit up."
+            exit 0
+          fi
+          gh workflow run dashboard-sync.yml --repo Skulldorom/usage-dashboard-extension --ref main
