@@ -38,12 +38,11 @@ describe('rendered primary navigation', () => {
     scrollIntoView = vi.fn()
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
     localStorage.clear()
-    localStorage.setItem('usage_dashboard_admin_session_token', 'navigation-test-session')
     // Stub only the HTTP boundary; render the real shell, router and pages.
     const provider = { config_id: 1, provider: 'codex', label: 'Navigation fixture' }
     vi.stubGlobal('fetch', vi.fn(async (url) => {
       const path = new URL(url, window.location.origin).pathname
-      const payload = path.endsWith('/auth/status') ? { setup_required: false }
+      const payload = path.endsWith('/auth/status') ? { setup_required: false, authenticated: true }
         : path.endsWith('/usage') ? [{ config: { id: 1, provider: 'codex' } }]
         : path.endsWith('/analytics/overview') ? { providers: [provider] }
         : path.includes('/analytics/') ? {} : []

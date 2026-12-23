@@ -2,13 +2,32 @@
 
 import os
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.models import Base
+from app.core.auth import _hash_secret
+from app.models import AdminCredential, AdminSession, Base
+
+ADMIN_TOKEN = "test-admin-session-token-123"
+
+
+def signed_in_admin() -> list:
+    """A configured admin with one session, whose bearer token is ``ADMIN_TOKEN``."""
+    now, end = datetime.now(UTC), datetime(2999, 1, 1, tzinfo=UTC)
+    return [
+        AdminCredential(password_hash="test-only"),
+        AdminSession(
+            token_hash=_hash_secret(ADMIN_TOKEN),
+            created_at=now,
+            last_active_at=now,
+            expires_at=end,
+            absolute_expires_at=end,
+        ),
+    ]
 
 
 @asynccontextmanager

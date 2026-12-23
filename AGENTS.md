@@ -27,12 +27,12 @@ Relevant implementation and tests include `backend/app/analytics/`, `backend/app
 
 ## Authentication and security
 
-There are two distinct bearer-authentication paths:
+There are two distinct authentication paths:
 
-- Admin sessions are created by password login, stored as hashed entries in `AdminCredential.session_tokens`, expire according to `ADMIN_SESSION_EXPIRE_HOURS`, and may be revoked by logout or password reset.
+- Admin sessions are created by password login and stored as hashed `AdminSession` rows (`backend/app/core/admin_sessions.py`). They end after an inactivity timeout and an absolute lifetime, and are revoked by logout or password reset. Change a session only with one conditional statement on its row, and create one only while holding the credential row, so that concurrent requests cannot revive a revoked session. Only `POST /auth/session/renew`, sent for a person's activity, extends a session; data requests never do. `ADMIN_SESSION_EXPIRE_HOURS` alone still means a fixed lifetime.
 - Scoped API tokens are separate `ApiToken` records with a `udt_` prefix, hashed storage, scopes, expiry, last-use tracking, and revocation. Preserve route-level scope checks and admin-only boundaries; do not broaden a scoped token into admin access.
 
-The browser intentionally stores the current admin session token through `frontend/src/api.js` using `localStorage`. Preserve the shared client, its `401` cleanup, and its `UNAUTHORIZED_EVENT` behavior unless the issue explicitly changes the session design. Do not confuse this admin session token with encrypted provider credentials or with scoped integration tokens.
+The browser holds its admin session in an `HttpOnly`, `SameSite=Strict` cookie; never expose it to scripts or put it in `localStorage`. Cookies count only in requests with the `X-Usage-Dashboard-Client` header (CSRF), whose value also selects the HTTP or HTTPS cookie; never accept one for the other. A bearer token always wins over the cookie. Each session has its own cookie name, because browsers apply cookies in the order responses arrive: never go back to one shared name. The cookie is set only at sign-in, never on renewal. Do not derive security decisions from forwarded headers. `frontend/src/lib/authSession.js` owns the signed-in state: a `401` (`UNAUTHORIZED_EVENT`) only makes it ask `/auth/status`, and only a valid answer from there ends the session. Preserve its generation checks and cross-tab behavior. Do not confuse the admin session with encrypted provider credentials or with scoped integration tokens.
 
 Keep the following behavior intact:
 
@@ -96,7 +96,7 @@ That job uses a PostgreSQL 19 service, `DATABASE_URL`, `ENCRYPTION_KEY`, and `PO
 
 ## Frontend conventions
 
-- Reuse `frontend/src/api.js`; it owns the API base URL, bearer header, JSON/error parsing, unauthorized-session cleanup, and endpoint paths.
+- Reuse `frontend/src/api.js`; it owns the API base URL, cookie and client header, JSON/error parsing, the unauthorized event, and endpoint paths.
 - Keep loading, missing, partial-data, stale, empty, and error states explicit. Missing data must not be rendered as confirmed zero.
 - Preserve React/MUI theme, accessibility, responsive layout, and existing component patterns. Add Vitest regression tests beside affected utilities/components.
 - Treat API response shapes, error statuses, and `VITE_API_BASE_URL`/nginx routing as contracts. Avoid duplicating request or authentication logic.

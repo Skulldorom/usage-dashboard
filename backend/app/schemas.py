@@ -10,6 +10,7 @@ class AuthStatusRead(BaseModel):
     app_version: str
     is_configured: bool
     setup_required: bool
+    authenticated: bool
 
 
 class AuthPasswordRequest(BaseModel):
@@ -21,7 +22,9 @@ class AuthCodePasswordRequest(AuthPasswordRequest):
 
 
 class AuthTokenRead(BaseModel):
-    access_token: str
+    """``access_token`` is absent for the dashboard, which gets a cookie instead."""
+
+    access_token: str | None = None
     token_type: str = "bearer"
     expires_at: datetime
 

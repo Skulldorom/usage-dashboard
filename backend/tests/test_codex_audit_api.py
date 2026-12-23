@@ -11,10 +11,10 @@ from app.models import CodexRefreshOwnership, ProviderConfig
 from app.providers.codex import CodexAdapter, CodexCredentials
 from app.providers.registry import ADAPTERS
 
-from test_api import db_session as api_db_fixture
+import test_api
 
-# Reuse the API fixture without shadowing its imported name.
-db_session = api_db_fixture
+# Bound to one name only: a second name would set the fixture up twice.
+db_session = test_api.db_session
 
 
 AUTH = {"Authorization": "Bearer test-admin-session-token-123"}

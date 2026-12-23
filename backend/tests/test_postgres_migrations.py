@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -177,6 +178,44 @@ async def test_codex_legacy_ownership_quarantines_duplicates_without_rewriting_c
                 text("SELECT id, encrypted_api_key FROM provider_configs WHERE label LIKE 'migration-codex-%'")
             )
             assert dict(after.all()) == encrypted_before
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_legacy_admin_sessions_move_to_their_table():
+    path = Path(__file__).resolve().parents[1] / "alembic/versions/0023_admin_sessions.py"
+    spec = importlib.util.spec_from_file_location("admin_sessions_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = create_async_engine(os.environ["DATABASE_URL"], hide_parameters=True)
+    try:
+        async with engine.connect() as connection:
+            tx = await connection.begin()
+
+            def run(sync_connection, operation):
+                with Operations.context(MigrationContext.configure(sync_connection)):
+                    operation()
+
+            await connection.run_sync(run, migration.downgrade)
+            await connection.execute(text("DELETE FROM admin_credentials"))
+            ends = datetime(2999, 1, 1, 10, tzinfo=UTC)
+            legacy = [
+                {"token_hash": "a" * 64, "expires_at": ends.isoformat()},
+                {"token_hash": "b" * 64, "expires_at": "2020-01-01T00:00:00+00:00"},
+                {"token_hash": "c" * 64, "expires_at": "never"},
+            ]
+            await connection.execute(
+                text("INSERT INTO admin_credentials (password_hash, session_tokens) VALUES ('test-only', :tokens)"),
+                {"tokens": json.dumps(legacy)},
+            )
+            await connection.run_sync(run, migration.upgrade)
+            rows = await connection.execute(
+                text("SELECT token_hash, expires_at, absolute_expires_at FROM admin_sessions")
+            )
+            assert rows.all() == [("a" * 64, ends, ends)]
+            assert await connection.scalar(text("SELECT session_tokens::text FROM admin_credentials")) == "[]"
             await tx.rollback()
     finally:
         await engine.dispose()

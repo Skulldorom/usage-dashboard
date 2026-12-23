@@ -91,6 +91,14 @@ container deployments must follow their linked ordering so migrations complete
 before the new backend serves traffic.
 
 
+## Longer admin sessions
+
+Admin sessions now last up to 30 days without activity and 90 days in total. Existing
+logins survive the update until their original end. If `ADMIN_SESSION_EXPIRE_HOURS` is
+set in your configuration, which older example files did, sessions keep that fixed
+lifetime until you remove it. See
+[Authentication](/configuration/authentication#existing-admin-session-expire-hours-settings).
+
 ## Database downgrades
 
 The backend applies new database migrations when it starts, and an older release

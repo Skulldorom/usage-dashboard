@@ -31,5 +31,7 @@ Both setup and reset codes expire after
 
 ## Session expiry
 
-Password-login sessions expire after `ADMIN_SESSION_EXPIRE_HOURS` (default `24`).
-After that, you sign in again with your admin password.
+You stay signed in while you keep using the dashboard: a session ends after 30 days
+without activity, and after 90 days in any case. Resetting the password signs out every
+browser. See [Authentication](/configuration/authentication) to change the limits, and
+if you are still signed out every 24 hours.

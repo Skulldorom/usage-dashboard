@@ -18,6 +18,23 @@ The frontend container proxies `/api` to the backend. Confirm:
 - `BACKEND_CORS_ORIGINS` includes your frontend origin if you hit the API from a
   different origin.
 
+## Logged out too often
+
+- **Every 24 hours, or another fixed time**: `ADMIN_SESSION_EXPIRE_HOURS` is set. Look for
+  it in the backend's startup log, then remove it from `.env`,
+  `/etc/usage-dashboard/backend.env` or your container's environment and recreate the
+  backend. See [Authentication](/configuration/authentication#existing-admin-session-expire-hours-settings).
+- **After every update or restart**: the database is not kept. Check the PostgreSQL volume
+  or `DATABASE_URL`.
+- **Right after logging in, or when closing the browser**: the browser does not keep
+  cookies for this address. Check its cookie settings and private browsing.
+- **Only when embedded in another page**: open the dashboard directly. Browsers do not send
+  its cookie inside a page of another domain.
+
+"This request did not come from the dashboard" means that the page is from before an
+update, or that a proxy removes the `X-Usage-Dashboard-Client` header. Reload the page
+first. The header must reach the backend with every request.
+
 ## Homepage widget returns 401/403
 
 `GET /api/v1/homepage` requires either:

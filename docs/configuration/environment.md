@@ -25,14 +25,16 @@ default are optional.
 
 | Variable | Description |
 | --- | --- |
-| `ADMIN_SESSION_EXPIRE_HOURS` | Hours before password-login session tokens expire. Defaults to `24`. |
+| `ADMIN_SESSION_IDLE_TIMEOUT_HOURS` | Hours without activity after which a browser session ends. Defaults to `720` (30 days). Must not exceed the maximum lifetime. |
+| `ADMIN_SESSION_MAX_LIFETIME_HOURS` | Hours after sign-in when a browser session ends regardless of activity. Defaults to `2160` (90 days). |
+| `ADMIN_SESSION_EXPIRE_HOURS` | Older setting, not set by default. When set without the two above, browser sessions have this fixed lifetime and are not renewed. Also the lifetime of bearer tokens from a scripted login (`24` when not set). See [Authentication](/configuration/authentication#existing-admin-session-expire-hours-settings). |
 | `ADMIN_RECOVERY_CODE_EXPIRE_MINUTES` | Minutes before setup/reset codes printed in backend logs expire. Defaults to `30`. |
 
 ## API access
 
 | Variable | Description |
 | --- | --- |
-| `BACKEND_CORS_ORIGINS` | Comma-separated allowed origins for the FastAPI API. |
+| `BACKEND_CORS_ORIGINS` | Comma-separated allowed origins for the FastAPI API. Only matters for a frontend on another origin. `*` does not allow browser logins. |
 | `HOMEPAGE_ALLOWED_HOSTS` | Comma-separated hostnames that may access `GET /api/v1/homepage` without a bearer token; ports are ignored. All other API routes still require a valid admin session or scoped API token. |
 | `CUSTOM_HTTP_ALLOWED_HOSTS` | Comma-separated hostnames the Custom HTTP provider is allowed to reach. Blank allows any host. |
 
