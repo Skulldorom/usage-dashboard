@@ -9,7 +9,7 @@ import {
   collectorStateMeta,
   conflictPercent,
 } from './claudeCodeCollector.js'
-import { bindingState, isT3Source, t3StatusLines, withT3Windows } from './t3Code.js'
+import { bindingState, isT3Source, t3Attributed, t3StatusLines, withT3Windows } from './t3Code.js'
 import { computeQuotaPace, parseTimestamp, resolveWindowDuration } from './quotaPacing.js'
 import {
   CODEX_LIMIT_METRIC_LABELS,
@@ -17,9 +17,11 @@ import {
   OPENCODEGO_LIMIT_METRIC_LABELS,
   codexLimitSections,
   displaySnapshot,
+  expiredWindow,
   formatAge,
   formatDateTime,
   inResetWindow,
+  isLastKnownMetric,
   isWindowEnd,
   isAuthenticationError,
   minimaxLimitSections,
@@ -67,9 +69,11 @@ function secondsSince(value, now) {
   return time === null ? null : (now - time) / 1000
 }
 
-function expireDirectSections(sections, resetPrefixes) {
+// A window that reset keeps the value it had, dimmed and for display only.
+function expireDirectSections(sections, resetPrefixes, barKey) {
   return sections.map((section) => (resetPrefixes.includes(`${section.key}_`)
-    ? { ...section, status: 'expired', remaining: null, remainingPercent: null, percent: null, usedPercent: null, remainingLabel: 'Unavailable', resetLabel: null, relativeLabel: null, note: RESET_NOTE }
+    ? expiredWindow(section, section.remainingLabel && typeof section[barKey] === 'number'
+      ? { bar: section[barKey], label: section.remainingLabel } : null, RESET_NOTE)
     // Adapters leave out windows the account does not have, so one that is
     // listed without a value is a gap in the reading.
     : section.remainingLabel ? { ...section, status: 'current' }
@@ -210,7 +214,8 @@ export function quotaDisplay(item, now = Date.now()) {
   const metrics = display?.metrics || []
   const resetPrefixes = resetWindowPrefixes(metrics, readingTime(item), now)
   if (config.provider === 'claude_code') {
-    const sections = claudeCodeLimitSections(display, now)
+    // Imported through T3 Code, only an attributed binding may show earlier values.
+    const sections = claudeCodeLimitSections(display, now, { retain: !isT3Source(config) || t3Attributed(display?.raw?.t3_code) })
     const shown = new Set(sections.flatMap(({ key }) => ['remaining_percent', 'used_percent', 'reset_at'].map((suffix) => `${key}_${suffix}`)))
     return {
       sections: withPace(item, sections, now),
@@ -223,9 +228,10 @@ export function quotaDisplay(item, now = Date.now()) {
   const built = builder.build(metrics, isT3Source(config) ? undefined : display?.raw?.quota_windows)
   const sections = isT3Source(config)
     ? withT3Windows(built, display?.raw?.t3_code, now)
-    : expireDirectSections(built, resetPrefixes)
+    : expireDirectSections(built, resetPrefixes, builder.bar)
   return {
-    sections: withPace(item, sections.map((section) => ({ ...section, bar: section[builder.bar] })), now),
+    // A reset window's bar, if any, is its last known value; it has no share.
+    sections: withPace(item, sections.map((section) => ({ ...section, bar: section.status === 'expired' ? section.bar ?? null : section[builder.bar] })), now),
     metrics: metrics.filter((metric) => !builder.labels.includes(metric.label)),
     resetPrefixes,
   }
@@ -245,7 +251,7 @@ function windowNote(section, now) {
     stale: age ? `Out of date, last changed or reported ${age}` : 'Out of date',
     last_known: age ? `No recent change, last changed ${age}` : 'No recent change',
     missing: 'Expected, but its usage is missing',
-    expired: 'Has reset; waiting for a new reading',
+    expired: section.retained ? 'Has reset; last known value shown until a new reading' : 'Has reset; waiting for a new reading',
     unavailable: 'Not reported',
   }
   return [notes[section.status], section.conflict ? 'Conflicting reports' : null].filter(Boolean).join('. ') || null
@@ -296,6 +302,7 @@ function directHealth(item, { failing }) {
     critical: needsAction ? (isAuthenticationError(error) ? providerErrorActionLabel(error) : problem) : null,
     waiting: 'Poll the provider from the dashboard to fetch the first reading.',
     disabled: config.is_enabled === false,
+    refreshing: !failing,
   }
 }
 
@@ -317,10 +324,17 @@ function t3Health(item) {
     critical: view?.needs_action ? view.message : null,
     waiting: 'Waiting for the first quota reading from T3 Code.',
     disabled: item.config.is_enabled === false,
+    // Attributed, enabled, connected and without a problem: T3 Code passes on the next reading.
+    refreshing: t3Attributed(view) && T3_REFRESHING_STATES.has(view.state) && !view.problem,
   }
 }
 
-function collectorHealth(item) {
+// T3 binding states set only by the windows, in which a new reading follows a reset.
+const T3_REFRESHING_STATES = new Set(['current', 'partly_stale', 'stale', 'expired'])
+// Collector states in which it is online and reporting usable quota.
+const COLLECTOR_REFRESHING_STATES = new Set(['connected', 'last_known', 'partly_stale', 'stale', 'expired'])
+
+function collectorHealth(item, now) {
   const view = displaySnapshot(item)?.raw?.collector
   const meta = collectorStateMeta(view)
   const reporting = ['connected', 'last_known'].includes(view?.state)
@@ -336,6 +350,8 @@ function collectorHealth(item) {
     critical: ['disconnected', 'invalid_data'].includes(view?.state) ? view.message : null,
     waiting: view?.message || meta.detail,
     disabled: item.config.is_enabled === false,
+    // A rejected newest report is a problem, not a wait.
+    refreshing: COLLECTOR_REFRESHING_STATES.has(view?.state) && !view?.incomplete && !collectorSilent(item, now),
   }
 }
 
@@ -507,6 +523,8 @@ export function currentQuotaWindows(item, rows = [], now = Date.now()) {
       reset_at: (!expired && resetAt) || null,
       observed_at: section?.observedAt || readingTime(item),
       is_expired: expired,
+      // A reset window's last known value, for display only: never a share or a pace.
+      last_known: expired && section?.retained ? { bar: section.bar, label: section.remainingLabel } : null,
       is_stale: known && (section?.status === 'stale' || silent || (direct && (failing || outdated))),
       is_uncertain: Boolean(conflict),
       // Only a usable share is quoted; an incomplete conflict stays uncertain.
@@ -539,7 +557,12 @@ export function providerHealth(item, now = Date.now()) {
   const extraMissing = config.provider === 'custom_http' ? [] : missingPrefixes(listed).filter((prefix) => !sectionKeys.includes(prefix) && !extraReset.includes(prefix))
   const windows = [
     ...sections,
-    ...extraReset.map((prefix) => ({ key: prefix, title: windowTitle(prefix), status: 'expired' })),
+    ...extraReset.map((prefix) => ({
+      key: prefix,
+      title: windowTitle(prefix),
+      status: 'expired',
+      retained: listed.some((metric) => isLastKnownMetric(metric, [prefix]) && hasUsageValue(metric, config.provider)),
+    })),
     ...extraMissing.map((prefix) => ({ key: prefix, title: windowTitle(prefix), status: 'missing' })),
   ]
   const isUsable = (section) => !['expired', 'unavailable', 'missing'].includes(section.status)
@@ -548,13 +571,22 @@ export function providerHealth(item, now = Date.now()) {
     // Beside quota windows, only another window's percentage is a quota reading.
     && (sections.length === 0 || /_(remaining|used)_percent$/.test(metric.label)))
 
-  const source = direct ? directHealth(item, { failing }) : isT3Source(config) ? t3Health(item) : collectorHealth(item)
+  const source = direct ? directHealth(item, { failing }) : isT3Source(config) ? t3Health(item) : collectorHealth(item, now)
 
   const affected = windows.filter((section) => ['stale', 'expired', 'missing'].includes(section.status) || section.conflict)
   // Without a deadline nothing says how long the reading may count as current.
   const unproven = health.status === 'healthy' ? parseTimestamp(health.fresh_until) === null : !['stale', 'error', 'never_connected'].includes(health.status)
   // The backend decides this, because only it knows what an adapter should report.
   const partial = direct && !failing && health.is_partial === true
+  // Waiting for the reading after a reset is no failure, but only when that is all
+  // there is: every reported window has reset (a missing one, a partial answer or
+  // an overdue direct reading is a problem), one keeps a last known value, and the
+  // source passes on new readings by itself. Old values never make a card live.
+  const reported = windows.filter((section) => section.status !== 'unavailable')
+  const awaiting = !usable && !partial && !(direct && outdated)
+    && reported.length > 0 && reported.every((section) => section.status === 'expired')
+    && reported.some((section) => section.retained)
+    && source.refreshing && !source.critical && !source.disabled && health.status !== 'error'
   const live = usable && health.status === 'healthy' && !outdated && !unproven && !failing && !partial
     && affected.length === 0 && (direct || source.sourceLive)
 
@@ -569,6 +601,10 @@ export function providerHealth(item, now = Date.now()) {
     summary = 'Every reported reading is current.'
     guidance = null
     if (isCollector(config)) ({ title, summary, guidance, steady } = collectorPause(item, sections, now))
+  } else if (awaiting) {
+    title = 'Awaiting refresh'
+    summary = 'A quota window has reset. Its last known usage is shown until a new reading arrives.'
+    if (direct) guidance = outdated ? 'Poll the provider from the dashboard, and check that automatic polling is running.' : 'A new reading arrives with the next refresh.'
   } else if (!usable) {
     level = 'unavailable'
     const waiting = !failing && health.status === 'never_connected'

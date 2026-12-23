@@ -72,7 +72,7 @@ The status line carries no reset credits, so the collector never shows them.
 | No recent quota change | At least one window has not changed for 30 minutes | Nothing; this is normal when idle and does not turn the dot yellow |
 | One window is out of date | One window is stale or has reset, the other is not | Read the note under each window |
 | Stale | No change for more than 6 hours | Use elsewhere may be missing |
-| Window reset | The last reported windows are over | New values arrive with the next response |
+| Window reset | The last reported windows are over; their last known values stay visible, dimmed | New values arrive with the next response |
 | Incomplete | The newest report contained a value that could not be used; the older value is shown | Check for a collector update if it stays |
 | Uncertain | Claude Code reported conflicting values | See [conflicting readings](#conflicting-readings) |
 | Collector offline | No heartbeat for 15 minutes | Check the sender service |

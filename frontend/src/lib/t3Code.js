@@ -1,6 +1,6 @@
 // Pure helpers for T3 Code connections and the provider cards fed by them.
 import { parseTimestamp } from './quotaPacing.js'
-import { formatDateTime, formatRelativeReset, t3WindowStatus } from './usageFormat.js'
+import { expiredWindow, formatDateTime, formatRelativeReset, lastKnownCapacity, t3WindowStatus } from './usageFormat.js'
 
 export const T3_DOCS_URL = 'https://skulldorom.github.io/usage-dashboard/docs/integrations/t3-code.html'
 export function t3SessionCommands(baseDir) {
@@ -148,10 +148,29 @@ export function t3StatusLines(view) {
 const NOTES = {
   stale: 'Stale: last known value.',
   expired: 'This window has reset. Waiting for a new reading from T3 Code.',
+  missing: 'The provider reported this window without its usage.',
+}
+
+// Binding states in which the backend's ``binding_view`` has established that the
+// stored reading is the bound account's: every state but ``account_changed``,
+// ``unconfirmed`` and ``disconnected`` (its ``_UNATTRIBUTED_STATES``). Offline,
+// paused or failed bindings keep their account. An absent, unknown or malformed
+// state proves nothing, so a reset window shows no last known value then.
+const ATTRIBUTED_STATES = new Set(['current', 'partly_stale', 'stale', 'expired', 'offline', 'paused', 'awaiting', 'unavailable', 'failed'])
+
+// The value a reset T3 Code window may still show, or null. Only the bound
+// account's own last reading counts; the server clears it when the binding,
+// account or environment changes.
+export const t3Attributed = (view) => Boolean(view) && typeof view === 'object' && ATTRIBUTED_STATES.has(view.state)
+
+export function t3LastKnown(view, window) {
+  return t3Attributed(view) ? lastKnownCapacity(window?.last_used_percent, null) : null
 }
 
 // Adds each window's own state to the provider's sections. A window that reset
-// while the page was open loses its value instead of showing an old one.
+// while the page was open keeps only its last known value, dimmed, never as current.
+// A window T3 Code lists without a value is missing: never live, zero or reset (#317).
+// Only T3's own reset time or status says a window reset.
 export function withT3Windows(sections, view, now = Date.now()) {
   if (!view) return sections
   const titles = { session: '5-Hour Usage Limit', five_hour: '5-Hour Usage Limit', weekly: 'Weekly Usage Limit', monthly: 'Monthly Usage Limit', credit_limit: 'Monthly Credit Limit' }
@@ -161,8 +180,14 @@ export function withT3Windows(sections, view, now = Date.now()) {
     const status = t3WindowStatus(window, now)
     const expired = status === 'expired'
     const section = byKey.get(key)
-    if (expired || !section) {
-      return { key, status: 'expired', title: section?.title || titles[key] || key, remaining: null, usedPercent: null, percent: null, remainingLabel: 'Unavailable', resetLabel: null, note: NOTES.expired }
+    const title = section?.title || titles[key] || key
+    if (expired) return expiredWindow({ key, title }, t3LastKnown(view, window), NOTES.expired)
+    if (!section?.remainingLabel) {
+      return {
+        ...section, key, title, status: 'missing', observedAt: window.observed_at,
+        remaining: null, remainingPercent: null, percent: null, usedPercent: null,
+        remainingLabel: 'Unavailable', resetLabel: section?.resetLabel ?? null, relativeLabel: null, note: NOTES.missing,
+      }
     }
     return { ...section, status, observedAt: window.observed_at, relativeLabel: formatRelativeReset(window.resets_at, now), note: NOTES[status] || null }
   })

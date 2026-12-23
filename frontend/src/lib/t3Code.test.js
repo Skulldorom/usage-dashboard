@@ -125,7 +125,7 @@ describe('provider card', () => {
   const window = (status, resets_at = FUTURE) => ({ status, resets_at, last_used_percent: 40 })
   const item = (windows, metrics, extra = {}) => ({
     config: { id: 7, provider: 'codex', label: 'main', source: 't3_code' },
-    latest: { status: 'healthy', summary: 'summary', metrics, raw: { t3_code: { message: null, connection_name: 'home', observed_at: PAST, imported_at: PAST, windows, ...extra } } },
+    latest: { status: 'healthy', summary: 'summary', metrics, raw: { t3_code: { state: 'current', message: null, connection_name: 'home', observed_at: PAST, imported_at: PAST, windows, ...extra } } },
     health: { status: 'healthy', is_stale: false }, alerts: [], alert_state: 'normal',
   })
   const metrics = [
@@ -157,7 +157,9 @@ describe('provider card', () => {
     expect(output).toContain('Claude Code')
     expect(output).toContain('75% left')
     expect(output).toContain('Stale: last known value.')
-    expect(output).toContain('This window has reset.')
+    // The reset weekly window keeps its last known 42% used, dimmed and labelled once.
+    expect(output).toContain('Weekly Usage Limit 58% left Last known · Awaiting refresh')
+    expect(output.match(/Last known · Awaiting refresh/g)).toHaveLength(1)
     expect(output).toContain('Weekly Usage Limit · Opus')
     expect(output).toContain('70% left')
     expect(output).toContain('Subscription commitment: 100.00 USD / month')
@@ -191,12 +193,13 @@ describe('provider card', () => {
     expect(output).not.toContain('latest refresh failed')
   })
 
-  it('never shows a reset window as a value, even when the page stayed open', () => {
-    const view = { windows: { session: window('current', PAST), weekly: window('expired', PAST) } }
+  it('never shows a reset window as a current value, even when the page stayed open', () => {
+    const view = { state: 'current', windows: { session: window('current', PAST), weekly: window('expired', PAST) } }
     const sections = withT3Windows(codexLimitSections(metrics), view)
-    expect(sections.map((section) => [section.key, section.remaining, section.remainingLabel])).toEqual([
-      ['session', null, 'Unavailable'],
-      ['weekly', null, 'Unavailable'],
+    // Only the last known value is kept, with no share, reset time or pace input.
+    expect(sections.map((section) => [section.key, section.status, section.retained, section.remaining, section.usedPercent, section.resetAt, section.remainingLabel])).toEqual([
+      ['session', 'expired', true, null, null, null, '60% left'],
+      ['weekly', 'expired', true, null, null, null, '60% left'],
     ])
     expect(text(render(UsageCard, { item: item(view.windows, metrics) }))).not.toMatch(/\d+% remaining/)
   })

@@ -15,7 +15,7 @@ import QuotaBar, { QuotaPaceDetails } from '../components/QuotaBar.jsx'
 import { DEFAULT_DISPLAY_OPTIONS as DEFAULT_DISPLAY, useDisplayOptions } from '../lib/displayPreferences.js'
 import { providerAccent } from '../lib/providerTheme.js'
 import { parseTimestamp } from '../lib/quotaPacing.js'
-import { formatResetTime } from '../lib/usageFormat.js'
+import { LAST_KNOWN_NOTE, formatResetTime } from '../lib/usageFormat.js'
 import { DEFAULT_RANGE, RANGE_OPTIONS, compactNumber, formatMoney, providerNameWithLabel, rangeToParams } from '../lib/analyticsFormat.js'
 import { currentQuotaWindows, nextExpiry, providerHealth } from '../lib/providerHealth.js'
 import { USAGE_READ_TIMEOUT_MS, USAGE_REFRESH_MS, useNow, useVisibleInterval } from '../lib/useClock.js'
@@ -72,7 +72,9 @@ export function QuotaWindow({ window, provider, displayOptions = DEFAULT_DISPLAY
   })
   const status = expired ? 'unavailable' : quotaStatus(window)
   const capacity = expired ? null : quotaCapacity(window.used_pct, window.remaining_pct)
-  const label = capacity ? quotaCapacityLabel(capacity) : 'Unavailable'
+  // A window that reset keeps its last known value, dimmed and without a pace.
+  const lastKnown = capacity ? null : window.last_known || null
+  const label = capacity ? quotaCapacityLabel(capacity) : lastKnown?.label ?? 'Unavailable'
   const tooltip = quotaTooltipLabel(window)
   const conflict = expired ? null : quotaConflictNote(window)
   const pace = expired ? null : window.pace || null
@@ -82,12 +84,12 @@ export function QuotaWindow({ window, provider, displayOptions = DEFAULT_DISPLAY
     ? providerAccent(provider, displayOptions.mode)
     : theme.palette[semantic].main
   return (
-    <Box className="usage-quota-window">
+    <Box className={`usage-quota-window${lastKnown ? ' metric-row-last-known' : ''}`}>
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <Typography variant="body2" sx={{ textTransform: 'capitalize', fontWeight: 600 }}>{window.label}</Typography>
         <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-          <Typography variant="body2">{label}</Typography>
-          <Chip size="small" color={STATUS_COLORS[status]} label={status} />
+          <Typography className="metric-value" variant="body2">{label}</Typography>
+          {!lastKnown && <Chip size="small" color={STATUS_COLORS[status]} label={status} />}
         </Stack>
       </Stack>
       {capacity && <QuotaBar
@@ -99,6 +101,15 @@ export function QuotaWindow({ window, provider, displayOptions = DEFAULT_DISPLAY
         details={{ used: capacity.used, overage: capacity.overage }}
         sx={{ mt: 0.75 }}
       />}
+      {lastKnown && <QuotaBar
+        remaining={lastKnown.bar}
+        pace={null}
+        showPacing={false}
+        accent={barColor}
+        label={`${tooltip} (${LAST_KNOWN_NOTE})`}
+        sx={{ mt: 0.75 }}
+      />}
+      {lastKnown && <Typography className="last-known-note" variant="caption" sx={{ display: 'block', mt: 0.5 }}>{LAST_KNOWN_NOTE}</Typography>}
       <QuotaPaceDetails
         pace={capacity ? pace : null}
         showPacing={displayOptions.pacing}

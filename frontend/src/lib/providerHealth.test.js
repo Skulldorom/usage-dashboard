@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { currentAlerts, currentQuotaWindows, nextExpiry, providerHealth, quotaDisplay } from './providerHealth.js'
+import { overallUsageGroups } from './usageFormat.js'
 
 const NOW = Date.parse('2026-06-01T12:00:00Z')
 const MINUTE = 60_000
@@ -56,7 +57,8 @@ describe('directly polled providers', () => {
 
   it.each(Object.entries(READINGS))('%s does not stay live after its deadline, without any new response', (provider, metrics) => {
     const item = direct(provider, metrics)
-    expect(providerHealth(item, NOW + 114 * MINUTE).level).toBe(metrics.some((entry) => entry.value === at(HOUR)) ? 'unavailable' : 'live')
+    // A reset window keeps its last known value, so the card awaits a refresh instead of failing.
+    expect(providerHealth(item, NOW + 114 * MINUTE).level).toBe(metrics.some((entry) => entry.value === at(HOUR)) ? 'degraded' : 'live')
     expect(providerHealth(item, NOW + 116 * MINUTE).level).not.toBe('live')
   })
 
@@ -140,21 +142,27 @@ describe('direct quota windows', () => {
     const later = NOW + 11 * MINUTE
     const { sections } = quotaDisplay(item, later)
     expect(sections.map(({ key, status, remaining }) => [key, status, remaining])).toEqual([['session', 'expired', null], ['weekly', 'current', 70]])
+    // The reset window shows its last known value, for display only.
+    expect(sections[0]).toMatchObject({ retained: true, remainingLabel: '40% left', bar: 40, usedPercent: null, resetLabel: null, note: 'Last known · Awaiting refresh' })
     const result = providerHealth(item, later)
     expect(result).toMatchObject({ level: 'degraded', title: 'Partly out of date' })
-    expect(result.windows).toEqual([{ title: '5-Hour Usage Limit', note: 'Has reset; waiting for a new reading' }])
+    expect(result.windows).toEqual([{ title: '5-Hour Usage Limit', note: 'Has reset; last known value shown until a new reading' }])
   })
 
-  it('has nothing left once every window reset', () => {
+  it('awaits a refresh with only last known values once every window reset', () => {
     const item = codex()
     item.latest.metrics.push(metric('resource_groups', [{ model: 'general' }]), metric('reset_credits_available', 0))
-    expect(providerHealth(item, NOW + 49 * HOUR).level).toBe('unavailable')
+    item.health.fresh_until = at(50 * HOUR)
+    expect(providerHealth(item, NOW + 49 * HOUR)).toMatchObject({ level: 'degraded', title: 'Awaiting refresh', critical: null })
+    expect(quotaDisplay(item, NOW + 49 * HOUR).sections.every((section) => section.retained && section.status === 'expired')).toBe(true)
+    // An overdue reading is a polling problem, which old values must not hide.
+    expect(providerHealth(item, NOW + 51 * HOUR).level).toBe('unavailable')
   })
 
   it('covers windows that have no section of their own', () => {
     const item = codex()
     item.latest.metrics.push(metric('review_session_remaining_percent', 10, '%'), metric('review_session_reset_at', at(MINUTE)))
-    expect(providerHealth(item, NOW + 2 * MINUTE).windows).toEqual([{ title: 'Review session', note: 'Has reset; waiting for a new reading' }])
+    expect(providerHealth(item, NOW + 2 * MINUTE).windows).toEqual([{ title: 'Review session', note: 'Has reset; last known value shown until a new reading' }])
   })
 
   it('ignores a reset time that was already past when it was reported', () => {
@@ -223,7 +231,7 @@ describe('what expires between two reads', () => {
     const item = direct('firecrawl', [metric('usage_percent', 99, '%'), metric('plan_credits', 500), metric('billing_period_end', at(MINUTE))], { alerts: [alert('usage_percent', 'critical')] })
     expect(currentAlerts(item, NOW).state).toBe('critical')
     expect(currentAlerts(item, NOW + MINUTE).state).toBe('normal')
-    expect(providerHealth(item, NOW + MINUTE).level).toBe('unavailable')
+    expect(providerHealth(item, NOW + MINUTE)).toMatchObject({ level: 'degraded', title: 'Awaiting refresh' })
   })
 
   it('follows each source: T3 Code readings also age, Claude Code quota only resets', () => {
@@ -328,10 +336,17 @@ describe('T3 Code', () => {
     expect(result.windows.map(({ title }) => title)).toEqual(['Weekly Usage Limit', 'Monthly Usage Limit'])
   })
 
-  it('is unavailable when every window expired, and recovers with a new reading', () => {
+  it('awaits a refresh when every window expired, and recovers with a new reading', () => {
     const past = { resets_at: at(-HOUR) }
-    expect(providerHealth(t3({ session: window('expired', past) }, { state: 'expired', message: 'Reset' }, health('stale')), NOW).level).toBe('unavailable')
-    expect(providerHealth(t3({ session: window('current') }), NOW).level).toBe('live')
+    const reset = t3({ session: window('expired', past) }, { state: 'expired', message: 'Reset' }, health('stale'))
+    expect(providerHealth(reset, NOW)).toMatchObject({ level: 'degraded', title: 'Awaiting refresh', critical: null })
+    expect(quotaDisplay(reset, NOW).sections[0]).toMatchObject({ status: 'expired', retained: true, remainingLabel: '60% left', bar: 60 })
+    const fresh = providerHealth(t3({ session: window('current') }), NOW)
+    expect(fresh.level).toBe('live')
+    // Without a last known value nothing is left to show.
+    const empty = t3({ session: window('expired', { ...past, last_used_percent: null }) }, { state: 'expired', message: 'Reset' }, health('stale'))
+    expect(providerHealth(empty, NOW).level).toBe('unavailable')
+    expect(quotaDisplay(empty, NOW).sections[0]).toMatchObject({ retained: false, remainingLabel: 'Unavailable', bar: null })
   })
 
   it.each([['disconnected', 'error'], ['account_changed', 'error'], ['unconfirmed', 'error'], ['offline', 'stale']])('keeps the action for %s visible, with or without a reading', (state, status) => {
@@ -360,7 +375,35 @@ describe('T3 Code', () => {
     expect(result).toMatchObject({ level: 'degraded', title: 'Partly out of date' })
     expect(result.windows).toEqual([{ title: 'Weekly Usage Limit · Opus', note: 'Out of date, last changed or reported 13 minutes ago' }])
     expect(currentAlerts(item, later).state).toBe('normal')
-    expect(providerHealth(item, NOW + 3 * HOUR).level).toBe('unavailable')
+    expect(providerHealth(item, NOW + 3 * HOUR)).toMatchObject({ level: 'degraded', title: 'Awaiting refresh' })
+    expect(currentQuotaWindows(item, [], NOW + 3 * HOUR).map(({ used_pct, pace }) => [used_pct, pace])).toEqual([[null, null], [null, null], [null, null]])
+  })
+
+  // Skulldorom/usage-dashboard#317: a window listed without a value is missing.
+  it.each([['current', 'degraded'], ['stale', 'unavailable']])('never shows a %s window without a value as live or reset', (status) => {
+    const item = t3({ session: window(status) })
+    item.latest.metrics = [metric('session_remaining_percent', null, '%'), metric('session_reset_at', at(3 * HOUR))]
+    const [section] = quotaDisplay(item, NOW).sections
+    expect(section).toMatchObject({ status: 'missing', remainingLabel: 'Unavailable', usedPercent: null })
+    expect(section.retained).toBeFalsy()
+    const result = providerHealth(item, NOW)
+    expect(result.level).not.toBe('live')
+    expect(result).toMatchObject({ level: 'unavailable', title: 'No usable data' })
+  })
+
+  it('calls a listed window without metrics missing, not reset, until T3 Code says it reset', () => {
+    const item = t3({ session: window('current'), weekly: window('current') })
+    item.latest.metrics = item.latest.metrics.filter(({ label }) => !label.startsWith('weekly_'))
+    expect(quotaDisplay(item, NOW).sections.map(({ key, status }) => [key, status])).toEqual([['session', 'current'], ['weekly', 'missing']])
+    expect(providerHealth(item, NOW)).toMatchObject({ level: 'degraded', title: 'Incomplete' })
+  })
+
+  it('calls a Claude window listed without a value missing, so the card is not live', () => {
+    const item = t3({ five_hour: window('current'), weekly: window('current') })
+    item.config.provider = 'claude_code'
+    item.latest.metrics = [metric('five_hour_used_percent', 40, '%'), metric('five_hour_reset_at', at(3 * HOUR))]
+    expect(quotaDisplay(item, NOW).sections.map(({ status }) => status)).toEqual(['current', 'missing'])
+    expect(providerHealth(item, NOW).level).toBe('degraded')
   })
 
   it('is not live without the source details', () => {
@@ -463,5 +506,132 @@ describe('quota bars show remaining capacity', () => {
 
   it('fills the OpenCode Go USD fallback by the share of the limit left', () => {
     expect(bars('opencode-go', [metric('monthly_remaining', 15, 'USD'), metric('monthly_limit', 60, 'USD')])).toEqual([25])
+  })
+})
+
+describe('last known values of reset windows', () => {
+  const alert = (name, state) => ({ metric: name, value: 3, unit: '%', alert_state: state })
+  const reset = at(MINUTE)
+  const later = NOW + 2 * MINUTE
+  const codexAt = (remaining, extra = {}) => direct('codex', [
+    metric('session_remaining_percent', remaining, '%'), metric('session_reset_at', reset),
+    metric('weekly_remaining_percent', 70, '%'), metric('weekly_reset_at', at(48 * HOUR)),
+  ], extra)
+
+  it.each([
+    ['codex', [metric('session_remaining_percent', 0, '%'), metric('session_reset_at', reset)], '0% left', 0],
+    ['codex', [metric('session_remaining_percent', 100, '%'), metric('session_reset_at', reset)], '100% left', 100],
+    ['minimax', [metric('five_hour_used_percent', 0, '%'), metric('five_hour_reset_at', reset)], '100% left', 100],
+    ['opencode-go', [metric('five_hour_used_percent', 100, '%'), metric('five_hour_reset_at', reset)], '0% left', 0],
+  ])('keeps a valid %s reading at either end as a value', (provider, metrics, label, bar) => {
+    const [section] = quotaDisplay(direct(provider, metrics), later).sections
+    expect(section).toMatchObject({ status: 'expired', retained: true, remainingLabel: label, bar, usedPercent: null, remaining: null, resetAt: null, pace: expect.objectContaining({ reason: 'expired' }) })
+  })
+
+  it('says unavailable for a reset window that had no value', () => {
+    const item = direct('codex', [metric('session_remaining_percent', null, '%'), metric('session_reset_at', reset)])
+    expect(quotaDisplay(item, later).sections[0]).toMatchObject({ status: 'expired', retained: false, remainingLabel: 'Unavailable', bar: null })
+    expect(providerHealth(item, later).level).toBe('unavailable')
+  })
+
+  it('keeps each window on its own: a current sibling stays live and paced', () => {
+    const { sections } = quotaDisplay(codexAt(40), later)
+    expect(sections.map(({ key, status, retained, remainingLabel }) => [key, status, Boolean(retained), remainingLabel]))
+      .toEqual([['session', 'expired', true, '40% left'], ['weekly', 'current', false, '70% left']])
+    expect(sections[1].pace.reason).not.toBe('expired')
+  })
+
+  it('never alerts, paces or counts in summaries with a last known value', () => {
+    const item = codexAt(3, { alerts: [alert('session_remaining_percent', 'critical')] })
+    expect(currentAlerts(item, NOW).state).toBe('critical')
+    expect(currentAlerts(item, later)).toMatchObject({ state: 'normal', historical: [expect.objectContaining({ metric: 'session_remaining_percent' })] })
+    const [session] = currentQuotaWindows(item, [], later)
+    expect(session).toMatchObject({ used_pct: null, remaining_pct: null, pace: null, reset_at: null, is_expired: true, last_known: { bar: 3, label: '3% left' } })
+    expect(overallUsageGroups([item], later).percent.metrics.map(({ label }) => label)).not.toContain('session remaining percent')
+  })
+
+  it('is replaced by a fresh reading at once', () => {
+    const fresh = codexAt(90)
+    fresh.latest.metrics[1].value = at(5 * HOUR)
+    fresh.latest.checked_at = at(2 * MINUTE)
+    expect(quotaDisplay(fresh, later).sections[0]).toMatchObject({ status: 'current', remainingLabel: '90% left', usedPercent: 10 })
+    expect(quotaDisplay(fresh, later).sections[0].retained).toBeUndefined()
+  })
+
+  describe('health precedence', () => {
+    const allReset = (extra) => direct('codex', [metric('session_remaining_percent', 40, '%'), metric('session_reset_at', reset)], extra)
+
+    it('is yellow while simply awaiting the reading after a reset', () => {
+      expect(providerHealth(allReset(), later)).toMatchObject({ level: 'degraded', title: 'Awaiting refresh', critical: null, problem: null })
+    })
+
+    it('stays red for a failing refresh, a credential problem or a disabled provider', () => {
+      const failing = allReset({ health: health('stale', { latest_error: 'Provider request timed out', latest_error_details: { category: 'timeout' } }) })
+      expect(providerHealth(failing, later).level).toBe('unavailable')
+      const auth = allReset({ health: health('stale', { latest_error: 'Unauthorized', latest_error_details: { category: 'authentication', message: 'Unauthorized' } }) })
+      expect(providerHealth(auth, later)).toMatchObject({ level: 'unavailable', critical: expect.any(String) })
+      const disabled = allReset()
+      disabled.config.is_enabled = false
+      expect(providerHealth(disabled, later).level).toBe('unavailable')
+      const expiredHealth = allReset({ health: health('error') })
+      expect(providerHealth(expiredHealth, later).level).toBe('unavailable')
+    })
+
+    const t3Item = (state, extra = {}) => ({
+      config: { id: 4, provider: 'codex', source: 't3_code', is_enabled: true },
+      latest: { status: 'expired', metrics: [], raw: { t3_code: { state, message: 'Reset', windows: { session: { status: 'expired', last_used_percent: 25, resets_at: at(-HOUR), observed_at: at(-2 * HOUR) } }, ...extra } } },
+      health: health('stale'),
+    })
+
+    it.each(['expired', 'stale', 'partly_stale'])('is yellow for T3 Code in the %s state', (state) => {
+      expect(providerHealth(t3Item(state), NOW)).toMatchObject({ level: 'degraded', title: 'Awaiting refresh' })
+      expect(quotaDisplay(t3Item(state), NOW).sections[0]).toMatchObject({ retained: true, remainingLabel: '75% left' })
+    })
+
+    it.each(['offline', 'paused', 'failed', 'unavailable'])('stays red for T3 Code when it is %s, with the value still shown', (state) => {
+      expect(providerHealth(t3Item(state), NOW).level).toBe('unavailable')
+      expect(quotaDisplay(t3Item(state), NOW).sections[0].retained).toBe(true)
+    })
+
+    it.each(['account_changed', 'unconfirmed', 'disconnected'])('shows no last known value from another or unconfirmed T3 Code account (%s)', (state) => {
+      const item = t3Item(state, { needs_action: true })
+      expect(quotaDisplay(item, NOW).sections[0]).toMatchObject({ retained: false, remainingLabel: 'Unavailable', bar: null })
+      expect(providerHealth(item, NOW).level).toBe('unavailable')
+    })
+
+    it('never lets a last known value hide a missing window, a partial answer or a rejected report', () => {
+      const mixed = direct('codex', [metric('session_remaining_percent', 40, '%'), metric('session_reset_at', reset), metric('weekly_remaining_percent', null, '%'), metric('weekly_reset_at', at(48 * HOUR))])
+      expect(quotaDisplay(mixed, later).sections.map(({ status }) => status)).toEqual(['expired', 'missing'])
+      expect(providerHealth(mixed, later)).toMatchObject({ level: 'unavailable', title: 'No usable data' })
+      const partial = allReset({ health: health('healthy', { is_partial: true }) })
+      expect(providerHealth(partial, later).level).toBe('unavailable')
+      const rejected = direct('claude_code', [], { health: health('stale') })
+      rejected.latest.raw = { collector: { state: 'expired', connection: 'connected', incomplete: true, windows: { five_hour: { status: 'expired', resets_at: at(-HOUR), last_used_percent: 10 } } } }
+      expect(providerHealth(rejected, NOW).level).toBe('unavailable')
+    })
+
+    it.each([[undefined], ['not_a_state'], [42]])('shows no last known value from T3 Code without an established binding state (%s)', (state) => {
+      const item = t3Item('expired')
+      item.latest.raw.t3_code.state = state
+      expect(quotaDisplay(item, NOW).sections[0]).toMatchObject({ retained: false, remainingLabel: 'Unavailable' })
+      expect(providerHealth(item, NOW).level).toBe('unavailable')
+    })
+
+    it('shows no last known Claude value for a T3 Code source without its binding view', () => {
+      const item = direct('claude_code', [metric('five_hour_used_percent', 30, '%'), metric('five_hour_reset_at', reset)])
+      item.config.source = 't3_code'
+      expect(quotaDisplay(item, later).sections[0]).toMatchObject({ status: 'expired', retained: false, remainingLabel: 'Unavailable' })
+      item.config.source = 'direct'
+      expect(quotaDisplay(item, later).sections[0]).toMatchObject({ retained: true, remainingLabel: '70% left' })
+    })
+
+    it('stays red for a collector that went offline', () => {
+      const item = direct('claude_code', [], { health: health('stale') })
+      item.latest.raw = { collector: { state: 'collector_offline', connection: 'offline', windows: { five_hour: { status: 'expired', resets_at: at(-HOUR), last_used_percent: 10 } } } }
+      expect(quotaDisplay(item, NOW).sections[0]).toMatchObject({ retained: true, remainingLabel: '90% left' })
+      expect(providerHealth(item, NOW).level).toBe('unavailable')
+      item.latest.raw.collector = { state: 'expired', connection: 'connected', windows: item.latest.raw.collector.windows }
+      expect(providerHealth(item, NOW)).toMatchObject({ level: 'degraded', title: 'Awaiting refresh' })
+    })
   })
 })

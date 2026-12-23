@@ -9,8 +9,8 @@ usage on the card can be trusted, not how much of a quota is used.
 | --- | --- |
 | Green, pulsing | Every reported reading is current. |
 | Green, still | Nothing is wrong, but no new reading is arriving. Only the Claude Code collector, for example while it is idle. |
-| Yellow | A usable reading remains, but something is stale, partial, uncertain, or failing. |
-| Red | No usable reading remains, or none has arrived yet. |
+| Yellow | A usable reading remains, but something is stale, partial, uncertain, or failing; or every window has reset and only its last known value is shown (**Awaiting refresh**). |
+| Red | No usable reading remains, or none has arrived yet, or a source problem prevents a new one. |
 
 Hover over the dot, focus it with the keyboard, or tap it for the source, the last
 successful update, failures, affected quota windows, and what to do. A tap or click
@@ -25,11 +25,21 @@ does not pulse when your system asks for reduced motion.
   Claude Code report, and the last quota change separately. It turns yellow when
   quota has not changed for 6 hours, a window resets, or the collector goes offline.
 - A window that the provider reports without its usage is missing, and makes the dot
-  yellow (**Incomplete**). A window that the provider does not report at all is taken as
+  yellow (**Incomplete**). This includes a window that T3 Code, or the collector,
+  lists without a value; only a reported reset time or status makes a window reset. A window that the provider does not report at all is taken as
   not part of your plan, because nothing tells the two apart.
-- A quota window that has reset loses its value until a new reading arrives, for
-  every source. When all windows have reset, the dot is red. An alert for such a
-  window is listed as last known and no longer highlights the card.
+- A quota window that has reset keeps its last known percentage and bar until a new
+  reading arrives, for every source. They are dimmed and labelled **Last known ·
+  Awaiting refresh**, with no reset time or pace, because they describe the window
+  that ended: they never raise alerts, count in summaries, feed pacing, or make the
+  card live. A window with no earlier value reads **Unavailable**; a 0% or 100%
+  reading is a value. When every reported window has reset and a new reading is
+  simply due, the dot is yellow (**Awaiting refresh**). It stays red when a window
+  is missing, the answer was partial, a direct reading is overdue, the refresh is
+  failing, the source is offline, paused or disabled, or something needs you. A T3
+  Code binding shows a last known value only while its state establishes the bound
+  account (not when it changed, is unconfirmed, disconnected, or reports no known state). An
+  alert for such a window is listed as last known and no longer highlights the card.
 - Problems that need you, such as a rejected credential or a changed account, also
   stay visible on the card.
 

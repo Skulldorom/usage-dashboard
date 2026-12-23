@@ -38,7 +38,9 @@ import {
   formatMetricLabel,
   formatMetricRowLabel,
   formatMetricValue,
+  LAST_KNOWN_NOTE,
   inResetWindow,
+  isLastKnownMetric,
   metricPercent,
   numericMetric,
   overallUsageGroups,
@@ -453,9 +455,19 @@ function withoutProblem(summary, problem) {
   return summary;
 }
 
-function QuotaSection({ section, displayName, accent, showPacing, now }) {
+function LastKnownNote() {
   return (
-    <Box className="metric-row">
+    <Typography className="last-known-note" variant="caption" sx={{ display: "block", mt: 0.75 }}>
+      {LAST_KNOWN_NOTE}
+    </Typography>
+  );
+}
+
+function QuotaSection({ section, displayName, accent, showPacing, now }) {
+  // A reset window's last known value is history: dimmed, with no pace or reset time.
+  const pace = section.retained ? null : section.pace;
+  return (
+    <Box className={`metric-row${section.retained ? " metric-row-last-known" : ""}`}>
       <Stack
         className="metric-header"
         direction="row"
@@ -474,24 +486,24 @@ function QuotaSection({ section, displayName, accent, showPacing, now }) {
       {typeof section.bar === "number" && (
         <QuotaBar
           remaining={section.bar}
-          pace={section.pace}
+          pace={pace}
           showPacing={showPacing}
           accent={accent}
           now={now}
-          label={`${displayName} · ${section.title}: ${section.remainingLabel}`}
+          label={`${displayName} · ${section.title}: ${section.remainingLabel}${section.retained ? ` (${LAST_KNOWN_NOTE})` : ""}`}
           details={{ used: section.usedPercent, overage: section.usedPercent > 100 ? section.usedPercent - 100 : 0 }}
           sx={{ mt: 1 }}
         />
       )}
       <QuotaPaceDetails
         // A window without a value has nothing to pace.
-        pace={typeof section.bar === "number" ? section.pace : null}
+        pace={typeof section.bar === "number" ? pace : null}
         showPacing={showPacing}
         now={now}
         resetLabel={section.resetLabel}
         relativeLabel={section.relativeLabel}
       />
-      {section.note && (
+      {section.retained ? <LastKnownNote /> : section.note && (
         <Typography
           variant="caption"
           color="text.secondary"
@@ -531,6 +543,10 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
   // Reset credits are shown in the header, never as a usage row.
   const credits = resetCredits(item, now);
   const listMetrics = quotaMetrics.filter(({ label }) => !isResetCreditMetric(config.provider, label));
+  // Plain metrics of a reset window keep their last known value; the label is shown once.
+  const firstLastKnown = listMetrics.find((metric) => isLastKnownMetric(metric, resetPrefixes))?.label;
+  // Firecrawl's credits belong to its billing period, the only window it reports.
+  const firecrawlLastKnown = Boolean(firecrawlComposite) && resetPrefixes.length > 0;
   // Keyed by the provider, not the source: the same account looks the same
   // whether it arrives directly, from the collector or from T3 Code.
   const accent = providerAccent(config.provider, displayOptions.mode, { enabled: displayOptions.providerColors });
@@ -610,8 +626,8 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
           </Typography>
         ))}
         <Stack>
-          {firecrawlComposite && resetPrefixes.length === 0 ? (
-            <Box className="metric-row">
+          {firecrawlComposite ? (
+            <Box className={`metric-row${firecrawlLastKnown ? " metric-row-last-known" : ""}`}>
               <Stack
                 className="metric-header"
                 direction="row"
@@ -627,10 +643,11 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
               </Stack>
               <GraphProgress
                 value={firecrawlComposite.percent}
-                title={`${displayName} · ${firecrawlComposite.label}: ${firecrawlComposite.value}`}
+                title={`${displayName} · ${firecrawlComposite.label}: ${firecrawlComposite.value}${firecrawlLastKnown ? ` (${LAST_KNOWN_NOTE})` : ""}`}
                 accent={accent}
                 sx={{ mt: 1 }}
               />
+              {firecrawlLastKnown && <LastKnownNote />}
             </Box>
           ) : (
             <>
@@ -657,12 +674,13 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
               )}
               {/* A breakdown, such as usage per model, is not a single value. */}
               {listMetrics.filter(({ value }) => value === null || typeof value !== "object").map((metric) => {
-                const reset = inResetWindow(metric.label, resetPrefixes);
+                const lastKnown = isLastKnownMetric(metric, resetPrefixes);
+                const reset = inResetWindow(metric.label, resetPrefixes) && !lastKnown;
                 const percent = reset ? null : metricPercent(metric, config.provider);
                 const value = reset ? "Unavailable" : formatMetricValue(metric, config.provider, percent);
                 const bar = reset ? null : metricBarPercent(metric, config.provider);
                 return (
-                  <Box className="metric-row" key={metric.label}>
+                  <Box className={`metric-row${lastKnown ? " metric-row-last-known" : ""}`} key={metric.label}>
                     <Stack
                       className="metric-header"
                       direction="row"
@@ -679,11 +697,12 @@ export function UsageCard({ item, icon, disambiguate, now = Date.now(), displayO
                     {bar !== null && (
                       <GraphProgress
                         value={bar}
-                        title={`${displayName} · ${formatMetricRowLabel(metric.label, config.provider)}: ${value}`}
+                        title={`${displayName} · ${formatMetricRowLabel(metric.label, config.provider)}: ${value}${lastKnown ? ` (${LAST_KNOWN_NOTE})` : ""}`}
                         accent={accent}
                         sx={{ mt: 1 }}
                       />
                     )}
+                    {metric.label === firstLastKnown && <LastKnownNote />}
                   </Box>
                 );
               })}
