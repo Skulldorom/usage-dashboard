@@ -1,9 +1,9 @@
 # API reference
 
 All paths below are relative to `/api/v1`. Admin sessions are allowed; API token
-requests need the scope noted by each group. A request that uses the browser's session
-cookie and is not a `GET` also needs the header `X-Usage-Dashboard-Client: web`,
-otherwise the answer is `403`. See [Authentication](/configuration/authentication) for
+requests need the scope noted by each group. The browser's session cookie only counts in
+requests with the header `X-Usage-Dashboard-Client`: `web` for the cookie of plain HTTP,
+`web-secure` for the one of HTTPS. See [Authentication](/configuration/authentication) for
 sessions and scripted logins.
 
 ## Application metadata

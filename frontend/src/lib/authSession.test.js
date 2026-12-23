@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api.js'
-import { RECHECK_INTERVAL_MS, RENEW_INTERVAL_MS, RETRY_MIN_MS, createAuthSession } from './authSession.js'
+import { MAX_RETRIES, RECHECK_INTERVAL_MS, RENEW_INTERVAL_MS, RETRY_MIN_MS, createAuthSession } from './authSession.js'
 
 const LEGACY_KEY = 'usage_dashboard_admin_session_token'
 const STATUS = { is_configured: true, setup_required: false, app_version: 'v1.0.0' }
@@ -304,6 +304,20 @@ describe('login and logout', () => {
     expect(phase(session)).toBe('unauthenticated')
   })
 
+  it('is not signed in before the backend confirmed it, and recovers by itself', async () => {
+    const [session, other] = [await openTab(), await openTab()]
+    const unreachable = () => { throw new TypeError('Failed to fetch') }
+    await session.signIn(async () => {
+      await api.login({ password: 'x' })
+      backend.override['/auth/status'] = unreachable
+    })
+    expect(phase(session)).toBe('unavailable')
+    expect(phase(other)).not.toBe('authenticated')
+    backend.override = {}
+    await vi.advanceTimersByTimeAsync(RETRY_MIN_MS)
+    expect([phase(session), phase(other)]).toEqual(['authenticated', 'authenticated'])
+  })
+
   it('stores nothing that scripts could read', async () => {
     const session = await openTab()
     await session.signIn(() => api.login({ password: 'x' }))
@@ -341,6 +355,69 @@ describe('several tabs', () => {
     backend.sessions.clear()
     await vi.advanceTimersByTimeAsync(RECHECK_INTERVAL_MS)
     expect(phase(session)).toBe('authenticated')
+    setVisible(true)
+    await flush()
+    expect(phase(session)).toBe('unauthenticated')
+  })
+})
+
+describe('outages', () => {
+  const statuses = () => backend.count('/auth/status')
+  const outage = () => {
+    for (const path of ['/auth/status', '/auth/session/renew', '/usage']) {
+      backend.override[path] = () => new Response('', { status: 502 })
+    }
+  }
+
+  it.each([true, false])('an open tab asks again once the backend is back (session valid: %s)', async (valid) => {
+    givenSession()
+    const session = await openTab()
+    const renewals = backend.count('/auth/session/renew')
+    outage()
+    await api.usage().catch(() => {})
+    await vi.advanceTimersByTimeAsync(60 * 1000)
+    expect(phase(session)).toBe('authenticated')
+    if (!valid) backend.sessions.clear()
+    backend.override = {}
+    await vi.advanceTimersByTimeAsync(60 * 1000)
+    expect(phase(session)).toBe(valid ? 'authenticated' : 'unauthenticated')
+    // Then it is quiet, and none of this counted as activity.
+    const before = statuses()
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    expect(statuses()).toBe(before)
+    expect(backend.count('/auth/session/renew')).toBe(renewals)
+  })
+
+  it('stops asking after a while, until the user or the network returns', async () => {
+    givenSession()
+    const session = await openTab()
+    outage()
+    const before = statuses()
+    await api.usage().catch(() => {})
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000)
+    expect(statuses() - before).toBe(MAX_RETRIES)
+    window.dispatchEvent(new Event('pointerdown'))
+    await flush()
+    expect(statuses() - before).toBe(MAX_RETRIES + 1)
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000)
+    backend.sessions.clear()
+    backend.override = {}
+    window.dispatchEvent(new Event('online'))
+    await flush()
+    expect(phase(session)).toBe('unauthenticated')
+  })
+
+  it('does not ask from a hidden tab, but as soon as it is shown', async () => {
+    givenSession()
+    const session = await openTab()
+    outage()
+    await api.usage().catch(() => {})
+    setVisible(false)
+    const before = statuses()
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    expect(statuses()).toBe(before)
+    backend.sessions.clear()
+    backend.override = {}
     setVisible(true)
     await flush()
     expect(phase(session)).toBe('unauthenticated')

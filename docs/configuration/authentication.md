@@ -60,8 +60,9 @@ backend to use renewable sessions. In a custom Compose file also check for
 The session token is random, and the database stores only its hash. The browser
 receives it in a cookie that scripts cannot read (`HttpOnly`), that is not sent with
 requests from other sites (`SameSite=Strict`) and that is limited to the exact host.
-Requests that change something also need a header that other origins cannot send.
-API responses are marked `no-store`.
+The cookie only counts together with a header that other origins cannot send.
+API responses are marked `no-store`. Every session has a cookie name of its own, so tabs
+that log in and out at the same time cannot overwrite each other's cookie.
 
 | | HTTPS | Plain HTTP |
 | --- | --- | --- |
@@ -69,10 +70,11 @@ API responses are marked `no-store`.
 | Password and cookie on the network | Encrypted | **Readable and replaceable by anyone on the path** |
 
 Use HTTPS wherever you can. Plain HTTP is supported for trusted networks. If you must
-use it, consider shorter limits. The backend recognizes HTTPS from the `Origin` header
-that the browser sends when you sign in. No proxy configuration is needed, and
-`X-Forwarded-Proto` is not trusted for this. HTTP and HTTPS addresses of one
-installation keep separate logins.
+use it, consider shorter limits. The page itself tells the backend whether it reaches
+the API over HTTPS. No proxy configuration is needed, and `X-Forwarded-Proto` is not
+trusted for this. HTTP and HTTPS addresses of one installation keep separate logins: a
+cookie from plain HTTP is never accepted over HTTPS. Logging out over HTTPS also ends the
+HTTP login of that browser, but not the other way round.
 
 Browsers share cookies between all ports of a host. Over plain HTTP, another service
 on the same host name can therefore receive the cookie when you visit it, so run only
@@ -81,8 +83,8 @@ one host do not interfere, as long as each has its own `ENCRYPTION_KEY`.
 
 The cookie needs the frontend and API to belong to the same site. This is always the
 case with the shipped images. If you build with a `VITE_API_BASE_URL` on another
-origin, it must share the registrable domain (such as `usage.example.com` and
-`api.example.com`), and `BACKEND_CORS_ORIGINS` must list the frontend's exact origin;
+origin, it must use the same scheme and share the registrable domain (such as
+`https://usage.example.com` and `https://api.example.com`), and `BACKEND_CORS_ORIGINS` must list the frontend's exact origin;
 `*` does not allow browser logins. For the same reason you cannot log in when the
 dashboard is embedded in a page of an unrelated domain.
 
@@ -99,16 +101,18 @@ authenticating proxy.
   affected; revoke them in Settings.
 
 When the backend is unreachable or a proxy reports an error, the dashboard keeps your
-login and reconnects. It asks for the password only once the backend confirms that the
-session has ended.
+login and checks the session again by itself: first after 5 seconds, then less often, up
+to once a minute, for about a quarter of an hour. After that it checks when you use the
+page or the network returns. It asks for the password only once the backend confirms that
+the session has ended. These checks do not renew the session.
 
 At most 100 sessions are stored. Expired ones are removed at the next sign-in, and
 beyond the limit those closest to their end go first.
 
 ## Signing in from a script
 
-`POST /api/v1/auth/login` without the dashboard's `X-Usage-Dashboard-Client: web`
-header returns an `access_token` for `Authorization: Bearer`, as in earlier releases.
+`POST /api/v1/auth/login` without the dashboard's `X-Usage-Dashboard-Client` header
+returns an `access_token` for `Authorization: Bearer`, as in earlier releases.
 It has a fixed lifetime of `ADMIN_SESSION_EXPIRE_HOURS` (24 hours when not set) and is
 never extended. Prefer a [scoped API token](/configuration/api-tokens) where its scopes
 are sufficient.
@@ -121,7 +125,7 @@ it is invalid.
 | `GET /api/v1/auth/status` | Setup state, and whether the request has a valid admin session |
 | `POST /api/v1/auth/login` | Sign in with the admin password |
 | `POST /api/v1/auth/logout` | Revoke the session of the request |
-| `POST /api/v1/auth/session/renew` | Report activity |
+| `POST /api/v1/auth/session/renew` | Report activity. Has no effect on bearer tokens |
 | `POST /api/v1/auth/session/migrate` | Used once by the dashboard, see below |
 
 ## Updating from bearer-token sessions

@@ -1,4 +1,4 @@
-import { UNAUTHORIZED_EVENT, api as defaultApi, legacySessionToken } from '../api.js'
+import { UNAUTHORIZED_EVENT, UNREACHABLE_EVENT, api as defaultApi, legacySessionToken } from '../api.js'
 
 /**
  * Who is signed in, according to the backend. The session itself is an HttpOnly
@@ -9,6 +9,9 @@ import { UNAUTHORIZED_EVENT, api as defaultApi, legacySessionToken } from '../ap
  *   a request that was sent with an earlier session.
  * - `generation` counts sign-ins and sign-outs. An answer to a question asked
  *   before the last of them is out of date and is dropped.
+ * - Nobody is shown as signed in before the backend confirmed it. A question it
+ *   did not answer is asked again, a limited number of times, and then when the
+ *   user or the network comes back.
  * - Only a person using the page renews the session. Data requests never do.
  */
 
@@ -19,6 +22,8 @@ export const RENEW_INTERVAL_MS = 5 * 60 * 1000
 export const RECHECK_INTERVAL_MS = 30 * 1000
 export const RETRY_MIN_MS = 5 * 1000
 export const RETRY_MAX_MS = 60 * 1000
+/** Automatic retries in a row, about a quarter of an hour. */
+export const MAX_RETRIES = 18
 
 const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'wheel']
 
@@ -50,7 +55,11 @@ export function createAuthSession({
   let renewAfter = 0
   let checkedAt = -Infinity
   let retryTimer = null
-  let retryDelay = RETRY_MIN_MS
+  let retries = 0
+  /** The backend still owes an answer about the session. */
+  let unanswered = false
+  /** A sign-in succeeded, but the backend has not confirmed the cookie yet. */
+  let unconfirmed = false
   let tabs = null
 
   function set(patch) {
@@ -92,30 +101,49 @@ export function createAuthSession({
   }
 
   function scheduleRetry() {
+    unanswered = true
+    if (!running || retryTimer !== null || retries >= MAX_RETRIES) return
+    const delay = Math.min(RETRY_MIN_MS * 2 ** retries, RETRY_MAX_MS)
+    retries += 1
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      // A hidden page asks when the user returns to it.
+      if (document.visibilityState === 'visible') check()
+    }, delay)
+  }
+
+  function cancelRetry() {
     clearTimeout(retryTimer)
-    if (!running) return
-    retryTimer = setTimeout(() => check(), retryDelay)
-    retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS)
+    retryTimer = null
+  }
+
+  /** Something happened that makes a new series of retries worthwhile. */
+  function askAgain() {
+    retries = 0
+    return check()
   }
 
   /** Asks the backend whether the session is valid. Concurrent callers share one request. */
   function check({ quiet = false } = {}) {
     if (pending?.generation === generation) return pending.promise
-    clearTimeout(retryTimer)
+    cancelRetry()
     const asked = generation
     checkedAt = now()
     const promise = askBackend()
       .then((status) => {
         if (asked !== generation) return
-        retryDelay = RETRY_MIN_MS
+        cancelRetry()
+        retries = 0
+        unanswered = false
+        unconfirmed = false
         const lost = state.phase === 'authenticated' && !status.authenticated
         set({ phase: status.authenticated ? 'authenticated' : 'unauthenticated', status })
         if (lost && !quiet) announce()
       })
       .catch(() => {
-        // Nothing is known about the session, so a known state is kept.
-        if (asked !== generation || state.phase === 'authenticated' || state.phase === 'unauthenticated') return
-        set({ phase: 'unavailable' })
+        if (asked !== generation) return
+        // A known state is kept, unless a sign-in has just made it out of date.
+        if (state.phase === 'checking' || (state.phase === 'unauthenticated' && unconfirmed)) set({ phase: 'unavailable' })
         scheduleRetry()
       })
       .finally(() => {
@@ -143,31 +171,27 @@ export function createAuthSession({
 
   /** The page became visible again, possibly after hours in a suspended tab. */
   async function returned() {
-    if (await renew()) return
-    if (now() - checkedAt >= RECHECK_INTERVAL_MS) await check()
+    if (!unanswered && await renew()) return
+    if (unanswered ? retryTimer === null : now() - checkedAt >= RECHECK_INTERVAL_MS) await askAgain()
   }
 
   /**
-   * Runs a request that signs in, then confirms that the browser holds the cookie.
-   * Rejects when the request fails or the browser did not keep the cookie.
+   * Runs a request that signs in, then asks the backend whether the browser holds
+   * the cookie. Rejects when the request fails or the browser refused the cookie.
+   * Without an answer the phase becomes 'unavailable' until there is one.
    */
   async function signIn(submit) {
-    const started = generation
     await submit()
-    if (started !== generation) return check()
+    // The cookie applies to every tab, so each of them asks for itself.
     generation += 1
+    unconfirmed = true
+    renewAfter = now() + RENEW_INTERVAL_MS
+    announce()
     const confirming = generation
-    const status = await api.authStatus().catch(() => null)
-    if (confirming !== generation) return check()
-    if (status?.authenticated === false) {
+    await askAgain()
+    if (confirming === generation && state.phase === 'unauthenticated') {
       throw new Error('The password was accepted, but this browser did not keep the session cookie. Allow cookies for this address and try again.')
     }
-    generation += 1
-    legacy.clear()
-    renewAfter = now() + RENEW_INTERVAL_MS
-    set({ phase: 'authenticated', status: status ?? { ...state.status, setup_required: false } })
-    announce()
-    return undefined
   }
 
   /**
@@ -177,6 +201,9 @@ export function createAuthSession({
   async function signOut() {
     await api.logout()
     generation += 1
+    cancelRetry()
+    unanswered = false
+    unconfirmed = false
     legacy.clear()
     set({ phase: 'unauthenticated', signedOut: true })
     announce()
@@ -187,7 +214,16 @@ export function createAuthSession({
     const onUnauthorized = () => {
       if (state.phase === 'authenticated') check()
     }
-    const onActivity = () => { renew() }
+    const onUnreachable = () => {
+      if (state.phase === 'authenticated') scheduleRetry()
+    }
+    const onOnline = () => {
+      if (unanswered) askAgain()
+    }
+    const onActivity = () => {
+      if (!unanswered) renew()
+      else if (retryTimer === null && now() - checkedAt >= RECHECK_INTERVAL_MS) askAgain()
+    }
     const onVisible = () => {
       if (document.visibilityState === 'visible') returned()
     }
@@ -197,6 +233,8 @@ export function createAuthSession({
     const options = { capture: true, passive: true }
     running = true
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    window.addEventListener(UNREACHABLE_EVENT, onUnreachable)
+    window.addEventListener('online', onOnline)
     ACTIVITY_EVENTS.forEach((name) => window.addEventListener(name, onActivity, options))
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('pageshow', onPageShow)
@@ -214,18 +252,20 @@ export function createAuthSession({
     return () => {
       running = false
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+      window.removeEventListener(UNREACHABLE_EVENT, onUnreachable)
+      window.removeEventListener('online', onOnline)
       ACTIVITY_EVENTS.forEach((name) => window.removeEventListener(name, onActivity, options))
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('pageshow', onPageShow)
       tabs?.close()
       tabs = null
-      clearTimeout(retryTimer)
+      cancelRetry()
     }
   }
 
   return {
     start,
-    check,
+    check: askAgain,
     signIn,
     signOut,
     getState: () => state,

@@ -84,10 +84,11 @@ app.add_middleware(
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
     # Pydantic's default errors echo the offending input, sometimes the entire
-    # body. Provider configs and browser callbacks can contain OAuth secrets.
+    # body. That can contain passwords, one-time codes and OAuth secrets.
     path = request.url.path.removeprefix(settings.api_v1_prefix)
     if request.method in {"POST", "PATCH"} and (
-        path in {"/configs", "/t3-connections"} or path.startswith(("/configs/", "/codex/oauth/", "/t3-connections/"))
+        path in {"/configs", "/t3-connections"}
+        or path.startswith(("/auth/", "/configs/", "/codex/oauth/", "/t3-connections/"))
     ):
         return JSONResponse(
             status_code=422,

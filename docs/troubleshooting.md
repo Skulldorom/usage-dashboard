@@ -33,7 +33,7 @@ The frontend container proxies `/api` to the backend. Confirm:
 
 "This request did not come from the dashboard" means that the page is from before an
 update, or that a proxy removes the `X-Usage-Dashboard-Client` header. Reload the page
-first.
+first. The header must reach the backend with every request.
 
 ## Homepage widget returns 401/403
 

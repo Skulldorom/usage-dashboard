@@ -34,8 +34,7 @@ from app.core.auth import (
     require_scope,
     reset_admin_password,
     revoke_api_token_record,
-    session_invalid,
-    session_token,
+    session_tokens,
     set_session_cookie,
     setup_admin_password,
 )
@@ -650,13 +649,15 @@ async def _store_codex_config(session: AsyncSession, config: ProviderConfig, cre
 
 
 @router.get("/auth/status", response_model=AuthStatusRead)
-async def get_auth_status(token: str | None = Depends(session_token), session: AsyncSession = Depends(get_session)):
-    return {**await auth_status(session, token), "app_version": settings.app_version}
+async def get_auth_status(tokens: list[str] = Depends(session_tokens), session: AsyncSession = Depends(get_session)):
+    return {**await auth_status(session, tokens), "app_version": settings.app_version}
 
 
-def _signed_in(request: Request, response: Response, token: str, expires_at: datetime) -> AuthTokenRead:
+async def _signed_in(
+    request: Request, response: Response, session: AsyncSession, token: str, expires_at: datetime
+) -> AuthTokenRead:
     if is_browser_request(request):
-        set_session_cookie(request, response, token, expires_at)
+        await set_session_cookie(request, response, token, expires_at, session)
         return AuthTokenRead(token_type="cookie", expires_at=expires_at)
     return AuthTokenRead(access_token=token, expires_at=expires_at)
 
@@ -674,7 +675,7 @@ async def setup_auth(
     session: AsyncSession = Depends(get_session),
 ):
     created = await setup_admin_password(payload.code, payload.password, session, browser=is_browser_request(request))
-    return _signed_in(request, response, *created)
+    return await _signed_in(request, response, session, *created)
 
 
 @router.post(
@@ -690,14 +691,21 @@ async def login_auth(
     session: AsyncSession = Depends(get_session),
 ):
     created = await login_admin(payload.password, session, browser=is_browser_request(request))
-    return _signed_in(request, response, *created)
+    return await _signed_in(request, response, session, *created)
 
 
 @router.post("/auth/session/renew", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_admin_auth)])
-async def renew_auth_session(token: str | None = Depends(session_token), session: AsyncSession = Depends(get_session)):
-    """Report activity of the person using the dashboard. Nothing else renews a session."""
-    if token is None or not await renew_admin_session(token, session):
-        raise session_invalid()
+async def renew_auth_session(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    tokens: list[str] = Depends(session_tokens),
+    session: AsyncSession = Depends(get_session),
+):
+    """Report activity of the person using the dashboard. Nothing else renews a session.
+
+    The lifetime of a bearer token is fixed, so for one this changes nothing.
+    """
+    if credentials is None:
+        await renew_admin_session(tokens, session)
 
 
 @router.post("/auth/session/migrate", status_code=status.HTTP_204_NO_CONTENT)
@@ -739,7 +747,7 @@ async def complete_auth_reset(
     session: AsyncSession = Depends(get_session),
 ):
     created = await reset_admin_password(payload.code, payload.password, session, browser=is_browser_request(request))
-    return _signed_in(request, response, *created)
+    return await _signed_in(request, response, session, *created)
 
 
 @router.get("/api-tokens", response_model=list[ApiTokenRead], dependencies=[Depends(require_admin_auth)])

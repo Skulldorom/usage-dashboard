@@ -78,19 +78,34 @@ async function parseJsonResponse(res, path) {
  */
 export const UNAUTHORIZED_EVENT = 'usage-dashboard:unauthorized'
 
+/** A request got no answer from the backend: the network or a proxy failed. */
+export const UNREACHABLE_EVENT = 'usage-dashboard:unreachable'
+const GATEWAY_ERRORS = new Set([502, 503, 504])
+
+/**
+ * Proves to the backend that no other site forged the request, and tells it
+ * whether the browser accepts a Secure cookie from the API.
+ */
+const clientHeader = () => (new URL(API_BASE, globalThis.location?.href ?? 'http://localhost').protocol === 'https:' ? 'web-secure' : 'web')
+
 /** Signing in or moving a session answers 401 for its own reasons. */
 const SIGN_IN_PATHS = new Set(['/auth/setup', '/auth/login', '/auth/reset/complete', '/auth/session/migrate'])
 const SESSION_TIMEOUT_MS = 15000
 
 async function request(path, options = {}) {
   const { headers: optionHeaders = {}, ...fetchOptions } = options
+  const unreachable = () => window.dispatchEvent(new CustomEvent(UNREACHABLE_EVENT))
   const res = await fetch(`${V1}${path}`, {
     // Also sends the session cookie when VITE_API_BASE_URL is another origin.
     credentials: 'include',
     ...fetchOptions,
-    // The client header proves to the backend that no other site forged the request.
-    headers: { 'Content-Type': 'application/json', 'X-Usage-Dashboard-Client': 'web', ...optionHeaders },
+    headers: { 'Content-Type': 'application/json', 'X-Usage-Dashboard-Client': clientHeader(), ...optionHeaders },
+  }).catch((err) => {
+    // A request the page cancelled itself says nothing about the backend.
+    if (err?.name !== 'AbortError') unreachable()
+    throw err
   })
+  if (GATEWAY_ERRORS.has(res.status)) unreachable()
   if (res.status === 401 && !SIGN_IN_PATHS.has(path)) {
     window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
   }

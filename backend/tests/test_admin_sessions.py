@@ -28,7 +28,7 @@ PASSWORD = "correct horse battery staple"
 NEW_PASSWORD = "another correct password"
 RESET_CODE = "reset-code-fixture"
 PAGE = {"X-Usage-Dashboard-Client": "web", "Origin": "http://nas.lan:3000"}
-HTTPS_PAGE = {"X-Usage-Dashboard-Client": "web", "Origin": "https://usage.example.com"}
+HTTPS_PAGE = {"X-Usage-Dashboard-Client": "web-secure", "Origin": "https://usage.example.com"}
 DAY = timedelta(days=1)
 
 
@@ -185,7 +185,7 @@ async def test_explicit_legacy_setting_keeps_a_fixed_lifetime(db, clock, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_sign_in_outside_the_browser_keeps_its_bearer_contract(db, clock):
+async def test_sign_in_outside_the_browser_keeps_its_bearer_contract(db, clock, monkeypatch):
     async with browser({}) as script:
         response = await sign_in(script)
         assert "set-cookie" not in response.headers
@@ -194,9 +194,12 @@ async def test_sign_in_outside_the_browser_keeps_its_bearer_contract(db, clock):
         assert datetime.fromisoformat(body["expires_at"]) == clock.now + DAY
         script.headers["Authorization"] = f"Bearer {body['access_token']}"
         clock.advance(hours=23)
-        # Not even an explicit renewal gives a bearer token more time.
+        # An explicit renewal changes a bearer token's lifetime in neither direction.
+        monkeypatch.setattr(settings, "admin_session_idle_timeout_hours", 1)
         assert await renew(script) == 204
-        clock.advance(hours=1)
+        clock.now += timedelta(hours=1, microseconds=-1)
+        assert await is_signed_in(script)
+        clock.advance(microseconds=1)
         assert not await is_signed_in(script)
 
 
@@ -371,8 +374,9 @@ async def test_concurrent_resets_use_the_code_once(db, clock):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("page", "secure"), [(PAGE, False), (HTTPS_PAGE, True)])
 async def test_cookie_attributes_follow_the_scheme_of_the_page(db, page, secure):
-    # The proxy in front of the backend always speaks HTTP to it, and says so.
-    async with browser({**page, "X-Forwarded-Proto": "http" if secure else "https"}) as tab:
+    # A proxy may drop Origin, and what it says about the scheme is not trusted.
+    client = {"X-Usage-Dashboard-Client": page["X-Usage-Dashboard-Client"]}
+    async with browser({**client, "X-Forwarded-Proto": "http" if secure else "https"}) as tab:
         response = await sign_in(tab)
     assert "access_token" not in response.json()
     name, _, attributes = response.headers["set-cookie"].partition("=")
@@ -399,6 +403,114 @@ async def test_https_session_works_end_to_end(db, clock):
         assert not tab.cookies
 
 
+def _apply(jar, response):
+    """What a browser does with a response, whenever it arrives."""
+    jar.update({name: value for name, value in response.cookies.items()})
+    for header in response.headers.get_list("set-cookie"):
+        if "max-age=0" in header.lower():
+            jar.pop(header.partition("=")[0], None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", ["logout", "migration", "login"])
+async def test_a_late_response_does_not_disturb_a_newer_session(db, clock, late):
+    """Browsers apply cookies when a response arrives, so its place in time is not known."""
+    jar = {}
+
+    async def send(path, *, bearer=None, **kwargs):
+        async with browser() as tab:
+            tab.cookies.update(jar)
+            headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+            response = await tab.post(f"{API}{path}", headers=headers, **kwargs)
+            assert response.is_success, response.text
+            return response
+
+    async def login():
+        return await send("/auth/login", json={"password": PASSWORD})
+
+    if late == "logout":
+        _apply(jar, await login())
+        delayed = await send("/auth/logout")
+    elif late == "migration":
+        async with browser({}) as script:
+            legacy = (await sign_in(script)).json()["access_token"]
+        delayed = await send("/auth/session/migrate", bearer=legacy)
+        await send("/auth/logout", bearer=legacy)
+    else:
+        delayed = await login()
+        async with db.begin() as session:
+            await auth.delete_all_sessions(session)
+
+    _apply(jar, await login())
+    _apply(jar, delayed)
+    async with browser() as tab:
+        tab.cookies.update(jar)
+        assert await is_signed_in(tab)
+    # Logging out ends all of it, and no response that is still on its way undoes that.
+    _apply(jar, await send("/auth/logout"))
+    _apply(jar, delayed)
+    async with browser() as tab:
+        tab.cookies.update(jar)
+        assert not await is_signed_in(tab)
+    assert await count_sessions(db) == 0
+
+
+@pytest.mark.asyncio
+async def test_login_removes_cookies_of_ended_sessions_only(db, clock):
+    async with browser() as tab:
+        first = await sign_in(tab)
+        await sign_in(tab)
+        assert len(tab.cookies) == 2
+        # Both are live; one logout ends both.
+        assert (await tab.post(f"{API}/auth/logout")).status_code == 204
+        assert await count_sessions(db) == 0 and not tab.cookies
+        name, value = next(iter(first.cookies.items()))
+        tab.cookies.set(name, value, domain="nas.lan")
+        await sign_in(tab)
+        assert len(tab.cookies) == 1 and name not in tab.cookies
+        assert await is_signed_in(tab)
+
+
+@pytest.mark.asyncio
+async def test_http_and_https_keep_separate_logins(db, clock):
+    """One host reached both ways. Over HTTPS the browser sends the cookies of both."""
+    async with browser(PAGE) as http, browser(HTTPS_PAGE, "https://nas.lan") as https:
+        plain = await sign_in(http)
+        https.cookies.update(plain.cookies)
+        # Not accepted over HTTPS, whether or not there is a Secure cookie, live or expired.
+        assert not await is_signed_in(https)
+        await sign_in(https)
+        assert await is_signed_in(https)
+        clock.advance(days=20)
+        assert await renew(http) == 204
+        clock.advance(days=20)
+        assert await is_signed_in(http) and not await is_signed_in(https)
+        await sign_in(https)
+        assert await is_signed_in(https) and await is_signed_in(http)
+        # A logout ends every login that the browser presents.
+        assert (await https.post(f"{API}/auth/logout")).status_code == 204
+        assert not https.cookies and await count_sessions(db) == 0
+
+
+@pytest.mark.asyncio
+async def test_error_answers_do_not_repeat_secrets(db, clock):
+    secret = "tiny-pass!"
+    bodies = [
+        ("/auth/login", {"json": {"password": secret}}),
+        ("/auth/reset/complete", {"json": {"password": secret * 2}}),
+        ("/auth/setup", {"json": {"password": secret, "code": secret * 20}}),
+        ("/auth/login", {"content": f'{{"password": "{secret}'}),
+        ("/auth/login", {"json": {"password": secret * 2}}),
+        ("/auth/session/migrate", {"headers": {"Authorization": f"Bearer {secret}"}}),
+        ("/auth/session/renew", {"headers": {"Authorization": f"Bearer {secret}"}}),
+    ]
+    async with browser() as tab:
+        for path, request in bodies:
+            response = await tab.post(f"{API}{path}", **request)
+            assert response.status_code in {400, 401, 409, 422}, response.text
+            assert secret not in response.text and secret not in str(response.headers)
+
+
 @pytest.mark.asyncio
 async def test_cookie_requests_of_other_sites_change_nothing(db):
     async with browser() as tab, browser({"Origin": "http://nas.lan:8080"}) as foreign:
@@ -406,8 +518,9 @@ async def test_cookie_requests_of_other_sites_change_nothing(db):
         # Another port of the same host is "same site", so the browser sends the cookie.
         foreign.cookies.update(tab.cookies)
         token = {"name": "forged", "scopes": ["usage:read"]}
-        assert (await foreign.post(f"{API}/api-tokens", json=token)).status_code == 403
-        assert (await foreign.post(f"{API}/auth/session/renew")).status_code == 403
+        assert (await foreign.post(f"{API}/api-tokens", json=token)).status_code == 401
+        assert (await foreign.post(f"{API}/auth/session/renew")).status_code == 401
+        assert (await foreign.get(f"{API}/configs")).status_code == 401
         assert (await foreign.post(f"{API}/auth/logout")).status_code == 403
         assert (await foreign.post(f"{API}/auth/login", json={"password": PASSWORD})).status_code == 403
         assert (await foreign.post(f"{API}/auth/reset/request")).status_code == 403
@@ -521,7 +634,7 @@ async def test_migration_keeps_valid_sessions_and_survives_a_restart(tmp_path):
         engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
         try:
             async with async_sessionmaker(engine)() as session:
-                return await auth.validate_admin_session_token(token, session)
+                return await auth.has_admin_session([token], session)
         finally:
             await engine.dispose()
 

@@ -15,9 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.admin_sessions import (
     add_session,
     delete_all_sessions,
-    renew_session,
+    renew_sessions,
     revoke_sessions,
-    session_end,
+    usable_sessions,
 )
 from app.core.config import settings
 from app.database import get_session
@@ -26,11 +26,14 @@ from app.models import AdminCredential, ApiToken
 logger = logging.getLogger(__name__)
 bearer_scheme = HTTPBearer(auto_error=False)
 
-# Sent by the dashboard's own pages. Other origins cannot add it without a CORS
-# preflight, which only BACKEND_CORS_ORIGINS pass, so it proves a cookie request
-# was not forged by another site.
+# Sent by the dashboard's own pages with every request; cookies count only together
+# with it. Other origins cannot add it without a CORS preflight, which only
+# BACKEND_CORS_ORIGINS pass, so it proves that no other site forged the request.
+# Its value says whether the page reaches the API over HTTPS, which the backend
+# cannot see behind a proxy.
 CLIENT_HEADER = "X-Usage-Dashboard-Client"
-SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+CLIENT_HTTP = "web"
+CLIENT_HTTPS = "web-secure"
 
 
 @dataclass(frozen=True)
@@ -111,10 +114,10 @@ async def ensure_setup_code(session: AsyncSession) -> AdminCredential | None:
     return credential
 
 
-async def auth_status(session: AsyncSession, token: str | None = None) -> dict[str, bool]:
+async def auth_status(session: AsyncSession, tokens: list[str] | None = None) -> dict[str, bool]:
     credential = await ensure_setup_code(session)
     is_configured = bool(credential and credential.password_hash != "pending")
-    authenticated = is_configured and token is not None and await validate_admin_session_token(token, session)
+    authenticated = is_configured and await has_admin_session(tokens or [], session)
     return {"is_configured": is_configured, "setup_required": not is_configured, "authenticated": authenticated}
 
 
@@ -266,38 +269,40 @@ async def validate_api_token(token: str, session: AsyncSession) -> AuthPrincipal
     return AuthPrincipal(kind="api_token", scopes=frozenset(record.scopes or []), api_token_id=record.id)
 
 
-async def validate_admin_session_token(token: str, session: AsyncSession) -> bool:
-    return await session_end(session, _hash_secret(token), now=_now()) is not None
+async def has_admin_session(tokens: list[str], session: AsyncSession) -> bool:
+    """Whether any of the tokens belongs to a usable session."""
+    return bool(tokens and await usable_sessions(session, [_hash_secret(token) for token in tokens], now=_now()))
 
 
-async def renew_admin_session(token: str, session: AsyncSession) -> bool:
+async def renew_admin_session(tokens: list[str], session: AsyncSession) -> None:
     idle, _ = settings.admin_session_limits
-    return await renew_session(session, _hash_secret(token), now=_now(), idle=idle)
+    await renew_sessions(session, [_hash_secret(token) for token in tokens], now=_now(), idle=idle)
 
 
-def _cookie_names() -> tuple[str, str]:
-    """Names of the session cookie over HTTPS and over HTTP, in order of preference.
+def _cookie_prefix(*, secure: bool) -> str:
+    """Start of the names of this installation's session cookies.
 
     Cookies are shared by all ports of a host, so the name differs per
-    installation. The two schemes need separate names because a browser does not
-    let an HTTP page replace a Secure cookie.
+    installation. HTTP and HTTPS keep separate cookies: a browser does not let an
+    HTTP page replace a Secure cookie, and a cookie that may have crossed the
+    network unencrypted is never accepted over HTTPS.
     """
     key = settings.encryption_key.encode("utf-8")
     instance = hmac.new(key, b"admin-session-cookie", hashlib.sha256).hexdigest()[:8]
-    name = f"usage_dashboard_session_{instance}"
-    return f"__Host-{name}", name
+    return f"{'__Host-' if secure else ''}usage_dashboard_session_{instance}_"
+
+
+def _session_cookies(request: Request, *, secure: bool) -> dict[str, str]:
+    prefix = _cookie_prefix(secure=secure)
+    return {name: value for name, value in request.cookies.items() if name.startswith(prefix) and value}
 
 
 def is_browser_request(request: Request) -> bool:
-    return request.headers.get(CLIENT_HEADER) == "web"
+    return request.headers.get(CLIENT_HEADER) in {CLIENT_HTTP, CLIENT_HTTPS}
 
 
-def _require_browser_request(request: Request) -> None:
-    if not is_browser_request(request):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This request did not come from the dashboard. Reload the page and try again.",
-        )
+def _is_https_page(request: Request) -> bool:
+    return request.headers.get(CLIENT_HEADER) == CLIENT_HTTPS
 
 
 def reject_foreign_page(
@@ -308,22 +313,37 @@ def reject_foreign_page(
     Browsers send ``Origin`` with every such request, scripts do not. A request
     with its own bearer token cannot be forged.
     """
-    if credentials is None and "origin" in request.headers:
-        _require_browser_request(request)
+    if credentials is None and "origin" in request.headers and not is_browser_request(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This request did not come from the dashboard. Reload the page and try again.",
+        )
 
 
-def set_session_cookie(request: Request, response: Response, token: str, expires_at: datetime) -> None:
+def _delete_cookie(response: Response, name: str) -> None:
+    secure = name.startswith("__Host-")
+    response.delete_cookie(name, path="/", secure=secure, httponly=True, samesite="strict")
+
+
+async def set_session_cookie(
+    request: Request, response: Response, token: str, expires_at: datetime, session: AsyncSession
+) -> None:
     """Hand the session to the browser, out of reach of scripts.
 
-    The browser states the scheme of the page itself in ``Origin``, so no
-    forwarded header has to be trusted. The cookie lasts until the absolute limit
-    and is never set again on renewal: a late renewal response could otherwise
-    replace the cookie of a newer session.
+    Browsers apply cookies in the order in which responses arrive, not in which
+    requests were made. Every session therefore has a cookie name of its own, so a
+    late response can neither replace nor remove the cookie of another session.
+    Cookies of sessions that have ended are removed here.
     """
-    secure = request.headers.get("origin", "").lower().startswith("https://")
-    secure_name, plain_name = _cookie_names()
+    secure = _is_https_page(request)
+    presented = {name: _hash_secret(value) for name, value in _session_cookies(request, secure=secure).items()}
+    if presented:
+        usable = await usable_sessions(session, list(presented.values()), now=_now())
+        for name, token_hash in presented.items():
+            if token_hash not in usable:
+                _delete_cookie(response, name)
     response.set_cookie(
-        secure_name if secure else plain_name,
+        _cookie_prefix(secure=secure) + _hash_secret(token)[:16],
         token,
         max_age=max(0, int((expires_at - _now()).total_seconds())),
         path="/",
@@ -333,18 +353,15 @@ def set_session_cookie(request: Request, response: Response, token: str, expires
     )
 
 
-def _cookie_tokens(request: Request) -> list[str]:
-    return [request.cookies[name] for name in _cookie_names() if request.cookies.get(name)]
-
-
-def session_token(
+def session_tokens(
     request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme)
-) -> str | None:
-    """The token of the request. A bearer token always wins, even when it is not valid."""
+) -> list[str]:
+    """The tokens of the request. A bearer token always wins, even when it is not valid."""
     if credentials is not None:
-        return credentials.credentials
-    cookies = _cookie_tokens(request)
-    return cookies[0] if cookies else None
+        return [credentials.credentials]
+    if not is_browser_request(request):
+        return []
+    return list(_session_cookies(request, secure=_is_https_page(request)).values())
 
 
 def session_invalid() -> HTTPException:
@@ -357,34 +374,35 @@ def session_invalid() -> HTTPException:
 async def migrate_admin_session(
     request: Request, response: Response, credentials: HTTPAuthorizationCredentials | None, session: AsyncSession
 ) -> None:
-    """Move a session that an older frontend kept in localStorage into the cookie.
+    """Move a session that an older frontend kept in localStorage into a cookie.
 
     The token and its end stay the same, so repeating a request whose response was
     lost works, and the session gains no time.
     """
-    _require_browser_request(request)
-    token = credentials.credentials if credentials else None
-    expires_at = _as_aware(await session_end(session, _hash_secret(token), now=_now())) if token else None
-    if expires_at is None:
+    if not is_browser_request(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the dashboard can move a session.")
+    if credentials is None:
         raise session_invalid()
-    set_session_cookie(request, response, token, expires_at)
+    token = credentials.credentials
+    usable = await usable_sessions(session, [_hash_secret(token)], now=_now())
+    if not usable:
+        raise session_invalid()
+    await set_session_cookie(request, response, token, _as_aware(usable[_hash_secret(token)]), session)
 
 
 async def logout_admin(
     request: Request, response: Response, credentials: HTTPAuthorizationCredentials | None, session: AsyncSession
 ) -> None:
-    """Revoke the session of the request. The cookie is only cleared once that succeeded."""
+    """Revoke every session the request presents. Cookies are only cleared once that succeeded."""
     if credentials is not None:
         await revoke_sessions(session, [_hash_secret(credentials.credentials)])
         return
-    tokens = _cookie_tokens(request)
-    if not tokens:
+    if not is_browser_request(request):
         return
-    _require_browser_request(request)
-    await revoke_sessions(session, [_hash_secret(token) for token in tokens])
-    secure_name, plain_name = _cookie_names()
-    response.delete_cookie(secure_name, path="/", secure=True, httponly=True, samesite="strict")
-    response.delete_cookie(plain_name, path="/", httponly=True, samesite="strict")
+    cookies = _session_cookies(request, secure=True) | _session_cookies(request, secure=False)
+    await revoke_sessions(session, [_hash_secret(token) for token in cookies.values()])
+    for name in cookies:
+        _delete_cookie(response, name)
 
 
 def _request_host(request: Request) -> str:
@@ -399,22 +417,18 @@ async def authenticate(
     session: AsyncSession = Depends(get_session),
 ) -> AuthPrincipal:
     """Authenticate a bearer token or the session cookie without logging or returning it."""
-    token = session_token(request, credentials)
-    if token is None:
+    tokens = session_tokens(request, credentials)
+    if not tokens:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing bearer token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if await has_admin_session(tokens, session):
+        return AuthPrincipal(kind="admin")
     if credentials is None:
-        if not await validate_admin_session_token(token, session):
-            raise session_invalid()
-        if request.method not in SAFE_METHODS:
-            _require_browser_request(request)
-        return AuthPrincipal(kind="admin")
-    if await validate_admin_session_token(token, session):
-        return AuthPrincipal(kind="admin")
-    api_principal = await validate_api_token(token, session)
+        raise session_invalid()
+    api_principal = await validate_api_token(credentials.credentials, session)
     if api_principal is not None:
         return api_principal
     raise HTTPException(
