@@ -26,6 +26,10 @@ require_text 'POSTGRES_IMAGE=postgres:18-alpine' .env.example
 require_text 'postgres-data:/var/lib/postgresql' docker-compose.yml
 require_text 'pg_isready -h 127.0.0.1' docker-compose.yml
 require_text 'CUSTOM_HTTP_ALLOWED_HOSTS: ${CUSTOM_HTTP_ALLOWED_HOSTS:-}' docker-compose.yml
+# A default here would put every installation back on the old fixed lifetime.
+require_text 'ADMIN_SESSION_EXPIRE_HOURS: ${ADMIN_SESSION_EXPIRE_HOURS:-}' docker-compose.yml
+require_text 'ADMIN_SESSION_IDLE_TIMEOUT_HOURS: ${ADMIN_SESSION_IDLE_TIMEOUT_HOURS:-}' docker-compose.yml
+require_text 'ADMIN_SESSION_MAX_LIFETIME_HOURS: ${ADMIN_SESSION_MAX_LIFETIME_HOURS:-}' docker-compose.yml
 require_text 'ANALYTICS_HOURLY_RETENTION_DAYS: ${ANALYTICS_HOURLY_RETENTION_DAYS:-365}' docker-compose.yml
 
 require_text 'ExecStart=/opt/usage-dashboard/backend/.venv/bin/alembic' deploy/systemd/usage-dashboard-migrate.service

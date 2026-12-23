@@ -4,20 +4,27 @@ const V1 = `${API_BASE}/v1`
 // The address other machines use to reach this API, without the /api suffix.
 export const dashboardBaseUrl = () => new URL(API_BASE, window.location.origin).href.replace(/\/api\/?$/, '')
 
-const TOKEN_STORAGE_KEY = 'usage_dashboard_admin_session_token'
+const LEGACY_TOKEN_KEY = 'usage_dashboard_admin_session_token'
 
-export function getAdminToken() {
-  return localStorage.getItem(TOKEN_STORAGE_KEY) || ''
-}
-
-export function setAdminToken(token) {
-  const trimmed = token.trim()
-  if (trimmed) localStorage.setItem(TOKEN_STORAGE_KEY, trimmed)
-  else localStorage.removeItem(TOKEN_STORAGE_KEY)
-}
-
-export function clearAdminToken() {
-  localStorage.removeItem(TOKEN_STORAGE_KEY)
+/**
+ * Admin session token that earlier releases kept in localStorage. It is moved to
+ * an HttpOnly cookie once and then removed; nothing writes it anymore.
+ */
+export const legacySessionToken = {
+  read() {
+    try {
+      return localStorage.getItem(LEGACY_TOKEN_KEY) || ''
+    } catch {
+      return ''
+    }
+  },
+  clear() {
+    try {
+      localStorage.removeItem(LEGACY_TOKEN_KEY)
+    } catch {
+      // Storage is unavailable, so there is no token either.
+    }
+  },
 }
 
 // Some endpoints answer with ``{ code, message, … }`` so callers can react to the
@@ -64,20 +71,27 @@ async function parseJsonResponse(res, path) {
   }
 }
 
+/**
+ * A request was answered with 401. That does not prove the session has ended: the
+ * answer may come from a proxy or belong to an earlier session. Listeners check
+ * with the backend (see lib/authSession.js).
+ */
 export const UNAUTHORIZED_EVENT = 'usage-dashboard:unauthorized'
 
+/** Signing in or moving a session answers 401 for its own reasons. */
+const SIGN_IN_PATHS = new Set(['/auth/setup', '/auth/login', '/auth/reset/complete', '/auth/session/migrate'])
+const SESSION_TIMEOUT_MS = 15000
+
 async function request(path, options = {}) {
-  const token = getAdminToken()
-  const authHeaders = token ? { Authorization: `Bearer ${token}` } : {}
   const { headers: optionHeaders = {}, ...fetchOptions } = options
   const res = await fetch(`${V1}${path}`, {
+    // Also sends the session cookie when VITE_API_BASE_URL is another origin.
+    credentials: 'include',
     ...fetchOptions,
-    headers: { 'Content-Type': 'application/json', ...authHeaders, ...optionHeaders },
+    // The client header proves to the backend that no other site forged the request.
+    headers: { 'Content-Type': 'application/json', 'X-Usage-Dashboard-Client': 'web', ...optionHeaders },
   })
-  if (res.status === 401 && token) {
-    // The stored admin session token is no longer valid. Clear it and tell the app to
-    // log the user out instead of surfacing an "Invalid bearer token" banner.
-    clearAdminToken()
+  if (res.status === 401 && !SIGN_IN_PATHS.has(path)) {
     window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
   }
   if (!res.ok) {
@@ -94,13 +108,26 @@ async function authRequest(path, payload) {
   return request(path, { method: 'POST', body: JSON.stringify(payload) })
 }
 
+/** Session requests must not leave the page waiting for a backend that never answers. */
+async function sessionRequest(path, options = {}) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), SESSION_TIMEOUT_MS)
+  try {
+    return await request(path, { ...options, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export const api = {
-  authStatus: () => request('/auth/status'),
+  authStatus: () => sessionRequest('/auth/status', { cache: 'no-store' }),
+  renewSession: () => sessionRequest('/auth/session/renew', { method: 'POST' }),
+  migrateSession: (token) => sessionRequest('/auth/session/migrate', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }),
   setupAuth: (payload) => authRequest('/auth/setup', payload),
   login: (payload) => authRequest('/auth/login', payload),
   requestPasswordReset: () => request('/auth/reset/request', { method: 'POST' }),
   completePasswordReset: (payload) => authRequest('/auth/reset/complete', payload),
-  logout: () => request('/auth/logout', { method: 'POST' }),
+  logout: () => sessionRequest('/auth/logout', { method: 'POST' }),
   apiTokens: () => request('/api-tokens'),
   createApiToken: (payload) => request('/api-tokens', { method: 'POST', body: JSON.stringify(payload) }),
   revokeApiToken: (id) => request(`/api-tokens/${id}/revoke`, { method: 'POST' }),

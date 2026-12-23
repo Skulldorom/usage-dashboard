@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlparse
 from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import and_, asc, delete, desc, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,13 +23,20 @@ from app.core.auth import (
     bearer_scheme,
     create_api_token_record,
     homepage_auth,
+    is_browser_request,
     login_admin,
+    logout_admin,
+    migrate_admin_session,
+    reject_foreign_page,
+    renew_admin_session,
     request_password_reset,
     require_admin_auth,
     require_scope,
     reset_admin_password,
-    revoke_admin_session,
     revoke_api_token_record,
+    session_invalid,
+    session_token,
+    set_session_cookie,
     setup_admin_password,
 )
 from app.core.config import settings
@@ -643,41 +650,96 @@ async def _store_codex_config(session: AsyncSession, config: ProviderConfig, cre
 
 
 @router.get("/auth/status", response_model=AuthStatusRead)
-async def get_auth_status(session: AsyncSession = Depends(get_session)):
-    return {**await auth_status(session), "app_version": settings.app_version}
+async def get_auth_status(token: str | None = Depends(session_token), session: AsyncSession = Depends(get_session)):
+    return {**await auth_status(session, token), "app_version": settings.app_version}
 
 
-@router.post("/auth/setup", response_model=AuthTokenRead)
-async def setup_auth(payload: AuthCodePasswordRequest, session: AsyncSession = Depends(get_session)):
-    token, expires_at = await setup_admin_password(payload.code, payload.password, session)
+def _signed_in(request: Request, response: Response, token: str, expires_at: datetime) -> AuthTokenRead:
+    if is_browser_request(request):
+        set_session_cookie(request, response, token, expires_at)
+        return AuthTokenRead(token_type="cookie", expires_at=expires_at)
     return AuthTokenRead(access_token=token, expires_at=expires_at)
 
 
-@router.post("/auth/login", response_model=AuthTokenRead)
-async def login_auth(payload: AuthPasswordRequest, session: AsyncSession = Depends(get_session)):
-    token, expires_at = await login_admin(payload.password, session)
-    return AuthTokenRead(access_token=token, expires_at=expires_at)
+@router.post(
+    "/auth/setup",
+    response_model=AuthTokenRead,
+    response_model_exclude_none=True,
+    dependencies=[Depends(reject_foreign_page)],
+)
+async def setup_auth(
+    payload: AuthCodePasswordRequest,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+):
+    created = await setup_admin_password(payload.code, payload.password, session, browser=is_browser_request(request))
+    return _signed_in(request, response, *created)
 
 
-@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout_auth(
+@router.post(
+    "/auth/login",
+    response_model=AuthTokenRead,
+    response_model_exclude_none=True,
+    dependencies=[Depends(reject_foreign_page)],
+)
+async def login_auth(
+    payload: AuthPasswordRequest,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+):
+    created = await login_admin(payload.password, session, browser=is_browser_request(request))
+    return _signed_in(request, response, *created)
+
+
+@router.post("/auth/session/renew", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_admin_auth)])
+async def renew_auth_session(token: str | None = Depends(session_token), session: AsyncSession = Depends(get_session)):
+    """Report activity of the person using the dashboard. Nothing else renews a session."""
+    if token is None or not await renew_admin_session(token, session):
+        raise session_invalid()
+
+
+@router.post("/auth/session/migrate", status_code=status.HTTP_204_NO_CONTENT)
+async def migrate_auth_session(
+    request: Request,
+    response: Response,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     session: AsyncSession = Depends(get_session),
 ):
-    if credentials is not None and credentials.scheme.lower() == "bearer":
-        await revoke_admin_session(credentials.credentials, session)
+    await migrate_admin_session(request, response, credentials, session)
 
 
-@router.post("/auth/reset/request", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(reject_foreign_page)])
+async def logout_auth(
+    request: Request,
+    response: Response,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_session),
+):
+    await logout_admin(request, response, credentials, session)
+
+
+@router.post("/auth/reset/request", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(reject_foreign_page)])
 async def request_auth_reset(session: AsyncSession = Depends(get_session)):
     await request_password_reset(session)
     return {"status": "reset_code_logged"}
 
 
-@router.post("/auth/reset/complete", response_model=AuthTokenRead)
-async def complete_auth_reset(payload: AuthCodePasswordRequest, session: AsyncSession = Depends(get_session)):
-    token, expires_at = await reset_admin_password(payload.code, payload.password, session)
-    return AuthTokenRead(access_token=token, expires_at=expires_at)
+@router.post(
+    "/auth/reset/complete",
+    response_model=AuthTokenRead,
+    response_model_exclude_none=True,
+    dependencies=[Depends(reject_foreign_page)],
+)
+async def complete_auth_reset(
+    payload: AuthCodePasswordRequest,
+    request: Request,
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+):
+    created = await reset_admin_password(payload.code, payload.password, session, browser=is_browser_request(request))
+    return _signed_in(request, response, *created)
 
 
 @router.get("/api-tokens", response_model=list[ApiTokenRead], dependencies=[Depends(require_admin_auth)])

@@ -8,13 +8,12 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from db_fixtures import fixture_engine
+from db_fixtures import fixture_engine, signed_in_admin
 
-from app.core.auth import _hash_secret
 from app.core.config import settings
 from app.database import get_session
 from app.main import app
-from app.models import AdminCredential, DataSourceConfig, ProviderConfig, UsageObservation
+from app.models import DataSourceConfig, ProviderConfig, UsageObservation
 
 AUTH = {"Authorization": "Bearer test-admin-session-token-123"}
 
@@ -25,17 +24,7 @@ async def db_session(tmp_path, monkeypatch):
     async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
         Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            session.add(
-                AdminCredential(
-                    password_hash="test-only",
-                    session_tokens=[
-                        {
-                            "token_hash": _hash_secret("test-admin-session-token-123"),
-                            "expires_at": "2999-01-01T00:00:00+00:00",
-                        }
-                    ],
-                )
-            )
+            session.add_all(signed_in_admin())
             await session.commit()
 
         async def override_session():

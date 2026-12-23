@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   BrowserRouter,
   Link,
@@ -37,13 +37,8 @@ import UsagePage from "./pages/UsageDashboardPage.jsx";
 import {
   visibleUsageSubmenuItems as filterUsageSubmenuItems,
 } from "./lib/navigation.js";
-import {
-  UNAUTHORIZED_EVENT,
-  api,
-  clearAdminToken,
-  getAdminToken,
-  setAdminToken,
-} from "./api.js";
+import { api } from "./api.js";
+import { createAuthSession } from "./lib/authSession.js";
 import UpdateNotification from "./components/UpdateNotification.jsx";
 import useUpdateStatus from "./lib/useUpdateStatus.js";
 import { useColorMode } from "./lib/displayPreferences.js";
@@ -391,7 +386,7 @@ function Navigation({ mobile = false, isAuthenticated = true, update }) {
   );
 }
 
-function AuthDialog({ open, authStatus, onAuthenticated, onClose }) {
+function AuthDialog({ open, authStatus, onSignIn, onClose }) {
   const [mode, setMode] = useState("login");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
@@ -429,14 +424,14 @@ function AuthDialog({ open, authStatus, onAuthenticated, onClose }) {
     setSubmitting(true);
     try {
       const payload = needsCode ? { code, password } : { password };
-      const result =
+      await onSignIn(() =>
         activeMode === "setup"
-          ? await api.setupAuth(payload)
+          ? api.setupAuth(payload)
           : activeMode === "reset"
-            ? await api.completePasswordReset(payload)
-            : await api.login(payload);
-      setAdminToken(result.access_token);
-      onAuthenticated();
+            ? api.completePasswordReset(payload)
+            : api.login(payload),
+      );
+      resetForm("login");
     } catch (err) {
       setError(err.message || "Authentication failed.");
     } finally {
@@ -626,64 +621,57 @@ function LandingPage({ authStatus, onLogin }) {
   );
 }
 
-function Shell() {
-  const [authOpen, setAuthOpen] = useState(!getAdminToken());
-  const [authStatus, setAuthStatus] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState(
-    Boolean(getAdminToken()),
+function UnavailableNotice({ onRetry }) {
+  return (
+    <div className="loading-state" role="status">
+      <BrandMark />
+      <Typography color="text.secondary">
+        The backend is not reachable. Your login is kept, and the dashboard
+        opens as soon as the backend answers.
+      </Typography>
+      <Button variant="outlined" color="inherit" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
   );
+}
 
-  async function loadAuthStatus() {
-    setAuthLoading(true);
-    try {
-      const status = await api.authStatus();
-      setAuthStatus(status);
-      if (status.setup_required) {
-        setIsAuthenticated(false);
-        setAuthOpen(true);
-      } else if (!getAdminToken()) {
-        setIsAuthenticated(false);
-        setAuthOpen(false);
-      } else {
-        setIsAuthenticated(true);
-      }
-    } catch {
-      if (!getAdminToken()) {
-        setIsAuthenticated(false);
-        setAuthOpen(false);
-      }
-    } finally {
-      setAuthLoading(false);
-    }
+function Shell() {
+  const [auth] = useState(createAuthSession);
+  const {
+    phase,
+    status: authStatus,
+    signedOut,
+  } = useSyncExternalStore(auth.subscribe, auth.getState);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [previousPhase, setPreviousPhase] = useState(phase);
+  const [logoutError, setLogoutError] = useState("");
+  const isAuthenticated = phase === "authenticated";
+  const setupRequired = Boolean(authStatus?.setup_required);
+
+  if (phase !== previousPhase) {
+    setPreviousPhase(phase);
+    setLogoutError("");
+    // Ask for the password on first run and when a session ends while in use.
+    setAuthOpen(
+      phase === "unauthenticated" &&
+        (setupRequired || (previousPhase === "authenticated" && !signedOut)),
+    );
   }
 
-  useEffect(() => {
-    loadAuthStatus();
-  }, []);
+  useEffect(() => auth.start(), [auth]);
 
-  useEffect(() => {
-    function handleUnauthorized() {
-      clearAdminToken();
-      setIsAuthenticated(false);
-      setAuthOpen(true);
-    }
-    window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
-    return () =>
-      window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
-  }, []);
-
-  const update = useUpdateStatus(isAuthenticated && !authLoading, authStatus?.app_version);
+  const update = useUpdateStatus(isAuthenticated, authStatus?.app_version);
 
   async function logout() {
+    setLogoutError("");
     try {
-      await api.logout();
+      await auth.signOut();
     } catch {
-      // Token may already be expired; clear local state anyway.
+      setLogoutError(
+        "Could not log out: the backend did not confirm it, so this browser may still be logged in. Try again when the backend is reachable.",
+      );
     }
-    clearAdminToken();
-    setIsAuthenticated(false);
-    setAuthOpen(false);
   }
 
   return (
@@ -706,26 +694,41 @@ function Shell() {
           <span>
             {isAuthenticated
               ? "Live provider telemetry"
-              : authStatus?.setup_required
-                ? "Password setup required"
-                : "Authentication required"}
+              : phase === "unavailable"
+                ? "Backend unavailable"
+                : setupRequired
+                  ? "Password setup required"
+                  : "Authentication required"}
           </span>
         </div>
-        <TopbarActions
-          isAuthenticated={isAuthenticated}
-          authStatus={authStatus}
-          onLogin={() => setAuthOpen(true)}
-          onLogout={logout}
-        />
+        {(isAuthenticated || phase === "unauthenticated") && (
+          <TopbarActions
+            isAuthenticated={isAuthenticated}
+            authStatus={authStatus}
+            onLogin={() => setAuthOpen(true)}
+            onLogout={logout}
+          />
+        )}
       </header>
       <main className="main-content">
-        {authLoading ? (
+        {logoutError && (
+          <Alert
+            severity="error"
+            sx={{ mb: 2 }}
+            onClose={() => setLogoutError("")}
+          >
+            {logoutError}
+          </Alert>
+        )}
+        {phase === "checking" ? (
           <div className="loading-state">
             <BrandMark />
             <Typography color="text.secondary">
               Checking authentication…
             </Typography>
           </div>
+        ) : phase === "unavailable" ? (
+          <UnavailableNotice onRetry={() => auth.check()} />
         ) : !isAuthenticated ? (
           <LandingPage
             authStatus={authStatus}
@@ -748,14 +751,9 @@ function Shell() {
       <AuthDialog
         open={authOpen}
         authStatus={authStatus}
-        onAuthenticated={() => {
-          setIsAuthenticated(true);
-          setAuthOpen(false);
-          loadAuthStatus();
-        }}
+        onSignIn={auth.signIn}
         onClose={() => {
-          if (isAuthenticated && !authStatus?.setup_required)
-            setAuthOpen(false);
+          if (isAuthenticated && !setupRequired) setAuthOpen(false);
         }}
       />
     </Box>

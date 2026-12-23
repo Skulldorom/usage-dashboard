@@ -16,7 +16,6 @@ async def auth_db(tmp_path, monkeypatch):
     async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
         Session = async_sessionmaker(engine, expire_on_commit=False)
 
-        monkeypatch.setattr(settings, "admin_session_expire_hours", 24)
         monkeypatch.setattr(settings, "admin_recovery_code_expire_minutes", 30)
 
         async def override_session():

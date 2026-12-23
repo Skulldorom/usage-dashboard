@@ -19,14 +19,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api import claude_code as ingest_api
 from app.api import routes
-from app.core.auth import _hash_secret
 from app.core.config import settings
 from app.database import get_session
 from app.main import app
-from app.models import AdminCredential, ClaudeCodeCollector, ProviderConfig, UsageObservation, UsageSnapshot
+from app.models import ClaudeCodeCollector, ProviderConfig, UsageObservation, UsageSnapshot
 from app.providers import claude_code
 from app.providers.registry import ADAPTERS
-from db_fixtures import fixture_engine
+from db_fixtures import fixture_engine, signed_in_admin
 
 ADMIN = {"Authorization": "Bearer test-admin-session-token-123"}
 INGEST = "/api/v1/ingest/claude-code"
@@ -41,8 +40,7 @@ async def db(tmp_path, monkeypatch):
     async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
         Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            token = {"token_hash": _hash_secret("test-admin-session-token-123"), "expires_at": "2999-01-01T00:00:00Z"}
-            session.add(AdminCredential(password_hash="test-only", session_tokens=[token]))
+            session.add_all(signed_in_admin())
             await session.commit()
 
         async def override_session():

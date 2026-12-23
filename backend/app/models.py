@@ -32,6 +32,7 @@ class AdminCredential(Base):
     __tablename__ = "admin_credentials"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     password_hash: Mapped[str] = mapped_column(Text)
+    # Unused since sessions moved to ``AdminSession``; kept empty for older releases.
     session_tokens: Mapped[list] = mapped_column(MutableList.as_mutable(json_type()), default=list)
     setup_code_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     setup_code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -41,6 +42,23 @@ class AdminCredential(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class AdminSession(Base):
+    """One signed-in browser or API client. Only the hash of its token is stored.
+
+    ``expires_at`` is the inactivity deadline and moves with activity, but never
+    past ``absolute_expires_at``, which is fixed at sign-in. Revoked sessions are
+    deleted.
+    """
+
+    __tablename__ = "admin_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class ApiToken(Base):

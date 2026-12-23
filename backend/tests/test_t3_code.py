@@ -19,13 +19,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api import claude_code as claude_ingest
 from app.api import routes, t3_code
-from app.core.auth import _hash_secret, create_api_token_record
+from app.core.auth import create_api_token_record
 from app.core.config import settings
 from app.core.crypto import CryptoService
 from app.database import get_session
 from app.main import app
 from app.models import (
-    AdminCredential,
     ClaudeCodeCollector,
     ProviderConfig,
     T3Binding,
@@ -36,7 +35,7 @@ from app.models import (
 from app.t3code import client as t3_client, importer, manager as manager_module
 from app.t3code.client import parse_accounts
 from app.t3code.manager import BACKOFF_MAX_SECONDS, BACKOFF_MIN_SECONDS, T3ConnectionManager, backoff_seconds
-from db_fixtures import fixture_engine
+from db_fixtures import fixture_engine, signed_in_admin
 from fake_t3 import EMAIL, SENTINELS, TOKEN, FakeT3, codex, eventually, iso, now, provider, window
 from fake_t3 import test_certificate as certificate_for
 
@@ -52,8 +51,7 @@ async def db(tmp_path, monkeypatch):
     async with fixture_engine(f"sqlite+aiosqlite:///{tmp_path / 'fixture.db'}") as engine:
         Session = async_sessionmaker(engine, expire_on_commit=False)
         async with Session() as session:
-            token = {"token_hash": _hash_secret("test-admin-session-token-123"), "expires_at": "2999-01-01T00:00:00Z"}
-            session.add(AdminCredential(password_hash="test-only", session_tokens=[token]))
+            session.add_all(signed_in_admin())
             await session.commit()
 
         async def override_session():
