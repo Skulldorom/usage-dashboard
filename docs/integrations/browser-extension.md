@@ -323,8 +323,9 @@ the count from `/usage`:
 
 Both provider headers show a pill with a reset arrow and text such as
 `1 reset` or `0 resets`. Current positive counts use the purple accent, while
-zero and last-known counts use neutral styling. The tooltip reads
-`Reset credits available: N` and adds `(last known)` for stale readings.
+zero and last-known counts use neutral styling. Hovering the pill or reaching
+it with Tab shows `Reset credits available: N` and adds `(last known)` for
+stale readings. Escape dismisses the tooltip.
 
 ## Overriding extension IDs (dev/testing)
 

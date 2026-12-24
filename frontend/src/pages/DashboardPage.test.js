@@ -357,3 +357,23 @@ it("shows a single reset credit pill in each applicable provider header", async 
   expect(indicator(custom)).toBeNull();
   expect(custom.textContent).toContain("reset credits available");
 });
+
+it.each(["current", "last known"])("renders the full range of %s reset count labels", async (state) => {
+  const counts = [0, 1, 2, 10, 100, 1000];
+  const current = state === "current";
+  const health = { ...healthy(), fresh_until: ago(current ? -HOUR : HOUR) };
+  vi.spyOn(api, "usage").mockResolvedValue(counts.map((count, id) => provider(id + 1, "codex", {
+    health,
+    metrics: [{ label: "reset_credits_available", value: count }],
+  })));
+  await render();
+
+  expect(cards().map((card) => {
+    const pill = card.querySelector(".provider-header .reset-credits");
+    return [pill.textContent, pill.getAttribute("aria-label"), pill.classList.contains("reset-credits-stale")];
+  })).toEqual(counts.map((count) => [
+    `${count} ${count === 1 ? "reset" : "resets"}`,
+    `Reset credits available: ${count}${current ? "" : " (last known)"}`,
+    !current,
+  ]));
+});
