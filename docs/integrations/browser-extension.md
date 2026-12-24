@@ -311,8 +311,8 @@ two display preferences (provider colours, pacing) are independent.
 
 ### Reset credits
 
-Not part of the pacing contract version 1, and not yet shown by the extension.
-For parity, read the count from `/usage`:
+Reset credits are separate from the pacing contract. Both applications read
+the count from `/usage`:
 
 - T3 Code source (`raw.t3_code.reset_credits`): show `available` when present.
   `status: "stale"` means last known. Treat it as last known also once
@@ -321,8 +321,10 @@ For parity, read the count from `/usage`:
   snapshot is healthy and fresh.
 - Absent means unknown: show nothing, never 0. The collector never reports it.
 
-The dashboard shows one non-interactive badge, a circular reset arrow and the
-count, labelled `Reset credits available: N` (plus `(last known)` when stale).
+Both provider headers show a pill with a reset arrow and text such as
+`1 reset` or `0 resets`. Current positive counts use the purple accent, while
+zero and last-known counts use neutral styling. The tooltip reads
+`Reset credits available: N` and adds `(last known)` for stale readings.
 
 ## Overriding extension IDs (dev/testing)
 

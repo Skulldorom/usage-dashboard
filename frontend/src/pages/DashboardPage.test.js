@@ -307,7 +307,7 @@ it("renders every card when one quota window carries a malformed conflict or an 
   expect(container.textContent).not.toMatch(/NaN|Invalid Date|undefined/);
 });
 
-it("shows reset credits as one compact indicator, never as a usage row", async () => {
+it("shows a single reset credit pill in each applicable provider header", async () => {
   const credits = (available, extra = {}) => ({
     available, status: "current", observed_at: ago(60_000), fresh_until: ago(-14 * 60_000), expires_at: null, ...extra,
   });
@@ -333,6 +333,9 @@ it("shows reset credits as one compact indicator, never as a usage row", async (
 
   const indicator = (card) => card.querySelector(".reset-credits");
   const [positive, zero, claude, stale, missing, custom] = cards();
+  expect([positive, zero, claude, stale].map((card) => indicator(card).textContent)).toEqual([
+    "2 resets", "0 resets", "3 resets", "1 reset",
+  ]);
   expect(indicator(positive).getAttribute("aria-label")).toBe("Reset credits available: 2");
   expect(indicator(positive).className).toContain("reset-credits-available");
   expect(indicator(zero).getAttribute("aria-label")).toBe("Reset credits available: 0");
@@ -343,6 +346,8 @@ it("shows reset credits as one compact indicator, never as a usage row", async (
   expect(indicator(missing)).toBeNull();
   // Information, not an action, but reachable by keyboard for its tooltip; not repeated as a metric row.
   for (const card of [positive, zero, claude, stale]) {
+    expect(card.querySelectorAll(".provider-header .reset-credits")).toHaveLength(1);
+    expect(indicator(card).querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(indicator(card).closest("button, a")).toBeNull();
     expect(indicator(card).getAttribute("role")).toBe("img");
     expect(indicator(card).getAttribute("tabindex")).toBe("0");

@@ -1,0 +1,35 @@
+.reset-credits {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--reset-credits-muted) 32%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--reset-credits-muted) 8%, transparent);
+  color: var(--reset-credits-muted);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.reset-credits > svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+.reset-credits-available {
+  border-color: color-mix(in srgb, var(--reset-credits-accent) 52%, transparent);
+  background: color-mix(in srgb, var(--reset-credits-accent) 12%, transparent);
+  color: var(--reset-credits-accent-text);
+}
+
+.reset-credits-stale {
+  border-style: dashed;
+}

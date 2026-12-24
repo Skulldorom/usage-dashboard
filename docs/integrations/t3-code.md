@@ -242,9 +242,8 @@ deletes its stored copy. The connection card warns before expiry.
 
 For Codex and Claude, T3 Code may also report how many rate-limit reset credits
 the account holds. The dashboard copies that count from the same passive
-snapshot and shows it as a small reset-arrow badge with the number beside the
-provider's **Usage** link. The badge only informs: the dashboard cannot redeem
-a credit and asks T3 Code for nothing.
+snapshot and shows it in a pill with a reset arrow and text such as **2 resets**
+beside the provider's **Usage** link. The pill displays the reported balance.
 
 Evidence, identical at both supported releases
 ([0.1.16](https://github.com/pingdotgg/t3code/blob/64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff/packages/contracts/src/providerUsageLimits.ts),
@@ -264,10 +263,10 @@ How the dashboard treats it:
 
 | Reading | Shown |
 | --- | --- |
-| A count, including 0 | The badge. 0 is muted; a positive count uses the accent colour. |
+| A current count, including 0 | The pill. Zero uses neutral styling. A positive count uses the purple accent. |
 | No `resetCredits`, or a value that is not a whole number from 0 to 1000 | Nothing. Missing is never shown as 0, and a bad count never affects the windows. |
 | A newer reading without `resetCredits` | Nothing. The earlier count is dropped, not retained. |
-| Older than the stale limit, past `nextExpiresAt`, or the connection is paused, offline, or its newest reading had a problem | The last count, labelled **last known** and dimmed |
+| Older than the stale limit, past `nextExpiresAt`, or the connection is paused, offline, or its newest reading had a problem | The last count, with a dashed neutral border and **last known** in the tooltip |
 | Account changed, account unconfirmed, or disconnected | Nothing |
 
 The count is a balance at one moment. It is not usage, is never added to a
